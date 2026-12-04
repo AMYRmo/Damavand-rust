@@ -1259,7 +1259,13 @@ class LiteVpnService : VpnService() {
                 // The old code disallowed it FIRST, so every
                 // addAllowedApplication threw (allow + disallow lists
                 // cannot mix) and the allow list was silently ignored.
+                // 1.0.5: "off" disables the feature — only the app
+                // itself is disallowed (it must never route through
+                // its own tunnel), everything else goes through it.
                 when (perApp.mode) {
+                    "off" -> {
+                        runCatching { addDisallowedApplication(packageName) }
+                    }
                     "allow_only" -> {
                         // An empty allow list means "not configured":
                         // with zero addAllowedApplication calls Android
