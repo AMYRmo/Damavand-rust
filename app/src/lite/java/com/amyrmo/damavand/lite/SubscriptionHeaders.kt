@@ -68,24 +68,32 @@ object SubscriptionHeaders {
     /** Decode a `profile-title` header value (ZedSecure verbatim):
      * a `base64:` prefix decodes as standard Base64, then URL-safe;
      * a Latin-1 string with high bytes re-decodes as UTF-8; anything
-     * else is used raw. At most 60 chars, whitespace collapsed. */
+     * else is used raw. At most 60 chars, whitespace collapsed.
+     * 1.0.5: a decoded title must never carry the replacement
+     * character — a panel that sends a mangled emoji (bad UTF-8 in
+     * the base64 payload) showed as "NIGHTLINE ◆? FREE". A base64
+     * decode that yields U+FFFD falls through to the other decoder,
+     * and any U+FFFD left in the result is stripped, so the name
+     * reads clean instead of showing a broken glyph. */
     fun decodeTitle(value: String): String? {
         val raw = value.trim()
         if (raw.isEmpty()) return null
         val decoded = if (raw.startsWith("base64:", ignoreCase = true)) {
             val payload = raw.substring("base64:".length).trim()
-            runCatching {
+            val std = runCatching {
                 java.util.Base64.getDecoder().decode(payload).decodeToString()
-            }.recoverCatching {
+            }.getOrNull()?.takeIf { '\uFFFD' !in it }
+            std ?: runCatching {
                 java.util.Base64.getUrlDecoder().decode(payload).decodeToString()
-            }.getOrNull() ?: return null
+            }.getOrNull()?.takeIf { '\uFFFD' !in it } ?: return null
         } else if (raw.all { it.code < 256 } && raw.any { it.code >= 128 }) {
             val bytes = ByteArray(raw.length) { raw[it].code.toByte() }
             bytes.decodeToString().takeIf { '�' !in it } ?: raw
         } else {
             raw
         }
-        return decoded.trim().replace(Regex("\\s+"), " ").take(MAX_TITLE).takeIf { it.isNotEmpty() }
+        return decoded.trim().replace(Regex("\\s+"), " ").replace("\uFFFD", "")
+            .take(MAX_TITLE).takeIf { it.isNotEmpty() }
     }
 
     private fun parseInterval(value: String): Int? =
