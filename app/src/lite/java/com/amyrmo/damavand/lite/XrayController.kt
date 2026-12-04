@@ -1,140 +1,242 @@
 package com.amyrmo.damavand.lite
 
 import android.content.Context
-import libv2ray.CoreCallbackHandler
-import libv2ray.CoreController
-import libv2ray.Libv2ray
+import android.net.VpnService
+import org.xrayrust.mobile.XrayCore
+import org.xrayrust.mobile.XrayGeodataSearchPolicy
+import org.xrayrust.mobile.XrayOutboundHealthSnapshot
+import org.xrayrust.mobile.XrayOutboundSelectionSnapshot
+import org.xrayrust.mobile.XrayTunFileDescriptor
+import org.xrayrust.mobile.XrayTunInterface
 import java.io.File
 
-/** Thin wrapper over libv2ray (zedcore.aar): start/stop one Xray core. */
+/**
+ * Thin wrapper over xray-rust (xray-rust-mobile-0.10.1.aar): start/stop
+ * one Xray core. Replaces the Go libv2ray controller (1.0.12 and older).
+ *
+ * Differences from the Go controller that callers should know:
+ * - Core instances are single-use: every start() creates a fresh core
+ *   and closes any previous one. There is no restart of the same one.
+ * - The rust API has no core-shutdown callback: a core that dies
+ *   unexpectedly is caught by the service poller (probe failures with
+ *   no traffic flowing, the 1.0.12 gate), not by a callback.
+ * - readTrafficDelta() sums every non-excluded outbound (proxy, proxy@N
+ *   members, ...) instead of the old "proxy, else busiest" rule, so Auto
+ *   session totals now count all members, not just the busiest one.
+ * - Accounting counts completed connections plus the live bytes of
+ *   active ones (uplinkBytes + activeUplinkBytes); the delta is taken
+ *   against the previous poll, like the old Go stats query.
+ */
 object XrayController {
     private const val TAG = "XrayController"
 
-    private var controller: CoreController? = null
+    /** Outbound tags that never carry user traffic. */
+    private val EXCLUDED_TAGS = setOf(
+        "direct", "block", "blocked", "dns-out", "dns_out", "api", "fragment",
+    )
 
     @Volatile
-    private var initialized = false
+    private var core: XrayCore? = null
+
+    @Volatile
+    private var running = false
 
     @Volatile
     private var appContext: Context? = null
 
-    var onCoreShutdown: (() -> Unit)? = null
-
     @Volatile
-    private var stoppingOnPurpose = false
+    private var vpnService: VpnService? = null
 
     @Volatile
     var lastError: String? = null
         private set
 
-    @Synchronized
-    fun init(context: Context) {
-        if (initialized) return
-        val assets = File(context.filesDir, "assets").apply { mkdirs() }.absolutePath
-        Libv2ray.initCoreEnv(assets, "")
-        controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
-            override fun onEmitStatus(status: Long, message: String?): Long = 0
-            override fun startup(): Long = 0
-            override fun shutdown(): Long {
-                if (!stoppingOnPurpose) onCoreShutdown?.invoke()
-                return 0
-            }
-        })
-        initialized = true
-    }
+    // Traffic baseline for readTrafficDelta(): cumulative totals at the
+    // last poll, so each call returns the bytes since the previous one.
+    private var lastDown = 0L
+    private var lastUp = 0L
 
     /**
-     * Stores the application context for the lazy init below. This touches
-     * NO native code: loading libgojni happens only on the first connect
-     * or test, so a broken native lib can never kill the app launch.
+     * Stores the application context (and the VpnService, when the
+     * caller is one) for the creates below. This touches NO native code:
+     * the .so loads only on the first connect or test, so a broken
+     * native lib can never kill the app launch.
      */
     fun setAppContext(context: Context) {
         appContext = context.applicationContext
+        if (context is VpnService) vpnService = context
     }
 
-    private fun ready(): CoreController? {
-        if (!initialized) appContext?.let { runCatching { init(it) } }
-        return controller
-    }
+    /**
+     * The MTU the core and the VPN interface must share: the rust lib
+     * only runs 1280..9000, so a smaller setting is raised to 1280.
+     * Same value for the interface (setMtu) and the core (tunMtu).
+     */
+    fun supportedMtu(requested: Int): Int =
+        runCatching { XrayCore.supportedTunMtu(requested) }
+            .getOrDefault(XrayTunInterface.MTU)
 
     val isRunning: Boolean
-        get() = controller?.isRunning ?: false
+        get() = running && core != null
 
-    /** Starts the core. [tunFd] is the VPN interface fd for Xray-tun
-     * mode (3.2.9, PattNG's useHevTun=false); 0 means the HEV bridge. */
+    /**
+     * Starts the core. [tunFd] is the VPN interface fd for Xray-tun
+     * mode (3.2.9); 0 means the HEV bridge. [mtu] must be the same value
+     * the interface was established with — see [supportedMtu].
+     */
     @Synchronized
-    fun start(configJson: String, tunFd: Int = 0): Boolean {
-        val c = ready() ?: return false
-        if (c.isRunning) stopQuietly(c)
+    fun start(configJson: String, tunFd: Int = 0, mtu: Int = XrayTunInterface.MTU): Boolean {
+        stopQuietly()
         lastError = null
+        val ctx = appContext
+        if (ctx == null) {
+            lastError = "no app context"
+            return false
+        }
         return try {
-            // gomobile: Go int is a Java long — pass the fd as Long.
-            c.startLoop(configJson, tunFd.toLong())
-            c.isRunning
+            val geoDir = File(ctx.filesDir, "assets").apply { mkdirs() }
+            val c = XrayCore.create(
+                configJson = configJson,
+                vpnService = vpnService,
+                tunFileDescriptor = if (tunFd != 0) {
+                    // Borrowed: the descriptor stays owned by the
+                    // service and closes normally in stopTunnel.
+                    XrayTunFileDescriptor(tunFd)
+                } else {
+                    null
+                },
+                geodataSearchDirectory = geoDir,
+                geodataSearchPolicy = XrayGeodataSearchPolicy.Exclusive,
+                tunMtu = mtu.coerceIn(
+                    XrayTunInterface.MIN_MTU, XrayTunInterface.MAX_MTU,
+                ),
+            )
+            c.start()
+            core = c
+            running = true
+            lastDown = 0L
+            lastUp = 0L
+            true
         } catch (e: Exception) {
-            AppLog.e(TAG, "startLoop failed", e)
+            AppLog.e(TAG, "xray-rust start failed", e)
             lastError = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+            stopQuietly()
             false
         }
     }
 
     @Synchronized
-    fun stop() {
-        controller?.takeIf { runCatching { it.isRunning }.getOrDefault(false) }?.let { stopQuietly(it) }
-    }
+    fun stop() = stopQuietly()
 
     @Synchronized
-    private fun stopQuietly(c: CoreController) {
-        stoppingOnPurpose = true
-        try {
-            runCatching { c.stopLoop() }.onFailure { AppLog.e(TAG, "stopLoop failed", it) }
-        } finally {
-            stoppingOnPurpose = false
-        }
+    private fun stopQuietly() {
+        val c = core
+        core = null
+        running = false
+        if (c == null) return
+        runCatching { c.stop() }.onFailure { AppLog.e(TAG, "core stop failed", it) }
+        runCatching { c.close() }.onFailure { AppLog.e(TAG, "core close failed", it) }
     }
 
     /** The raw stats string (for diagnostics in AppLog). */
-    fun rawStats(): String =
-        runCatching { controller?.queryAllOutboundTrafficStats() }.getOrNull() ?: ""
-
-    /** (down, up) bytes since the last call, for the "proxy" outbound. */
-    fun readTrafficDelta(): Pair<Long, Long> {
-        val raw = runCatching { controller?.queryAllOutboundTrafficStats() }.getOrNull() ?: return 0L to 0L
-        var down = 0L
-        var up = 0L
-        var busiestDown = 0L
-        var busiestUp = 0L
-        for (entry in raw.split(';')) {
-            if (entry.isEmpty()) continue
-            val parts = entry.split(',')
-            if (parts.size != 3) continue
-            val value = parts[2].toLongOrNull() ?: continue
-            if (parts[0] in setOf("direct", "block", "blocked", "dns-out", "dns_out", "api", "fragment")) continue
-            if (parts[0] == "proxy") {
-                when (parts[1]) {
-                    "downlink" -> down += value
-                    "uplink" -> up += value
-                }
-            }
-            if (parts[1] == "downlink") busiestDown = maxOf(busiestDown, value)
-            if (parts[1] == "uplink") busiestUp = maxOf(busiestUp, value)
+    fun rawStats(): String {
+        val snap = runCatching { core?.outboundAccountingSnapshot() }.getOrNull() ?: return ""
+        return snap.outbounds.joinToString("; ") { e ->
+            val tag = e.outboundTag ?: "?"
+            val down = e.downlinkBytes + (e.activeDownlinkBytes ?: 0L)
+            val up = e.uplinkBytes + (e.activeUplinkBytes ?: 0L)
+            "$tag,downlink,$down;$tag,uplink,$up"
         }
-        return if (down == 0L && up == 0L) busiestDown to busiestUp else down to up
     }
 
+    /** (down, up) bytes since the last call, across all user outbounds. */
+    @Synchronized
+    fun readTrafficDelta(): Pair<Long, Long> {
+        val snap = runCatching { core?.outboundAccountingSnapshot() }.getOrNull()
+            ?: return 0L to 0L
+        var down = 0L
+        var up = 0L
+        for (entry in snap.outbounds) {
+            val tag = entry.outboundTag ?: continue
+            if (tag in EXCLUDED_TAGS) continue
+            down += entry.downlinkBytes + (entry.activeDownlinkBytes ?: 0L)
+            up += entry.uplinkBytes + (entry.activeUplinkBytes ?: 0L)
+        }
+        val d = (down - lastDown).coerceAtLeast(0L)
+        val u = (up - lastUp).coerceAtLeast(0L)
+        lastDown = down
+        lastUp = up
+        return d to u
+    }
+
+    /** Delay in ms for fetching [url] through the running core, -1 on failure. */
     fun measureDelay(url: String): Long =
-        runCatching { ready()?.measureDelay(url) ?: -1L }.getOrDefault(-1L)
+        runCatching { core?.probeOutboundUrl(url, timeoutMs = 5_000)?.delayMs ?: -1L }
+            .getOrDefault(-1L)
 
-    // ---- Auto-select (3.2.8, Damavand Auto) ----
-    // Package-level funcs of the Go core (gomobile exposes them as
-    // Libv2ray.* statics). "[]" when no autoselect group is running.
-    fun autoSelectStatus(): String =
-        runCatching { Libv2ray.autoSelectStatus() }.getOrDefault("[]")
+    // ---- Auto-select (rust variant): app-side policy drives the core ----
+    // The Go core's proxy/autoselect outbound does not exist in
+    // xray-rust, so AutoSelect.kt implements the ZedSecure policy here
+    // by reading health/selection snapshots and pinning the winner with
+    // setOutboundSelectorOverride. No core restart on a switch.
 
-    fun autoSelectPin(group: String, member: String): Boolean =
-        runCatching { Libv2ray.autoSelectPin(group, member) }.getOrDefault(false)
+    fun outboundHealthSnapshot(): XrayOutboundHealthSnapshot? =
+        runCatching { core?.outboundHealthSnapshot() }.getOrNull()
 
-    fun autoSelectNetworkChanged() {
-        runCatching { Libv2ray.autoSelectNetworkChanged() }
+    fun outboundSelectionSnapshot(): XrayOutboundSelectionSnapshot? =
+        runCatching { core?.outboundSelectionSnapshot() }.getOrNull()
+
+    fun setOutboundSelectorOverride(groupTag: String, outboundTag: String): Boolean =
+        runCatching {
+            core?.setOutboundSelectorOverride(groupTag, outboundTag)
+            true
+        }.getOrDefault(false)
+
+    fun clearOutboundSelectorOverride(groupTag: String) {
+        runCatching { core?.clearOutboundSelectorOverride(groupTag) }
+    }
+
+    /** Delay in ms for fetching [url] through one member, -1 on failure. */
+    fun probeOutbound(url: String, timeoutMs: Long = 5_000, outboundTag: String? = null): Long =
+        runCatching { probeOutboundResult(url, timeoutMs, outboundTag)?.delayMs ?: -1L }
+            .getOrDefault(-1L)
+
+    /**
+     * Full probe result for one member (delay or typed failure kind).
+     * Null only when the core is not running. A missing probe
+     * capability throws (IllegalStateException) — the caller treats
+     * that as "probing is unavailable", not as a member failure.
+     */
+    fun probeOutboundResult(
+        url: String,
+        timeoutMs: Long = 5_000,
+        outboundTag: String? = null,
+    ): org.xrayrust.mobile.XrayOutboundProbeResult? {
+        val c = core ?: return null
+        return c.probeOutboundUrl(url, timeoutMs, outboundTag)
+    }
+
+    /** (down, up) payload bytes per outbound tag, completed + active. */
+    fun trafficByTag(): Map<String, Pair<Long, Long>> {
+        val snap = runCatching { core?.outboundAccountingSnapshot() }.getOrNull()
+            ?: return emptyMap()
+        return snap.outbounds.mapNotNull { e ->
+            val tag = e.outboundTag ?: return@mapNotNull null
+            tag to ((e.downlinkBytes + (e.activeDownlinkBytes ?: 0L)) to
+                (e.uplinkBytes + (e.activeUplinkBytes ?: 0L)))
+        }.toMap()
+    }
+
+    /** Live connection counts per outbound tag (0 when unavailable). */
+    fun activeConnectionsByTag(): Map<String, Int> {
+        val snap = runCatching { core?.connectionSnapshot() }.getOrNull()
+            ?: return emptyMap()
+        return snap.connections.mapNotNull { it.outboundTag }
+            .groupingBy { it }.eachCount()
+    }
+
+    /** Ends the probeOutboundUrl calls already running on this core. */
+    fun cancelProbes() {
+        runCatching { core?.cancelOutboundProbes() }
     }
 }
