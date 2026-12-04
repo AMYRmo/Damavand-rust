@@ -113,7 +113,9 @@ object AutoSelect {
     private const val PROBE_CONCURRENCY = 8
     private val DEAD_BACKOFF_MS = longArrayOf(15_000, 30_000, 60_000, 120_000, 300_000, 600_000)
     private val ALL_DOWN_BACKOFF_MS = longArrayOf(5_000, 10_000, 20_000, 30_000)
-    private const val DEFAULT_PROBE_URL = "https://www.gstatic.com/generate_204"
+    // 1.0.5: internal so Settings shows the effective probe URL when
+    // the stored override is blank (the row looked empty).
+    internal const val DEFAULT_PROBE_URL = "https://www.gstatic.com/generate_204"
     private const val FALLBACK_PROBE_URL = "https://cp.cloudflare.com/generate_204"
 
     data class Session(
