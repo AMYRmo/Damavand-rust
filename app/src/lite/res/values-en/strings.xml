@@ -580,6 +580,17 @@
     <string name="routing_ruleset_failed">Ruleset import failed — check the URL or your connection</string>
     <string name="routing_ruleset_empty">No usable rules in this ruleset</string>
     <string name="routing_rule_locked">Locked</string>
+    <!-- 1.0.6 — rule editor: edit, lock, clipboard import/export -->
+    <string name="routing_edit_rule">Edit rule</string>
+    <string name="routing_rule_lock">Lock rule</string>
+    <string name="routing_rule_unlock">Unlock rule</string>
+    <string name="routing_rule_locked_toast">This rule is locked — unlock it first</string>
+    <string name="routing_rule_pattern_examples">e.g. example.com, 1.2.3.4, geoip:ir, geosite:category-ir</string>
+    <string name="routing_rules_copy">Copy rules</string>
+    <string name="routing_rules_paste">Paste rules</string>
+    <string name="routing_rules_copied">%1$s rules copied</string>
+    <string name="routing_rules_pasted">%1$s rules added</string>
+    <string name="routing_rules_paste_failed">Clipboard text is not valid rules</string>
 
     <!-- 3.1.0 — PattNG: per-app proxy -->
     <string name="perapp_title">Proxy for apps</string>
