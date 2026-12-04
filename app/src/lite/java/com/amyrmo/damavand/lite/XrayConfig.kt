@@ -1113,8 +1113,16 @@ object XrayConfig {
                 }
                 "ws" -> putJsonObject("wsSettings") {
                     put("path", p.path.ifEmpty { "/" })
-                    putJsonObject("headers") {
-                        put("Host", p.host.ifEmpty { p.sni.ifEmpty { p.addr } })
+                    // Rust core (1.0.4): `host` inside `headers` is
+                    // deprecated — xray-rust warns on every WS outbound
+                    // ("use the independent `host` field"). Emit it as
+                    // its own field under RUST_CORE.
+                    if (RUST_CORE) {
+                        put("host", p.host.ifEmpty { p.sni.ifEmpty { p.addr } })
+                    } else {
+                        putJsonObject("headers") {
+                            put("Host", p.host.ifEmpty { p.sni.ifEmpty { p.addr } })
+                        }
                     }
                 }
                 // 3.2.16 (#52): httpupgrade links imported but lost
@@ -2249,7 +2257,21 @@ object XrayConfig {
                             // is gated on geoAvailable the same way.
                             val p = it.pattern.trim()
                             if (!geoAvailable && (p.startsWith("geosite:") || p.startsWith("geoip:"))) return@forEach
-                            add(customRuleJson(it))
+                            // Rust core (1.0.4): xray-rust refuses to
+                            // load a geosite entry with more than
+                            // 200,000 domains (geodata.rs
+                            // MAX_GEODATA_DOMAINS), and the downloaded
+                            // Loyalsoldier geosite.dat carries
+                            // CATEGORY-ADS-ALL at 208,460 domains — the
+                            // core would not start at all. category-ads
+                            // (850 domains) is the same list's ads
+                            // subset and loads fine; rewrite the
+                            // reference at emit time so the stored rule
+                            // keeps its original text.
+                            val rule = if (RUST_CORE) it.copy(
+                                pattern = p.replace("category-ads-all", "category-ads", ignoreCase = true)
+                            ) else it
+                            add(customRuleJson(rule))
                         }
                     }
                     // Global mode: everything goes through the proxy
@@ -2268,9 +2290,15 @@ object XrayConfig {
                         put("outboundTag", "block")
                     })
                     if (geoAvailable) {
+                        // Rust core (1.0.4): the -all list (208,460
+                        // domains in the downloaded Loyalsoldier file)
+                        // exceeds xray-rust's 200,000-domain cap per
+                        // entry, so the core refuses to start. Use the
+                        // ads subset instead (850 domains, loads fine).
+                        val adsList = if (RUST_CORE) "geosite:category-ads" else "geosite:category-ads-all"
                         add(buildJsonObject {
                             put("type", "field")
-                            putJsonArray("domain") { add(JsonPrimitive("geosite:category-ads-all")) }
+                            putJsonArray("domain") { add(JsonPrimitive(adsList)) }
                             put("outboundTag", "block")
                         })
                     }
