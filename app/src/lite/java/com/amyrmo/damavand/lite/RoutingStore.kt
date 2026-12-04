@@ -151,6 +151,13 @@ class RoutingStore(private val context: Context) {
         }
     }
 
+    /** Replace the whole per-app package set (1.0.5: bulk actions). */
+    fun setPerAppPackages(packages: Set<String>) {
+        synchronized(fileLock) {
+            savePerApp(loadPerApp().copy(packages = packages))
+        }
+    }
+
     // ---- per-server usage (bytes per profile id, bucketed by local day) ----
     //
     // 3.2.29: usage is stored per day ("yyyy-MM-dd" -> profileId -> bytes)
