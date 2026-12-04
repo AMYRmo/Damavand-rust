@@ -1,5 +1,7 @@
 package com.amyrmo.damavand.lite.ui.screens
 
+import android.graphics.drawable.Drawable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,12 +30,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
@@ -61,6 +67,10 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
     var apps by remember { mutableStateOf<List<Triple<String, String, Boolean>>?>(null) }
     // 1.0.5 (ZedSecure): system apps are hidden by default.
     var showSystem by remember { mutableStateOf(false) }
+    // 1.0.6 (ZedSecure): per-app icons, loaded lazily per row and
+    // cached — getApplicationIcon is a binder call, so it runs on
+    // IO and only once per package.
+    val iconCache = remember { mutableStateMapOf<String, Drawable?>() }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { vm.installedApps() }
@@ -308,6 +318,10 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            // 1.0.6 (ZedSecure): the app's icon, or
+                            // its initial letter while it loads.
+                            AppIcon(pkg = pkg, label = label, cache = iconCache)
+                            Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = label,
@@ -379,4 +393,51 @@ private fun BulkAction(textRes: Int, onClick: () -> Unit) {
         fontFamily = Vazirmatn,
         modifier = Modifier.clickable(onClick = onClick)
     )
+}
+
+/**
+ * One app's icon (1.0.6, ZedSecure): the launcher icon loaded
+ * lazily on IO and cached per package, with the app's initial
+ * letter as the fallback while it loads or when it cannot be read.
+ */
+@Composable
+private fun AppIcon(
+    pkg: String,
+    label: String,
+    cache: MutableMap<String, Drawable?>
+) {
+    val context = LocalContext.current
+    var icon by remember(pkg) { mutableStateOf(cache[pkg]) }
+    LaunchedEffect(pkg) {
+        if (icon == null && !cache.containsKey(pkg)) {
+            val drawable = withContext(Dispatchers.IO) {
+                runCatching { context.packageManager.getApplicationIcon(pkg) }.getOrNull()
+            }
+            cache[pkg] = drawable
+            icon = drawable
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .background(LiteColors.surface2, RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        val drawable = icon
+        if (drawable != null) {
+            Image(
+                bitmap = remember(drawable) { drawable.toBitmap(96, 96).asImageBitmap() },
+                contentDescription = null,
+                modifier = Modifier.size(32.dp)
+            )
+        } else {
+            Text(
+                text = label.firstOrNull()?.uppercase().orEmpty(),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = LiteColors.accent,
+                fontFamily = Vazirmatn
+            )
+        }
+    }
 }
