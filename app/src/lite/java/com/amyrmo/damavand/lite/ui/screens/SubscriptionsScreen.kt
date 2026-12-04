@@ -454,7 +454,7 @@ private fun AddFetchButton(enabled: Boolean, adding: Boolean, onClick: () -> Uni
         if (adding) {
             CircularProgressIndicator(
                 modifier = Modifier.size(20.dp),
-                color = Color.White,
+                color = LiteColors.onAccent,
                 strokeWidth = 2.dp
             )
             Spacer(Modifier.width(8.dp))
@@ -549,7 +549,7 @@ private fun ReorderableCollectionItemScope.SubscriptionRow(
                     checked = sub.autoUpdate,
                     onCheckedChange = onAutoUpdate,
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
+                        checkedThumbColor = LiteColors.onAccent,
                         checkedTrackColor = LiteColors.accent,
                         checkedBorderColor = Color.Transparent,
                         uncheckedThumbColor = LiteColors.text,
