@@ -100,6 +100,24 @@ class RoutingStore(private val context: Context) {
     }
 
     /**
+     * Move the rule with [fromId] to the position of the rule with
+     * [toId] (1.0.6, drag reorder): the local list order in the UI
+     * is the source of truth while dragging; this persists the drop.
+     */
+    fun moveRule(fromId: String, toId: String) {
+        synchronized(fileLock) {
+            val config = loadRouting()
+            val list = config.rules.toMutableList()
+            val from = list.indexOfFirst { it.id == fromId }
+            val to = list.indexOfFirst { it.id == toId }
+            if (from < 0 || to < 0 || from == to) return
+            val rule = list.removeAt(from)
+            list.add(to, rule)
+            saveRouting(config.copy(rules = list))
+        }
+    }
+
+    /**
      * Append rules from a ruleset import (1.0.6, PattNG P76):
      * locked rules already stored are never touched, and a rule
      * whose (name, pattern, action) already exists is skipped, so
