@@ -31,7 +31,7 @@ internal fun VlessEditor(ctx: EditorCtx) {
         )
         ManualChipRow(
             labelRes = R.string.manual_network,
-            options = listOf("tcp", "ws", "grpc", "xhttp", "kcp"),
+            options = listOf("tcp", "ws", "grpc", "xhttp", "httpupgrade", "kcp"),
             selected = f("net").ifEmpty { "tcp" },
             onSelect = { setF("net", it) }
         )
@@ -40,16 +40,23 @@ internal fun VlessEditor(ctx: EditorCtx) {
             value = f("sni"),
             onValueChange = { setF("sni", it) }
         )
-        ManualField(
-            labelRes = R.string.manual_path,
-            value = f("path"),
-            onValueChange = { setF("path", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_host,
-            value = f("host"),
-            onValueChange = { setF("host", it) }
-        )
+        // 1.0.8 (PattNG): path/host are hidden for gRPC — they ARE
+        // the service name and authority there (GrpcXhttpFields).
+        if (f("net") != "grpc") {
+            ManualField(
+                labelRes = R.string.manual_path,
+                value = f("path"),
+                onValueChange = { setF("path", it) }
+            )
+            ManualField(
+                labelRes = R.string.manual_host,
+                value = f("host"),
+                onValueChange = { setF("host", it) }
+            )
+        }
+        // 1.0.8 (PattNG CommonNetworkFields): gRPC service name +
+        // authority + mode, XHTTP mode + extra.
+        GrpcXhttpFields(ctx)
         // 1.0.5 (PattNG KCP): header type + seed + MTU/TTI, only
         // for KCP. For TCP the header type is the HTTP-header
         // obfuscation (headerType=http).
