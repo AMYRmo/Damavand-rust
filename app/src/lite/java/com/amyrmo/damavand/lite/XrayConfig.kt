@@ -50,8 +50,12 @@ object XrayConfig {
         val dnsServers: List<String> = listOf("8.8.8.8", "1.1.1.1"),
         val routingMode: String = "bypass_lan", // global | bypass_lan | custom
         val customRules: List<RoutingRule> = emptyList(),
-        // 3.2.0 (PattNG parity).
-        val socksPort: Int = 1080,
+        // 3.2.0 (PattNG parity). Rust variant default 1082: Damavand
+        // (Go core) listens on 1080, and the two apps install side by
+        // side — sharing the port fails the rust core at startup with
+        // "Address already in use" whenever Damavand's service is
+        // alive (seen on-device 1.0.0).
+        val socksPort: Int = if (RUST_CORE) 1082 else 1080,
         val socksUser: String = "",
         val socksPass: String = "",
         val socksUdp: Boolean = true,
