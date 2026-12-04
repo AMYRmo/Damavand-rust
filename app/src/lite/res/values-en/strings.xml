@@ -348,6 +348,11 @@
     <string name="manual_flow">Flow</string>
     <string name="manual_encryption">Encryption (VLESS)</string>
     <string name="manual_vmess_security">VMess security</string>
+    <string name="manual_grpc_service_name">gRPC service name</string>
+    <string name="manual_grpc_authority">gRPC authority</string>
+    <string name="manual_grpc_mode">gRPC mode</string>
+    <string name="manual_xhttp_mode">XHTTP mode</string>
+    <string name="manual_xhttp_extra">XHTTP extra (JSON)</string>
     <string name="manual_kcp_header">KCP header</string>
     <string name="manual_kcp_seed">Seed (KCP)</string>
     <string name="manual_kcp_mtu">MTU (KCP)</string>
