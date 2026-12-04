@@ -579,6 +579,17 @@
     <string name="routing_ruleset_failed">ایمپورت ruleset ناموفق بود — آدرس یا اینترنت را بررسی کن</string>
     <string name="routing_ruleset_empty">در این ruleset قانون قابل‌استفاده‌ای نبود</string>
     <string name="routing_rule_locked">قفل‌شده</string>
+    <!-- 1.0.6 — rule editor: edit, lock, clipboard import/export -->
+    <string name="routing_edit_rule">ویرایش قانون</string>
+    <string name="routing_rule_lock">قفل کردن قانون</string>
+    <string name="routing_rule_unlock">باز کردن قفل قانون</string>
+    <string name="routing_rule_locked_toast">این قانون قفله — اول قفلش رو باز کن</string>
+    <string name="routing_rule_pattern_examples">مثال: example.com ، 1.2.3.4 ، geoip:ir ، geosite:category-ir</string>
+    <string name="routing_rules_copy">کپی قوانین</string>
+    <string name="routing_rules_paste">چسباندن قوانین</string>
+    <string name="routing_rules_copied">%1$s قانون کپی شد</string>
+    <string name="routing_rules_pasted">%1$s قانون اضافه شد</string>
+    <string name="routing_rules_paste_failed">متن کلیپ‌بورد قانون معتبر نیست</string>
 
     <!-- 3.1.0 — PattNG: per-app proxy -->
     <string name="perapp_title">پروکسی برای برنامه‌ها</string>
