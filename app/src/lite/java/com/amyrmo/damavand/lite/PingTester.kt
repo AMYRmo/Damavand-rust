@@ -4,26 +4,30 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
-import javax.net.ssl.SNIHostName
-import javax.net.ssl.SSLParameters
-import javax.net.ssl.SSLSocketFactory
 
 /**
- * Real per-profile ping: TCP connect, then a TLS handshake when the
- * profile uses TLS or Reality (SNI from the profile). Returns the
- * round-trip time in milliseconds, or -1 when the profile is
- * unreachable / the handshake fails. A failed TLS handshake is a
- * failed test (not a TCP-only ping), because a config that cannot
- * complete TLS cannot carry a tunnel.
+ * Real per-profile ping: a plain TCP connect to the profile's
+ * address:port. Returns the round-trip time in milliseconds, or -1
+ * when the profile is unreachable.
  *
- * 1.0.7 (C-16): Reality used to be TCP-only, and plain TLS ran with
- * endpointIdentificationAlgorithm = null — a server whose cert
- * belongs to another SNI pinged green while Xray (which verifies)
- * refused it. The handshake now runs for both, with "HTTPS"
- * hostname verification. Honest limit: the ping still cannot
- * validate a Reality public key / shortId — that needs a full Xray
- * dial, so a Reality profile with a wrong key can still ping green;
- * only a real connect proves it.
+ * 1.0.7 (ZedSecure parity): this used to also run a TLS handshake
+ * with HTTPS hostname verification (1.0.7 C-16 in the Go line — a
+ * server whose cert belonged to another SNI pinged green while Xray
+ * refused it). That handshake is the wrong test on Amir's network:
+ * his operator's DPI kills TLS handshakes to Cloudflare IPs (the
+ * 1.0.12 disconnect proof — CF :2053 dials reset ~30x in 3 min),
+ * so a TCP-reachable config showed no ping at all: ZedSecure showed
+ * ~17 pings for the AMYR sub while Damavand-rust showed 2, on the
+ * same phone and network. ZedSecure's list ping is a plain TCP
+ * connect (PingService.tcpPing) with no TLS — the tunnel itself is
+ * what proves the cert, via the service's real tunnel test on the
+ * fastest candidates. So the ping is TCP-only now; a wrong-cert
+ * config may ping green again, and the connect will still refuse
+ * it, exactly like ZedSecure.
+ *
+ * The 5 s timeout is kept (not ZedSecure's 2.5 s): his network has
+ * shown live pings over 4 s, and a shorter timeout would drop
+ * slow-but-alive servers from the list.
  */
 object PingTester {
 
@@ -44,28 +48,6 @@ object PingTester {
             val target = resolveTarget(parsed.addr, preferIpv6)
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(target, parsed.port), TIMEOUT_MS)
-                if (parsed.tls == "tls" || parsed.tls == "reality") {
-                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                    val ssl = factory.createSocket(socket, parsed.addr, parsed.port, true) as javax.net.ssl.SSLSocket
-                    try {
-                        val sni = parsed.sni.ifEmpty { parsed.addr }
-                        val params = ssl.sslParameters
-                        // An IP literal is not a valid SNI hostname
-                        // (SNIHostName throws) — skip SNI then, the
-                        // handshake + HTTPS verification still run.
-                        if (!XrayConfig.isIpLiteral(sni)) {
-                            params.serverNames = listOf(SNIHostName(sni))
-                        }
-                        // 1.0.7 (C-16): verify the cert belongs to the
-                        // SNI — Xray verifies, so the ping must too.
-                        params.endpointIdentificationAlgorithm = "HTTPS"
-                        ssl.sslParameters = params
-                        ssl.soTimeout = TIMEOUT_MS
-                        ssl.startHandshake()
-                    } finally {
-                        runCatching { ssl.close() }
-                    }
-                }
             }
             System.currentTimeMillis() - t0
         } catch (_: Exception) {
