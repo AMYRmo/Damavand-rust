@@ -199,7 +199,7 @@ object RootProxyManager {
         } catch (_: Exception) {
             null
         }
-        val perAppEnabled = perApp != null && perApp.packages.isNotEmpty()
+        val perAppEnabled = perApp != null && perApp.mode != "off" && perApp.packages.isNotEmpty()
         val bypassApps = perAppEnabled && perApp.mode != "allow_only"
         val selectedUids = if (perAppEnabled) {
             perApp.packages.mapNotNull { pkg ->
