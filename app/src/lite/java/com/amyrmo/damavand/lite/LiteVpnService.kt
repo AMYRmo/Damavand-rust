@@ -314,18 +314,10 @@ class LiteVpnService : VpnService() {
             }
         } catch (_: Exception) {
         }
-        XrayController.onCoreShutdown = {
-            // 3.2.23: the core reports its shutdown on its own thread;
-            // run the drop handling on the main thread, so stopTunnel's
-            // caller guard (main / current worker / current poller)
-            // lets it through.
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                if (connected) {
-                    broadcastLog("core stopped unexpectedly")
-                    onTunnelDropped()
-                }
-            }
-        }
+        // Rust variant: the xray-rust API has no core-shutdown callback,
+        // so nothing is registered here. A core that dies unexpectedly is
+        // caught by the service poller (probe failures with no traffic
+        // flowing, the 1.0.12 gate) instead of a callback.
     }
 
     private val queryReceiver = object : BroadcastReceiver() {
@@ -1136,32 +1128,42 @@ class LiteVpnService : VpnService() {
             lastDetail = getString(R.string.aether_root_unsupported)
             broadcastStatus(); stopTunnel(); return
         }
+        // 3.2.8 (Auto, rust variant): the tuning + remembered pick
+        // feed BOTH the config (buildAutoSelect) and the app-side
+        // policy loop (AutoSelect.prepare) — computed once, here.
+        var autoTuning: AutoSelectTuning? = null
+        var autoInitialTag: String? = null
+        if (autoMode) {
+            autoTuning = try {
+                kotlinx.coroutines.runBlocking {
+                    SettingsStore(applicationContext).autoTuningNow()
+                }
+            } catch (_: Exception) {
+                AutoSelectTuning()
+            }
+            autoInitialTag = autoId?.let { id ->
+                try {
+                    val picked = kotlinx.coroutines.runBlocking {
+                        SettingsStore(applicationContext).autoLastPickNow(id)
+                    }
+                    val profiles = ProfileRepository(applicationContext).loadProfiles()
+                    val idx = links.indexOfFirst { link ->
+                        profiles.firstOrNull { it.link == link }?.id == picked
+                    }
+                    if (idx >= 0) "proxy@$idx" else null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
         val cfg = when {
             aetherMode -> aetherResult?.first
             chainAether is ChainAetherResult.Ok -> chainAether.config
             autoMode -> {
-                val tuning = try {
-                    kotlinx.coroutines.runBlocking {
-                        SettingsStore(applicationContext).autoTuningNow()
-                    }
-                } catch (_: Exception) {
-                    AutoSelectTuning()
-                }
-                val initialTag = autoId?.let { id ->
-                    try {
-                        val picked = kotlinx.coroutines.runBlocking {
-                            SettingsStore(applicationContext).autoLastPickNow(id)
-                        }
-                        val profiles = ProfileRepository(applicationContext).loadProfiles()
-                        val idx = links.indexOfFirst { link ->
-                            profiles.firstOrNull { it.link == link }?.id == picked
-                        }
-                        if (idx >= 0) "proxy@$idx" else null
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-                XrayConfig.buildAutoSelect(links, tuning, initialTag, activeSocksPort, geoReady, settings)
+                XrayConfig.buildAutoSelect(
+                    links, autoTuning ?: AutoSelectTuning(), autoInitialTag,
+                    activeSocksPort, geoReady, settings,
+                )
             }
             else -> XrayConfig.buildLinks(links, activeSocksPort, geoReady, settings)
         } ?: run {
@@ -1195,7 +1197,10 @@ class LiteVpnService : VpnService() {
                         else -> p.name
                     }
                 }
-                AutoSelect.prepare(autoId ?: AutoSelectIds.ALL, memberProfiles)
+                AutoSelect.prepare(
+                    autoId ?: AutoSelectIds.ALL, memberProfiles,
+                    autoTuning ?: AutoSelectTuning(), autoInitialTag,
+                )
             } catch (_: Exception) {
             }
         }
@@ -1227,7 +1232,9 @@ class LiteVpnService : VpnService() {
         fun establishTun(withIpv6: Boolean): ParcelFileDescriptor? = try {
             Builder().apply {
                 setSession(getString(R.string.app_name))
-                setMtu(settings.mtu)
+                // One MTU for the interface and the core: the rust lib
+                // only runs 1280..9000 (XrayController.supportedMtu).
+                setMtu(XrayController.supportedMtu(settings.mtu))
                 addAddress(settings.ifaceAddr, 30)
                 addRoute("0.0.0.0", 0)
                 if (withIpv6) {
@@ -1329,11 +1336,12 @@ class LiteVpnService : VpnService() {
             if (previousTun != null && previousTun !== descriptor) {
                 try { previousTun.close() } catch (_: Exception) {}
             }
-            // Xray-tun mode (3.2.9): hand the VPN fd to the core — Go
-            // dups it at start, so the descriptor stays owned here and
-            // closes normally in stopTunnel. HEV mode keeps the bridge.
+            // Xray-tun mode (3.2.9): hand the VPN fd to the core — the
+            // rust fd is Borrowed, so the descriptor stays owned here
+            // and closes normally in stopTunnel. HEV mode keeps the
+            // bridge. The MTU must match the interface (see setMtu).
             val tunFd = if (tunMode) descriptor!!.fd else 0
-            if (!XrayController.start(cfg, tunFd)) {
+            if (!XrayController.start(cfg, tunFd, XrayController.supportedMtu(settings.mtu))) {
                 lastDetail = getString(R.string.conn_core_failed, XrayController.lastError ?: "")
                 broadcastStatus(); stopTunnel(); return
             }
@@ -1705,6 +1713,15 @@ class LiteVpnService : VpnService() {
                         // never become the displayed ping — it only fills
                         // in when the profile has no tested ping yet.
                         val probe = XrayController.measureDelay(currentTestUrl)
+                        // Rust variant (Auto): feed the tunnel probe into
+                        // the policy loop as real-traffic evidence — a
+                        // failed probe counts as a hard failure of the
+                        // selected member (the fork's recordOutcome), so
+                        // the loop suspects it after 2 failures and
+                        // fails over before the 3-strike drop below.
+                        if (autoMode && autoSessionActive) {
+                            try { AutoSelect.noteTunnelProbe(probe >= 0) } catch (_: Exception) {}
+                        }
                         if (probe >= 0) {
                             probePingMs = probe
                             if (profilePingMs <= 0) pingMs = probe
@@ -1925,8 +1942,8 @@ class LiteVpnService : VpnService() {
         // the current poller (a tunnel drop) may stop the tunnel. A
         // stale "lite-connect" worker whose failure path runs after a
         // newer start would otherwise AetherEngine.stop() the new core
-        // mid-startup. (onCoreShutdown and onAetherExit post to the
-        // main thread, so they pass this guard.)
+        // mid-startup. (onAetherExit posts to the main thread, so it
+        // passes this guard.)
         val caller = Thread.currentThread()
         if (caller !== worker && caller !== poller && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return
         // 3.2.27 (PattNG HandoverGate): close the gate first — no new
