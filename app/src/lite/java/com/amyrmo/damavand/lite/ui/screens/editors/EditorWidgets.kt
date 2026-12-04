@@ -327,17 +327,21 @@ internal fun ManualCycleRow(
                 fontFamily = Vazirmatn,
                 modifier = Modifier.weight(1f)
             )
-            Text(
-                text = selected.ifEmpty { stringResource(R.string.manual_fingerprint_default) },
-                fontSize = 13.sp,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                color = LiteColors.accent,
-                fontFamily = Vazirmatn,
-                modifier = Modifier.padding(end = 4.dp)
-            )
-            ChevronDownIcon(size = 14.dp, color = LiteColors.textSecondary)
-        }
-        DropdownMenu(
+            // 1.0.5: the menu anchors to the value (right side) — as a
+            // child of the full-width Box it opened at the left edge.
+            Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = selected.ifEmpty { stringResource(R.string.manual_fingerprint_default) },
+                        fontSize = 13.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        color = LiteColors.accent,
+                        fontFamily = Vazirmatn,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                    ChevronDownIcon(size = 14.dp, color = LiteColors.textSecondary)
+                }
+                DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
@@ -360,6 +364,8 @@ internal fun ManualCycleRow(
                         if (!isSelected) onSelect(option)
                     }
                 )
+            }
+                }
             }
         }
     }
