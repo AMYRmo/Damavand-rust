@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -32,6 +33,7 @@ object LiteColors {
     fun applyDynamic(on: Boolean) { dynamic = on }
 
     private var dynamicAccent: Color? by mutableStateOf(null)
+    private var dynamicOnAccent: Color? by mutableStateOf(null)
     private var dynamicBg: Color? by mutableStateOf(null)
     private var dynamicSurface: Color? by mutableStateOf(null)
     private var dynamicSurface2: Color? by mutableStateOf(null)
@@ -45,11 +47,19 @@ object LiteColors {
     // page, the cards and the elevated surfaces are visibly different
     // tones instead of one flat slab (background/surface/surfaceVariant
     // are nearly identical in a dark dynamic scheme).
+    // 1.0.5: the steps are bigger still (page Lowest, cards High,
+    // elevated Highest) — Low/High still blended into one slab on a
+    // monochrome wallpaper. And a near-monochrome wallpaper yields a
+    // near-white/gray primary, which as an accent is invisible (white
+    // fills with white content, white toggles): when the primary is
+    // too desaturated, the accent stays unset so the fixed Damavand
+    // Red is used instead, and onAccent follows the accent in use.
     fun applyDynamicScheme(scheme: ColorScheme?) {
-        dynamicAccent = scheme?.primary
+        dynamicAccent = scheme?.primary?.takeIf { it.saturatedEnough() }
+        dynamicOnAccent = if (dynamicAccent != null) scheme?.onPrimary else null
         dynamicBg = scheme?.surfaceContainerLowest
-        dynamicSurface = scheme?.surfaceContainerLow
-        dynamicSurface2 = scheme?.surfaceContainerHigh
+        dynamicSurface = scheme?.surfaceContainerHigh
+        dynamicSurface2 = scheme?.surfaceContainerHighest
         dynamicText = scheme?.onSurface
         dynamicTextSecondary = scheme?.onSurfaceVariant
         dynamicHairline = scheme?.outlineVariant
@@ -84,6 +94,13 @@ object LiteColors {
     // Damavand Red — the ONLY accent (unless dynamic color is on).
     val accent: Color get() = if (dynamic && dynamicAccent != null) dynamicAccent!!
         else Color(0xFFE5322D)
+    // Content on an accent fill (switch thumb, icon on an accent
+    // button): the scheme's onPrimary while a dynamic accent is in
+    // use, else white (the fixed red's content). White content on a
+    // near-white dynamic primary was invisible — this is the token
+    // that fixes it.
+    val onAccent: Color get() = if (dynamic && dynamicOnAccent != null) dynamicOnAccent!!
+        else Color.White
     val green: Color get() = if (dark) Color(0xFF34C77B) else Color(0xFF1E8E4F)
     val error: Color get() = if (dark) Color(0xFFE5484D) else Color(0xFFD92D20)
     val amber: Color get() = if (dark) Color(0xFFD8A13A) else Color(0xFFB7791F)
@@ -91,6 +108,15 @@ object LiteColors {
         else if (dark) Color(0x8C1A1C1F) else Color(0x8CFFFFFF)
     val bottomBar: Color get() = if (dynamic && dynamicBottomBar != null) dynamicBottomBar!!
         else if (dark) Color(0xEB0E0F11) else Color(0xEBF2F3F5)
+}
+
+/** True when the color carries enough hue to read as an accent (1.0.5):
+ * a dynamic primary below this saturation looks white/gray, so it is
+ * not used as the accent at all. */
+private fun Color.saturatedEnough(): Boolean {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(toArgb(), hsv)
+    return hsv[1] >= 0.25f
 }
 
 /** Resolve a stored theme mode ("system"/"dark"/"light") to dark or not. */
