@@ -152,8 +152,12 @@ class SettingsStore(private val context: Context) {
     val dnsServers: Flow<String> = context.liteDataStore.data.map { it[KEY_DNS_SERVERS] ?: "8.8.8.8,1.1.1.1" }
     val routingMode: Flow<String> = context.liteDataStore.data.map { it[KEY_ROUTING_MODE] ?: "bypass_lan" }
     val perAppMode: Flow<String> = context.liteDataStore.data.map { it[KEY_PERAPP_MODE] ?: "bypass" }
-    // 3.2.0.
-    val socksPort: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_PORT] ?: "1080" }
+    // 3.2.0. Rust variant (RUST_CORE): the local SOCKS port defaults
+    // to 1082, not 1080 — Damavand (Go core) already listens on 1080,
+    // and the two apps install side by side, so sharing the port made
+    // the rust core fail at startup with "Address already in use"
+    // whenever Damavand's service was alive (seen on-device 1.0.0).
+    val socksPort: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_PORT] ?: if (XrayConfig.RUST_CORE) "1082" else "1080" }
     // 1.0.1.9 (Portal): persisted home-interface choice, default Damavand.
     val homeDesign: Flow<String> = context.liteDataStore.data.map { it[KEY_HOME_DESIGN] ?: HOME_DESIGN_DAMAVAND }
     val socksUser: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_USER] ?: "" }
@@ -400,8 +404,8 @@ class SettingsStore(private val context: Context) {
     suspend fun selectedProfileIdNow(): String? = selectedProfileId.first()
     suspend fun testUrlNow(): String = testUrl.first()
     suspend fun dnsServersNow(): String = dnsServers.first()
-    // 3.2.0.
-    suspend fun socksPortNow(): Int = socksPort.first().toIntOrNull()?.coerceIn(1, 65535) ?: 1080
+    // 3.2.0. (Rust variant default 1082 — see the socksPort Flow above.)
+    suspend fun socksPortNow(): Int = socksPort.first().toIntOrNull()?.coerceIn(1, 65535) ?: if (XrayConfig.RUST_CORE) 1082 else 1080
     suspend fun homeDesignNow(): String = homeDesign.first()
     suspend fun mtuNow(): Int = mtu.first().toIntOrNull()?.coerceIn(576, 9000) ?: 1500
     suspend fun ifaceAddrNow(): String = ifaceAddr.first().trim().ifEmpty { "10.8.0.2" }
