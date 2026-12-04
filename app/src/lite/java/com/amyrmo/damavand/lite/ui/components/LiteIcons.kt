@@ -99,6 +99,18 @@ fun PhoneLineIcon(size: Dp, color: Color) {
     VectorLineIcon(PhoneVector, size, color)
 }
 
+/** Padlock, closed (1.0.6, rule editor). */
+@Composable
+fun LockLineIcon(size: Dp, color: Color) {
+    VectorLineIcon(LockVector, size, color)
+}
+
+/** Padlock, open (1.0.6, rule editor). */
+@Composable
+fun LockOpenLineIcon(size: Dp, color: Color) {
+    VectorLineIcon(LockOpenVector, size, color)
+}
+
 /** A simple 24dp spacer matching an icon's box (keeps rows aligned). */
 @Composable
 fun IconSpacer(size: Dp = 20.dp) {
