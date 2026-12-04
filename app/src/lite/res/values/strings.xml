@@ -156,7 +156,7 @@
     <string name="about_package">بسته برنامه</string>
     <string name="about_core">هسته</string>
     <string name="about_repo">مخزن</string>
-    <string name="about_repo_value">AMYRmo/Damavand — شاخه lite</string>
+    <string name="about_repo_value">AMYRmo/Damavand-rust</string>
     <string name="about_copy">دماوند — برای اتصال سریع و کم‌مصرف ساخته شده است.</string>
 
     <!-- Subscription import -->
@@ -293,8 +293,11 @@
     <string name="routing_preset_bypass_ir">ایران مستقیم</string>
     <string name="routing_preset_bypass_ru">روسیه مستقیم</string>
     <string name="routing_preset_block_ads">مسدود کردن تبلیغات</string>
+    <string name="routing_preset_bypass_lan">شبکه محلی مستقیم</string>
+    <string name="routing_preset_lan_ips">IPهای خصوصی</string>
+    <string name="routing_preset_lan_domains">دامنه‌های خصوصی</string>
     <string name="routing_builtin_title">قوانین داخلی (قفل)</string>
-    <string name="routing_builtin_private">شبکه‌های خصوصی (10/8، 172.16/12، 192.168/16)</string>
+    <string name="routing_builtin_private">شبکه‌های خصوصی (محلی و لوپ‌بک)</string>
     <string name="routing_builtin_torrent">ترافیک تورنت</string>
     <string name="routing_builtin_ads">دامنه‌های تبلیغاتی (با فایل geo)</string>
     <string name="logs_source_app">لاگ برنامه</string>
@@ -550,6 +553,15 @@
     <string name="routing_mode_bypass_lan_desc">آدرس‌های شبکه محلی مستقیم می‌روند، بقیه از تونل</string>
     <string name="routing_mode_custom">قوانین سفارشی</string>
     <string name="routing_mode_custom_desc">قوانین خودت را اضافه کن — اول قوانین سفارشی اعمال می‌شوند</string>
+    <string name="routing_mode_bypass_ir">دور زدن ایران</string>
+    <string name="routing_mode_bypass_ir_desc">ترافیک ایران مستقیم می‌رود، بقیه از تونل</string>
+    <string name="routing_mode_bypass_lan_ir">دور زدن شبکه محلی و ایران</string>
+    <string name="routing_mode_bypass_lan_ir_desc">شبکه محلی و ترافیک ایران مستقیم می‌روند، بقیه از تونل</string>
+    <string name="routing_block_ads_title">مسدود کردن تبلیغات</string>
+    <string name="routing_block_ads_desc">دامنه‌های تبلیغاتی مسدود می‌شوند (نیاز به فایل موقعیت دارد)</string>
+    <string name="routing_geo_needed">بعضی قوانین به فایل موقعیت (geoip/geosite) نیاز دارند</string>
+    <string name="routing_geo_download">دانلود</string>
+    <string name="routing_builtin_iran">ترافیک ایران (با فایل geo)</string>
     <string name="routing_rules_title">قوانین سفارشی</string>
     <string name="routing_add_rule">افزودن قانون</string>
     <string name="routing_rule_name">نام قانون</string>
@@ -574,6 +586,13 @@
     <string name="perapp_mode_bypass_desc">همه برنامه‌ها از VPN استفاده می‌کنند، جز برنامه‌های انتخاب‌شده</string>
     <string name="perapp_mode_allow">فقط برنامه‌های انتخاب‌شده</string>
     <string name="perapp_mode_allow_desc">فقط برنامه‌های انتخاب‌شده از VPN استفاده می‌کنند</string>
+    <string name="perapp_mode_off">خاموش</string>
+    <string name="perapp_mode_off_desc">همه برنامه‌ها از VPN استفاده می‌کنند</string>
+    <string name="perapp_show_system">نمایش برنامه‌های سیستمی</string>
+    <string name="perapp_selected_count">%s انتخاب شده</string>
+    <string name="perapp_select_all">انتخاب همه</string>
+    <string name="perapp_select_none">پاک کردن انتخاب</string>
+    <string name="perapp_invert">معکوس</string>
     <string name="perapp_search_hint">جست‌وجوی برنامه…</string>
     <string name="perapp_empty">برنامه‌ای پیدا نشد</string>
     <string name="perapp_applies_next">از اتصال بعدی اعمال می‌شود</string>
@@ -584,6 +603,10 @@
     <string name="settings_group_backup">پشتیبان‌گیری</string>
     <string name="settings_group_webdav">WebDAV</string>
     <string name="settings_group_logs">لاگ‌ها</string>
+    <string name="settings_group_assets">فایل‌های موقعیت</string>
+    <string name="settings_group_dns">DNS</string>
+    <string name="settings_group_appearance">ظاهر</string>
+    <string name="settings_group_notifications">اعلان‌ها</string>
     <string name="settings_subscriptions">مدیریت اشتراک‌ها</string>
     <string name="settings_subscriptions_desc">به‌روزرسانی، تغییر نام و حذف سابسکریپشن‌ها</string>
     <string name="settings_routing">مسیریابی</string>
