@@ -32,6 +32,15 @@ import org.json.JSONObject
  */
 object XrayConfig {
 
+    /**
+     * Rust variant: this tree emits configs for the xray-rust core
+     * (0.10.1) only — never for the Go core. The RUST_CORE branches
+     * below are the sanitizer rules from the amng_xray_rust_config
+     * skill: fields the rust checker rejects are not emitted here,
+     * so a config that builds is a config the core accepts.
+     */
+    internal const val RUST_CORE = true
+
     /** Connection settings snapshot (defaults = the 3.0.0 behaviour). */
     data class XraySettings(
         val muxEnabled: Boolean = false,
@@ -363,7 +372,11 @@ object XrayConfig {
             val (from, to) = hopInterval(p) ?: return null
             return buildJsonObject {
                 put("mode", "intervalRemote")
-                putJsonObject("interval") {
+                // Rust: the hop interval reads an i32 or a
+                // "from-to" string — the Go shape's {"from","to"}
+                // object is rejected by the checker.
+                if (RUST_CORE) put("interval", "$from-$to")
+                else putJsonObject("interval") {
                     put("from", from)
                     put("to", to)
                 }
@@ -420,6 +433,35 @@ object XrayConfig {
             p.hyMinPacketSize.isNotBlank() || p.hyMaxPacketSize.isNotBlank()
 
     /**
+     * Rust: rewrite the Go-shaped parts of a verbatim finalMask that
+     * the checker rejects. Today that is only the udphop mask's
+     * interval — Go writes {"from","to"}, rust reads an i32 or a
+     * "from-to" string. Anything unrecognised passes through
+     * untouched; the checker judges it at build time.
+     */
+    private fun normalizeRustFinalMask(mask: JsonObject): JsonObject {
+        val udp = mask["udp"] as? JsonArray ?: return mask
+        var changed = false
+        val fixed = udp.map { element ->
+            val obj = element as? JsonObject ?: return@map element
+            val type = (obj["type"] as? JsonPrimitive)?.content?.lowercase()
+            if (type != "udphop") return@map element
+            val settings = obj["settings"] as? JsonObject ?: return@map element
+            val interval = settings["interval"] as? JsonObject ?: return@map element
+            val from = (interval["from"] as? JsonPrimitive)?.intOrNull ?: return@map element
+            val to = (interval["to"] as? JsonPrimitive)?.intOrNull ?: return@map element
+            changed = true
+            val newSettings = settings.toMutableMap()
+            newSettings["interval"] = JsonPrimitive("$from-$to")
+            JsonObject(obj.toMutableMap().also { it["settings"] = JsonObject(newSettings) })
+        }
+        if (!changed) return mask
+        val out = mask.toMutableMap()
+        out["udp"] = JsonArray(fixed)
+        return JsonObject(out)
+    }
+
+    /**
      * 1.0.8 (slice 5): the Hysteria2 finalmask, merged. The
      * profile's verbatim finalMask JSON (if parseable) supplies
      * every part it defines; the generated salamander mask, the
@@ -432,7 +474,7 @@ object XrayConfig {
     internal fun buildHy2FinalMask(p: Parsed): JsonObject? {
         val custom = p.finalMaskJson.takeIf { it.isNotBlank() }?.let { raw ->
             runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
-        }
+        }?.let { if (RUST_CORE) normalizeRustFinalMask(it) else it }
         val customUdp = custom?.get("udp") as? JsonArray
         fun hasMask(type: String): Boolean =
             customUdp?.any { (it as? JsonObject)?.get("type")?.let { t -> (t as? JsonPrimitive)?.content == type } == true } == true
@@ -965,7 +1007,10 @@ object XrayConfig {
                     // so any profile, chain or Auto group with a `cs`
                     // link could not connect at all.
                     val suites = p.cipherSuites.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                    if (!masqueH3 && suites.isNotEmpty()) {
+                    // Rust: the checker rejects cipherSuites outright —
+                    // the profile keeps the value for the editor, but
+                    // the core never sees it.
+                    if (!RUST_CORE && !masqueH3 && suites.isNotEmpty()) {
                         put("cipherSuites", suites.joinToString(":"))
                     }
                     // 1.0.6 (PattNG P76, 1cc8e433): curvePreferences
@@ -986,10 +1031,14 @@ object XrayConfig {
                     // emitted as-is; attachEchOutbounds (assemble)
                     // checks it, appends it and points echSockopt at
                     // its tag.
-                    if (p.echConfigList.isNotEmpty()) put("echConfigList", p.echConfigList)
+                    // Rust: stock 0.10.1 rejects echConfigList — ECH
+                    // is dropped for this variant (Amir's order,
+                    // 2026-11-30). The values stay parsed for the
+                    // editor round-trip, but never reach the core.
+                    if (!RUST_CORE && p.echConfigList.isNotEmpty()) put("echConfigList", p.echConfigList)
                     if (p.verifyPeerCertByName.isNotEmpty()) put("verifyPeerCertByName", p.verifyPeerCertByName)
                     if (p.pinnedCA256.isNotEmpty()) put("pinnedPeerCertSha256", p.pinnedCA256)
-                    if (p.echOutbound.isNotEmpty()) put("echOutbound", p.echOutbound)
+                    if (!RUST_CORE && p.echOutbound.isNotEmpty()) put("echOutbound", p.echOutbound)
                 }
             } else if (p.tls == "reality") {
                 put("security", "reality")
@@ -1087,7 +1136,35 @@ object XrayConfig {
                     put("mode", p.xhttpMode.ifEmpty { "auto" })
                     p.xhttpExtra.takeIf { it.isNotBlank() }?.let { raw ->
                         (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject)
-                            ?.let { put("extra", it) }
+                            ?.let { extra ->
+                                // Rust: the checker rejects "xPadding"
+                                // and accepts "xPaddingBytes" — an int
+                                // or a "min-max" string. Go links carry
+                                // [min, max], so convert the array; a
+                                // bare int or string passes through; an
+                                // unusable value is dropped, not emitted.
+                                if (RUST_CORE && "xPadding" in extra) {
+                                    val fixed = extra.toMutableMap()
+                                    val value = fixed.remove("xPadding")
+                                    val converted = when (value) {
+                                        is JsonArray -> {
+                                            val nums = value.mapNotNull {
+                                                (it as? JsonPrimitive)?.intOrNull
+                                            }
+                                            if (nums.size == 2) JsonPrimitive("${nums[0]}-${nums[1]}") else null
+                                        }
+                                        is JsonPrimitive ->
+                                            if (value.isString || value.intOrNull != null) value else null
+                                        else -> null
+                                    }
+                                    if (converted != null && "xPaddingBytes" !in fixed) {
+                                        fixed["xPaddingBytes"] = converted
+                                    }
+                                    put("extra", JsonObject(fixed))
+                                } else {
+                                    put("extra", extra)
+                                }
+                            }
                     }
                 }
                 "grpc" -> putJsonObject("grpcSettings") {
@@ -1179,7 +1256,7 @@ object XrayConfig {
             // config.
             val customMask = p.finalMaskJson.takeIf { it.isNotBlank() }?.let { raw ->
                 runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
-            }
+            }?.let { if (RUST_CORE) normalizeRustFinalMask(it) else it }
             if (customMask != null) {
                 put("finalmask", customMask)
             } else if (tcpMasks.isNotEmpty() || udpMasks.isNotEmpty()) {
@@ -1189,6 +1266,41 @@ object XrayConfig {
                 }
             }
         }
+    }
+
+    /**
+     * True when [addr] is exempt from the rust core's plaintext rule
+     * (model.rs is_xray_plaintext_server_exempt): a private /
+     * loopback / link-local IP, or a domain under one of the private
+     * suffixes (lan, localdomain, example, invalid, localhost, test,
+     * local, home.arpa, internal). A public IP or a public-suffix
+     * domain (example.com) is NOT exempt — the checker rejects
+     * plaintext VLESS/Trojan to it.
+     */
+    private fun isPlaintextServerExempt(addr: String): Boolean {
+        val a = addr.trim().trim('[', ']').lowercase()
+        val v4 = a.split(".")
+        if (v4.size == 4 && v4.all { it.toIntOrNull() in 0..255 }) {
+            val o1 = v4[0].toInt()
+            val o2 = v4[1].toInt()
+            return o1 == 10 || o1 == 127 ||
+                (o1 == 172 && o2 in 16..31) ||
+                (o1 == 192 && o2 == 168) ||
+                (o1 == 169 && o2 == 254)
+        }
+        if (':' in a) {
+            // IPv6 literal: loopback, fc00::/7 (unique-local) and
+            // fe80::/10 (link-local) are exempt; the rest is public.
+            return a == "::1" || a.startsWith("fc") || a.startsWith("fd") ||
+                a.startsWith("fe8") || a.startsWith("fe9") ||
+                a.startsWith("fea") || a.startsWith("feb")
+        }
+        val domain = a.trimEnd('.')
+        val suffixes = listOf(
+            "lan", "localdomain", "example", "invalid", "localhost",
+            "test", "local", "home.arpa", "internal",
+        )
+        return suffixes.any { domain == it || domain.endsWith(".$it") }
     }
 
     /**
@@ -1206,6 +1318,16 @@ object XrayConfig {
         dialerProxy: String? = null,
         settings: XraySettings = XraySettings(),
     ): JsonObject? {
+        // Rust: the checker rejects plaintext VLESS/Trojan to a public
+        // server (IP or public-suffix domain — see
+        // isPlaintextServerExempt). Refuse the build so the caller
+        // reports it instead of starting a core that fails at build
+        // time. A VLESS user with a real encryption is exempt too.
+        if (RUST_CORE && p.proto in setOf("vless", "trojan") && p.tls !in setOf("tls", "reality")) {
+            val vlessEncrypted = p.proto == "vless" &&
+                p.encryption.isNotBlank() && p.encryption != "none"
+            if (!vlessEncrypted && !isPlaintextServerExempt(p.addr)) return null
+        }
         // Chain hop: Xray reads dialerProxy ONLY from
         // streamSettings.sockopt — the outbound object itself has no
         // "sockopt" field, and an unknown key there is silently ignored
@@ -1403,8 +1525,10 @@ object XrayConfig {
                         // Hysteria2 too, whose blank security is TLS).
                         if (p.pinnedCA256.isNotEmpty()) put("pinnedPeerCertSha256", p.pinnedCA256)
                         if (p.verifyPeerCertByName.isNotEmpty()) put("verifyPeerCertByName", p.verifyPeerCertByName)
-                        if (p.echConfigList.isNotEmpty()) put("echConfigList", p.echConfigList)
-                        if (p.echOutbound.isNotEmpty()) put("echOutbound", p.echOutbound)
+                        // Rust: stock 0.10.1 rejects echConfigList —
+                        // ECH is dropped for this variant (see above).
+                        if (!RUST_CORE && p.echConfigList.isNotEmpty()) put("echConfigList", p.echConfigList)
+                        if (!RUST_CORE && p.echOutbound.isNotEmpty()) put("echOutbound", p.echOutbound)
                     }
                     putJsonObject("hysteriaSettings") {
                         put("version", 2)
@@ -1458,7 +1582,10 @@ object XrayConfig {
                             }
                         })
                     }
-                    p.wgMtu.toIntOrNull()?.let { put("mtu", it) }
+                    p.wgMtu.toIntOrNull()?.let {
+                        // Rust: the checker only accepts MTU 1280..1420.
+                        put("mtu", if (RUST_CORE) it.coerceIn(1280, 1420) else it)
+                    }
                     if (p.wgReserved.isNotEmpty()) {
                         putJsonArray("reserved") {
                             p.wgReserved.split(",")
@@ -1605,17 +1732,19 @@ object XrayConfig {
 
     /**
      * Auto-select config (3.2.8, Damavand/ZedSecure-faithful) — a port
-     * of Damavand's XrayJsonBuilder.buildAutoSelect/autoSelectGroup:
-     * one outbound per member link (tags proxy@0..N) + one group
-     * outbound, tag "proxy", protocol "autoselect", with the tuning
-     * (probe URL + fallback, probe timeout, active/sweep intervals,
-     * switch ratio, retry, initial member tag). The group is FIRST in
-     * the outbounds list, so unmatched traffic defaults to it — the
-     * same trick Damavand uses (its GroupBuild is listOf(group) +
-     * memberOutbounds). Routing rules keep pointing at "proxy" and
-     * never learn a group exists. Returns null when fewer than two
-     * members (the caller falls back to a direct connect) or when a
-     * member link does not parse.
+     * of Damavand's XrayJsonBuilder.buildAutoSelect/autoSelectGroup,
+     * re-shaped for xray-rust: one outbound per member link (tags
+     * proxy@0..N) + one routing balancer group, tag "proxy", strategy
+     * leastPing, with a catch-all rule sending unmatched traffic to
+     * the group. There is no "autoselect" protocol in xray-rust — the
+     * ZedSecure policy (probe every 30 s, sweep every 10 min, switch
+     * only when clearly faster or on failure) runs app-side in
+     * AutoSelect.kt and pins the winner with
+     * setOutboundSelectorOverride; [tuning] and [initialTag] are
+     * consumed by that loop, not by this config. Routing rules keep
+     * pointing at "proxy" and never learn a group exists. Returns null
+     * when fewer than two members survive (the caller falls back to a
+     * direct connect) or when a member link does not parse.
      */
     fun buildAutoSelect(
         links: List<String>,
@@ -1648,26 +1777,19 @@ object XrayConfig {
         if (members.size < 2) return null
         val tags = members.map { it.first }
         val memberOutbounds = members.map { it.second }
-        val initial = initialTag?.takeIf { it in tags }
-        val group = buildJsonObject {
+        // Rust variant: no "autoselect" protocol exists in xray-rust —
+        // the group is a routing balancer (leastPing fallback) and the
+        // ZedSecure policy runs app-side (AutoSelect.kt), pinning the
+        // winner with setOutboundSelectorOverride. The tuning values
+        // (probe URL, intervals, switch margin) are consumed by that
+        // loop, not the config; the remembered pick (initialTag) is
+        // applied by the loop as the first override after start.
+        val balancer = buildJsonObject {
             put("tag", "proxy")
-            put("protocol", "autoselect")
-            putJsonObject("settings") {
-                putJsonArray("outbounds") { tags.forEach { add(JsonPrimitive(it)) } }
-                val probe = tuning.probeUrl.ifBlank { "https://www.gstatic.com/generate_204" }
-                put("probeURL", probe)
-                if (probe != "https://cp.cloudflare.com/generate_204") {
-                    put("fallbackProbeURL", "https://cp.cloudflare.com/generate_204")
-                }
-                put("probeTimeout", "${tuning.probeTimeoutSec.coerceIn(2, 20)}s")
-                put("activeInterval", "${tuning.activeIntervalSec.coerceIn(10, 600)}s")
-                put("sweepInterval", "${tuning.sweepIntervalMin.coerceIn(1, 120)}m")
-                put("switchRatio", tuning.switchMarginPercent.coerceIn(5, 90) / 100.0)
-                put("retry", tuning.retry)
-                if (initial != null) put("initial", initial)
-            }
+            putJsonArray("selector") { tags.forEach { add(JsonPrimitive(it)) } }
+            putJsonObject("strategy") { put("type", "leastPing") }
         }
-        return assemble(listOf(group) + memberOutbounds, socksPort, geoAvailable, settings)
+        return assemble(memberOutbounds, socksPort, geoAvailable, settings, balancer = balancer)
     }
 
     /**
@@ -1677,6 +1799,13 @@ object XrayConfig {
      * Null when the core names no dialMode — the field is omitted.
      */
     private fun aetherDialStream(dialMode: String?): JsonObject? {
+        // Rust: the checker rejects sockopt.dialMode — a Go-fork
+        // extension with no rust equivalent. The Aether SOCKS loop
+        // (proxy -> core -> secondary-socks -> exit) does not need
+        // it: the connections it marks are loopback / the exit dial.
+        // Whether the exit still works without it is an on-device
+        // question (see the plan's phone-test list).
+        if (RUST_CORE) return null
         val mode = dialMode?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return buildJsonObject {
             putJsonObject("sockopt") { put("dialMode", mode) }
@@ -1697,8 +1826,11 @@ object XrayConfig {
             core.exit.finalMask?.let { mask ->
                 runCatching { Json.parseToJsonElement(mask) }.getOrNull()?.let { put("finalmask", it) }
             }
-            core.exit.dialMode?.trim()?.takeIf { it.isNotEmpty() }?.let { mode ->
-                putJsonObject("sockopt") { put("dialMode", mode) }
+            // Rust: sockopt.dialMode is rejected (see aetherDialStream).
+            if (!RUST_CORE) {
+                core.exit.dialMode?.trim()?.takeIf { it.isNotEmpty() }?.let { mode ->
+                    putJsonObject("sockopt") { put("dialMode", mode) }
+                }
             }
         }
         if (stream.isNotEmpty()) put("streamSettings", stream)
@@ -1963,6 +2095,11 @@ object XrayConfig {
         // custom rules (the exit-node rule).
         extraInbounds: List<JsonObject> = emptyList(),
         extraRulesFirst: List<JsonObject> = emptyList(),
+        // Rust variant: the routing balancer group (Auto). The group
+        // itself is NOT an outbound — the members are, and the final
+        // catch-all rule below sends unmatched traffic to the group.
+        // Null for single / chain / Aether configs.
+        balancer: JsonObject? = null,
     ): String? {
         val json = buildJsonObject {
             val logLevel = settings.coreLogLevel.takeIf {
@@ -1980,7 +2117,9 @@ object XrayConfig {
                     // Fake DNS (3.2.0): Xray answers every query with a
                     // fake 198.18.x.x address; routing still works because
                     // it uses the sniffed domain, not the fake IP.
-                    if (settings.fakeDnsEnabled) {
+                    // Rust: xray-rust has no config-driven FakeDNS —
+                    // the entry is dropped and DNS resolves for real.
+                    if (settings.fakeDnsEnabled && !RUST_CORE) {
                         add(buildJsonObject {
                             put("address", "fakedns")
                             put("pool", "198.18.0.0/15")
@@ -2009,7 +2148,10 @@ object XrayConfig {
                         put("protocol", "tun")
                         putJsonObject("settings") {
                             put("name", "xray0")
-                            put("MTU", settings.mtu)
+                            // Rust: the TUN MTU is a runtime option
+                            // (XrayController.tunMtu) — the checker
+                            // warns that a JSON MTU is ignored.
+                            if (!RUST_CORE) put("MTU", settings.mtu)
                         }
                         putJsonObject("sniffing") {
                             put("enabled", true)
@@ -2082,6 +2224,13 @@ object XrayConfig {
                     it in setOf("AsIs", "IPIfNonMatch", "IPOnDemand")
                 } ?: "IPIfNonMatch"
                 put("domainStrategy", strategy)
+                // Rust variant (Auto): one selector group, tag "proxy",
+                // strategy leastPing — the fallback when the app-side
+                // policy has not pinned a member yet. The members are
+                // plain outbounds (proxy@N); the group itself is not.
+                if (balancer != null) {
+                    putJsonArray("balancers") { add(balancer) }
+                }
                 putJsonArray("rules") {
                     // 3.2.10 (Aether): the exit-node rule first — it
                     // wins over every rule below it.
@@ -2131,12 +2280,33 @@ object XrayConfig {
                             put("outboundTag", "direct")
                         })
                     }
+                    // Rust variant (Auto): the catch-all sends every
+                    // remaining TCP/UDP flow to the balancer group. A
+                    // rule with no condition is refused by the rust
+                    // checker, so "network": "tcp,udp" is the
+                    // match-everything condition (proxies carry no
+                    // ICMP anyway). Without this rule the traffic
+                    // would fall through to the default node — the
+                    // FIRST outbound (proxy@0) — bypassing the group.
+                    if (balancer != null) {
+                        add(buildJsonObject {
+                            put("type", "field")
+                            putJsonArray("network") {
+                                add(JsonPrimitive("tcp"))
+                                add(JsonPrimitive("udp"))
+                            }
+                            put("balancerTag", (balancer["tag"] as? JsonPrimitive)?.content ?: "proxy")
+                        })
+                    }
                     // Anything else falls through to the first outbound
                     // ("proxy") — for Auto that is the autoselect group.
                 }
             }
         }
         val text = Json.encodeToString(JsonObject.serializer(), json)
+        // Rust: no ECH — the stock core rejects echConfigList, so the
+        // ECH outbounds are never linked (see attachEchOutbounds).
+        if (RUST_CORE) return text
         // 3.2.9 (PattNG EchOutbound.serialize): link the ECH outbounds.
         return attachEchOutbounds(text)
     }
