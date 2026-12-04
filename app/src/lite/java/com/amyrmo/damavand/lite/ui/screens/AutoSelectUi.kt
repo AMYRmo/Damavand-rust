@@ -107,7 +107,7 @@ fun AutoSelectCard(
             Icon(
                 imageVector = BoltVector,
                 contentDescription = null,
-                tint = Color.White,
+                tint = phaseContentColor(phase),
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -202,7 +202,7 @@ fun AutoSelectSheet(
                     Icon(
                         imageVector = BoltVector,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = phaseContentColor(status?.phase),
                         modifier = Modifier.size(24.dp),
                     )
                 }
@@ -547,6 +547,12 @@ private fun phaseColor(p: AutoSelect.Phase?): Color = when (p) {
     AutoSelect.Phase.Ok -> LiteColors.green
     else -> LiteColors.accent
 }
+
+// Content on a phase circle (1.0.5): white on the saturated phase
+// colors, but onAccent on the accent fill — a near-white dynamic
+// accent made the white bolt invisible.
+private fun phaseContentColor(p: AutoSelect.Phase?): Color =
+    if (phaseColor(p) == LiteColors.accent) LiteColors.onAccent else Color.White
 
 private fun healthRank(ordinal: Int): Int = when (AutoSelect.Health.entries[ordinal]) {
     AutoSelect.Health.Alive -> 0
