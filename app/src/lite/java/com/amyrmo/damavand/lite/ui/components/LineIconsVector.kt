@@ -526,3 +526,25 @@ val QrVector: ImageVector = buildIcon("qr") {
     fillPath(rect(18f, 14f, 2f, 2f))
     fillPath(rect(14f, 18f, 2f, 2f))
 }
+
+/** Padlock, closed (1.0.6, rule editor): shackle arc + body. */
+val LockVector: ImageVector = buildIcon("lock") {
+    strokePath(
+        listOf(
+            PathNode.MoveTo(8f, 11f),
+            PathNode.ArcTo(4f, 4f, 0f, false, true, 16f, 11f)
+        )
+    )
+    strokePath(roundRectNodes(6f, 11f, 12f, 9f, 1.5f))
+}
+
+/** Padlock, open (1.0.6, rule editor): the shackle's left end floats. */
+val LockOpenVector: ImageVector = buildIcon("lock_open") {
+    strokePath(
+        listOf(
+            PathNode.MoveTo(16f, 11f),
+            PathNode.ArcTo(4f, 4f, 0f, false, true, 8f, 7f)
+        )
+    )
+    strokePath(roundRectNodes(6f, 11f, 12f, 9f, 1.5f))
+}
