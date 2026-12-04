@@ -120,12 +120,12 @@ data class RoutingRule(
 
 @Serializable
 data class RoutingConfig(
-    val mode: String = "bypass_lan", // global | bypass_lan | custom
+    val mode: String = "bypass_lan", // global | bypass_lan | bypass_ir | bypass_lan_ir (custom = legacy, behaves like bypass_lan)
     val rules: List<RoutingRule> = emptyList(),
 )
 
 @Serializable
 data class PerAppConfig(
-    val mode: String = "bypass", // bypass | allow_only
+    val mode: String = "bypass", // off | bypass | allow_only
     val packages: Set<String> = emptySet(),
 )
