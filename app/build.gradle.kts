@@ -10,7 +10,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.amyrmo.damavand"
+        applicationId = "com.amyrmo.damavand.rust"
         minSdk = 26
         targetSdk = 34
         versionCode = (project.property("damavand.versionCode") as String).toInt()
@@ -58,8 +58,9 @@ android {
     }
 
     // Keep the unused core .so files (fetched by tools/get-cores.sh so the
-    // CI verify step passes) OUT of the APK: Lite ships only the Xray core
-    // (libgojni, from zedcore.aar) and the hev tun bridge.
+    // CI verify step passes) OUT of the APK: the rust variant ships only
+    // the xray-rust core (libxray_ffi + libxray_mobile_jni, from
+    // xray-rust-mobile-0.10.1.aar, fetched in CI) and the hev tun bridge.
     // useLegacyPackaging = true stores native libs uncompressed AND the
     // manifest sets android:extractNativeLibs="true" (the Khazar-proven
     // combination) so the JNI loader can always find them.
@@ -140,5 +141,5 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.camera:camera-view:1.3.4")
     implementation("com.google.android.gms:play-services-mlkit-barcode-scanning:18.3.1")
-    implementation(files("libs/zedcore.aar"))
+    implementation(files("libs/xray-rust-mobile-0.10.1.aar"))
 }
