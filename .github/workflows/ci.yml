@@ -1,5 +1,5 @@
-# Damavand — build, sign, verify, release.
-name: Damavand
+# Damavand Rust — build, sign, verify, release.
+name: Damavand Rust
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: damavand-${{ github.ref }}
+  group: damavand-rust-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -38,20 +38,15 @@ jobs:
           bash tools/get-cores.sh android
           bash tools/strip-cores.sh
 
-      # 3.0.0: the minimal Xray-only core (package libv2ray, same Java
-      # API as zedcore) is built here and written to app/libs/zedcore.aar
-      # — the Gradle file dep and the verify step below need no change.
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27'
-
-      - name: Build the Lite core
-        run: bash tools/build-core.sh
+      - name: Fetch the xray-rust AAR (stock 0.10.1, checksum-verified)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tools/fetch-xray-rust-aar.sh
 
       - name: Verify the cores
         run: |
           set -e
-          ls -l app/libs/zedcore.aar
+          ls -l app/libs/xray-rust-mobile-0.10.1.aar
           for abi in arm64-v8a armeabi-v7a x86_64; do
             for lib in libtor libobfs4proxy libsnowflake libconjure libsnispoof libhev-socks5-tunnel libzeptun-jni libpsiphon-tunnel-core liblyrebird libaether libhevsockstun; do
               [ -f "app/src/main/jniLibs/$abi/$lib.so" ] || { echo "::error::$abi/$lib.so is missing"; exit 1; }
@@ -67,18 +62,18 @@ jobs:
       # until Amir says to publish; flip by removing --draft from the
       # gh release create line below and undrafting the release.
       # Release policy: release builds only, named
-      # Damavand-<version>-<abi>.apk for arm64-v8a, armeabi-v7a and
+      # Damavand-Rust-<version>-<abi>.apk for arm64-v8a, armeabi-v7a and
       # universal. No debug APKs are published, and no "debug" appears in
       # file names.
       #
-      # Signing: the APKs are signed here with this repo's OWN stable
-      # release keystore, kept in the repo secrets APP_KEYSTORE_BASE64 /
-      # APP_KEYSTORE_PASSWORD / APP_KEYSTORE_ALIAS / APP_KEY_PASSWORD.
-      # The key is the same one that signed the Lite line (3.2.7-3.2.30);
-      # the new Damavand app (applicationId com.amyrmo.damavand) installs
-      # fresh next to Lite, and every build after 1.0.1 carries the same
-      # signature, so updates install over the previous one with data
-      # and settings preserved — as long as versionCode keeps increasing.
+      # Signing: the APKs are signed here with the SAME stable Damavand
+      # release keystore as the Lite line, kept in the repo secrets
+      # APP_KEYSTORE_BASE64 / APP_KEYSTORE_PASSWORD / APP_KEYSTORE_ALIAS /
+      # APP_KEY_PASSWORD. The rust variant (applicationId
+      # com.amyrmo.damavand.rust) installs alongside Damavand, and every
+      # build after 1.0.0 carries the same signature, so updates install
+      # over the previous one with data and settings preserved — as long
+      # as versionCode keeps increasing.
       - name: Build and publish the release APKs (arm64, armv7, universal)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -90,9 +85,13 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           echo "${{ secrets.APP_KEYSTORE_BASE64 }}" | base64 -d > /tmp/release.jks
           KEYPASS="${{ secrets.APP_KEY_PASSWORD }}"; [ -z "$KEYPASS" ] && KEYPASS="${{ secrets.APP_KEYSTORE_PASSWORD }}"
-          gh release view "v$VER" >/dev/null 2>&1 || gh release create "v$VER" --draft --title "Damavand $VER" --notes "Damavand $VER — arm64-v8a for most phones, armeabi-v7a for older 32-bit phones, universal for any device."
+          # Rust releases are tagged rust-v<version> so they never
+          # collide with the inherited Damavand tags (this repo is a
+          # fork of AMYRmo/Damavand, so v1.0.1..v1.0.12 already exist
+          # as tags pointing at Lite commits).
+          gh release view "rust-v$VER" >/dev/null 2>&1 || gh release create "rust-v$VER" --draft --title "Damavand Rust $VER" --notes "Damavand Rust $VER — arm64-v8a for most phones, armeabi-v7a for older 32-bit phones, universal for any device."
           for ABI in arm64-v8a armeabi-v7a universal; do
             "$BT/zipalign" -f -p 4 "app/build/outputs/apk/release/app-$ABI-release-unsigned.apk" "/tmp/$ABI-aligned.apk"
-            "$BT/apksigner" sign --ks /tmp/release.jks --ks-key-alias "${{ secrets.APP_KEYSTORE_ALIAS }}" --ks-pass "pass:${{ secrets.APP_KEYSTORE_PASSWORD }}" --key-pass "pass:$KEYPASS" --out "Damavand-$VER-$ABI.apk" "/tmp/$ABI-aligned.apk"
-            gh release upload "v$VER" "Damavand-$VER-$ABI.apk" --clobber
+            "$BT/apksigner" sign --ks /tmp/release.jks --ks-key-alias "${{ secrets.APP_KEYSTORE_ALIAS }}" --ks-pass "pass:${{ secrets.APP_KEYSTORE_PASSWORD }}" --key-pass "pass:$KEYPASS" --out "Damavand-Rust-$VER-$ABI.apk" "/tmp/$ABI-aligned.apk"
+            gh release upload "rust-v$VER" "Damavand-Rust-$VER-$ABI.apk" --clobber
           done
