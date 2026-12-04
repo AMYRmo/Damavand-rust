@@ -50,7 +50,8 @@ class SettingsStore(private val context: Context) {
         val KEY_FRAGMENT = booleanPreferencesKey("fragment")
         val KEY_DNS_SERVERS = stringPreferencesKey("dns_servers")
         val KEY_ROUTING_MODE = stringPreferencesKey("routing_mode")
-        val KEY_PERAPP_MODE = stringPreferencesKey("perapp_mode")
+        // 1.0.5 (ZedSecure): ads blocking is an opt-in toggle.
+        val KEY_BLOCK_ADS = booleanPreferencesKey("block_ads")
         // 3.2.0 (PattNG parity): SOCKS / VPN / core / mux / DNS / misc.
         val KEY_SOCKS_PORT = stringPreferencesKey("socks_port")
         // 1.0.1.9 (Portal): which home interface the connect page shows.
@@ -151,7 +152,6 @@ class SettingsStore(private val context: Context) {
     val fragment: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_FRAGMENT] ?: false }
     val dnsServers: Flow<String> = context.liteDataStore.data.map { it[KEY_DNS_SERVERS] ?: "8.8.8.8,1.1.1.1" }
     val routingMode: Flow<String> = context.liteDataStore.data.map { it[KEY_ROUTING_MODE] ?: "bypass_lan" }
-    val perAppMode: Flow<String> = context.liteDataStore.data.map { it[KEY_PERAPP_MODE] ?: "bypass" }
     // 3.2.0. Rust variant (RUST_CORE): the local SOCKS port defaults
     // to 1082, not 1080 — Damavand (Go core) already listens on 1080,
     // and the two apps install side by side, so sharing the port made
@@ -171,6 +171,9 @@ class SettingsStore(private val context: Context) {
     val fakeDns: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_FAKE_DNS] ?: false }
     val localDns: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_LOCAL_DNS] ?: true }
     val routeOnly: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_ROUTE_ONLY] ?: false }
+    // 1.0.5 (ZedSecure): ads blocking toggle; default true preserves
+    // the previous always-on behaviour.
+    val blockAds: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_BLOCK_ADS] ?: true }
     val coreLogLevel: Flow<String> = context.liteDataStore.data.map { it[KEY_CORE_LOGLEVEL] ?: "warning" }
     val domainStrategy: Flow<String> = context.liteDataStore.data.map { it[KEY_DOMAIN_STRATEGY] ?: "IPIfNonMatch" }
     val muxConcurrency: Flow<String> = context.liteDataStore.data.map { it[KEY_MUX_CONCURRENCY] ?: "8" }
@@ -286,7 +289,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setFragment(v: Boolean) = context.liteDataStore.edit { it[KEY_FRAGMENT] = v }
     suspend fun setDnsServers(v: String) = context.liteDataStore.edit { it[KEY_DNS_SERVERS] = v }
     suspend fun setRoutingMode(v: String) = context.liteDataStore.edit { it[KEY_ROUTING_MODE] = v }
-    suspend fun setPerAppMode(v: String) = context.liteDataStore.edit { it[KEY_PERAPP_MODE] = v }
+    suspend fun setBlockAds(v: Boolean) = context.liteDataStore.edit { it[KEY_BLOCK_ADS] = v }
 
     // 3.2.0 (PattNG parity).
     suspend fun setSocksPort(v: String) = context.liteDataStore.edit { it[KEY_SOCKS_PORT] = v }
@@ -504,6 +507,7 @@ class SettingsStore(private val context: Context) {
             httpProxyEnabled = httpProxy.first(),
             fakeDnsEnabled = fakeDns.first(),
             routeOnly = routeOnly.first(),
+            blockAds = blockAds.first(),
             coreLogLevel = coreLogLevel.first(),
             domainStrategy = domainStrategy.first(),
             muxConcurrency = muxConcurrency.first().toIntOrNull()?.coerceIn(1, 1024) ?: 8,
