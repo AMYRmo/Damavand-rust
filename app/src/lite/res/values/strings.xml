@@ -348,6 +348,11 @@
     <string name="manual_flow">Flow</string>
     <string name="manual_encryption">Encryption (VLESS)</string>
     <string name="manual_vmess_security">امنیت VMess</string>
+    <string name="manual_grpc_service_name">نام سرویس gRPC</string>
+    <string name="manual_grpc_authority">Authority (gRPC)</string>
+    <string name="manual_grpc_mode">حالت gRPC</string>
+    <string name="manual_xhttp_mode">حالت XHTTP</string>
+    <string name="manual_xhttp_extra">Extra (XHTTP، JSON)</string>
     <string name="manual_kcp_header">هدر KCP</string>
     <string name="manual_kcp_seed">Seed (KCP)</string>
     <string name="manual_kcp_mtu">MTU (KCP)</string>
