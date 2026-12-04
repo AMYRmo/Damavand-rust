@@ -41,18 +41,22 @@ object LiteColors {
     // 1.0.2: the WHOLE palette comes from the dynamic scheme — the
     // old 6-token version left hairlines, muted text, glass and the
     // bottom bar on the fixed tokens, so dynamic mode looked half-done.
+    // 1.0.3: the layers use the surfaceContainer tonal scale, so the
+    // page, the cards and the elevated surfaces are visibly different
+    // tones instead of one flat slab (background/surface/surfaceVariant
+    // are nearly identical in a dark dynamic scheme).
     fun applyDynamicScheme(scheme: ColorScheme?) {
         dynamicAccent = scheme?.primary
-        dynamicBg = scheme?.background
-        dynamicSurface = scheme?.surface
-        dynamicSurface2 = scheme?.surfaceVariant
-        dynamicText = scheme?.onBackground
+        dynamicBg = scheme?.surfaceContainerLowest
+        dynamicSurface = scheme?.surfaceContainerLow
+        dynamicSurface2 = scheme?.surfaceContainerHigh
+        dynamicText = scheme?.onSurface
         dynamicTextSecondary = scheme?.onSurfaceVariant
-        dynamicHairline = scheme?.outlineVariant?.copy(alpha = 0.5f)
-        dynamicHairlineStrong = scheme?.outline?.copy(alpha = 0.7f)
+        dynamicHairline = scheme?.outlineVariant
+        dynamicHairlineStrong = scheme?.outline
         dynamicTextMuted = scheme?.onSurfaceVariant?.copy(alpha = 0.6f)
-        dynamicGlass = scheme?.surface?.copy(alpha = 0.55f)
-        dynamicBottomBar = scheme?.background?.copy(alpha = 0.92f)
+        dynamicGlass = scheme?.surfaceContainer?.copy(alpha = 0.55f)
+        dynamicBottomBar = scheme?.surfaceContainer?.copy(alpha = 0.92f)
     }
 
     private var dynamicHairline: Color? by mutableStateOf(null)
