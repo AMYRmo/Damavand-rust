@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -225,8 +226,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     val sniffing = settings.sniffing
     val fragment = settings.fragment
     val dnsServers = settings.dnsServers
-    val routingMode = settings.routingMode
-    val perAppMode = settings.perAppMode
+    // 1.0.5 (ZedSecure): the "custom" mode is gone from the picker —
+    // a stored "custom" behaves like bypass_lan (custom rules now
+    // apply in every mode), so it reads back as bypass_lan.
+    val routingMode = settings.routingMode.map {
+        if (it == "custom") "bypass_lan" else it
+    }
+    val blockAds = settings.blockAds
     // 3.2.0 (PattNG parity).
     val socksPort = settings.socksPort
     val socksUser = settings.socksUser
@@ -413,6 +419,8 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _perAppPackages = MutableStateFlow<Set<String>>(emptySet())
     val perAppPackages: StateFlow<Set<String>> = _perAppPackages.asStateFlow()
+    private val _perAppMode = MutableStateFlow("bypass")
+    val perAppMode: StateFlow<String> = _perAppMode.asStateFlow()
 
     private val _usageDays = MutableStateFlow<Map<String, Map<String, Long>>>(emptyMap())
     val usageDays: StateFlow<Map<String, Map<String, Long>>> = _usageDays.asStateFlow()
@@ -429,7 +437,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshPerApp() {
-        _perAppPackages.value = routingStore.loadPerApp().packages
+        val perApp = routingStore.loadPerApp()
+        _perAppMode.value = perApp.mode
+        _perAppPackages.value = perApp.packages
     }
 
     fun refreshUsage() {
@@ -498,8 +508,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         _updateCheck.value = UpdateCheckState.Checking
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                // 1.0.5: the rust variant checks its own repo (tags
+                // rust-vX.Y.Z), not the Lite repo (tags vX.Y.Z).
+                val rust = XrayConfig.RUST_CORE
+                val repo = if (rust) "AMYRmo/Damavand-rust" else "AMYRmo/Damavand"
                 val url = java.net.URL(
-                    "https://api.github.com/repos/AMYRmo/Damavand/releases?per_page=20"
+                    "https://api.github.com/repos/$repo/releases?per_page=20"
                 )
                 val conn = url.openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 10_000
@@ -507,19 +521,20 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 conn.setRequestProperty("Accept", "application/vnd.github+json")
                 val body = conn.inputStream.bufferedReader().readText()
                 conn.disconnect()
-                // Releases come newest-first; take the first v* tag.
-                val tag = Regex("\"tag_name\"\\s*:\\s*\"(v[0-9.]+)\"")
+                // Releases come newest-first; take the first tag.
+                val tagPattern = if (rust) "rust-v[0-9.]+" else "v[0-9.]+"
+                val tag = Regex("\"tag_name\"\\s*:\\s*\"($tagPattern)\"")
                     .find(body)?.groupValues?.getOrNull(1)
                 if (tag == null) {
                     _updateCheck.value = UpdateCheckState.Failed(strings.getString(R.string.update_not_found))
                 } else {
-                    val latest = tag.removePrefix("v")
+                    val latest = tag.removePrefix("rust-v").removePrefix("v")
                     val current = com.amyrmo.damavand.lite.BuildConfig.VERSION_NAME
                     val available = compareVersions(latest, current) > 0
                     _updateCheck.value = UpdateCheckState.Result(
                         updateAvailable = available,
                         tag = tag,
-                        url = "https://github.com/AMYRmo/Damavand/releases/tag/$tag"
+                        url = "https://github.com/$repo/releases/tag/$tag"
                     )
                 }
             } catch (e: Exception) {
@@ -2171,10 +2186,17 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     // ---- routing (3.1.0, PattNG) ----
 
     fun setRoutingMode(mode: String) {
+        // 1.0.5: normalize a legacy "custom" to bypass_lan at write
+        // time (see routingMode above).
+        val normalized = if (mode == "custom") "bypass_lan" else mode
         viewModelScope.launch {
-            settings.setRoutingMode(mode)
-            routingStore.setRoutingMode(mode)
+            settings.setRoutingMode(normalized)
+            routingStore.setRoutingMode(normalized)
         }
+    }
+
+    fun setBlockAds(v: Boolean) {
+        viewModelScope.launch { settings.setBlockAds(v) }
     }
 
     fun addRoutingRule(name: String, pattern: String, action: String) {
@@ -2229,6 +2251,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             "bypass_ru" -> listOf(
                 Triple(strings.getString(R.string.routing_preset_russia_domains), "geosite:category-ru", "direct"),
                 Triple(strings.getString(R.string.routing_preset_russia_ips), "geoip:ru", "direct"),
+            )
+            "bypass_lan" -> listOf(
+                Triple(strings.getString(R.string.routing_preset_lan_ips), "geoip:private", "direct"),
+                Triple(strings.getString(R.string.routing_preset_lan_domains), "geosite:private", "direct"),
             )
             "block_ads" -> listOf(
                 Triple(strings.getString(R.string.routing_preset_ads), "geosite:category-ads-all", "block"),
@@ -2285,16 +2311,29 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- per-app proxy (3.1.0, PattNG) ----
 
+    // 1.0.5: the mode is a RoutingStore state flow now — the mode used
+    // to live in TWO places (DataStore for the UI, the RoutingStore
+    // file for the service) and the two could drift. The file is the
+    // single source of truth; the backup still round-trips it (see
+    // BackupManager).
     fun setPerAppMode(mode: String) {
         viewModelScope.launch {
-            settings.setPerAppMode(mode)
             routingStore.setPerAppMode(mode)
+            refreshPerApp()
         }
     }
 
     fun togglePerAppPackage(packageName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             routingStore.togglePerAppPackage(packageName)
+            withContext(Dispatchers.Main) { refreshPerApp() }
+        }
+    }
+
+    /** Replace the whole per-app package set (1.0.5: bulk actions). */
+    fun setPerAppPackages(packages: Set<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            routingStore.setPerAppPackages(packages)
             withContext(Dispatchers.Main) { refreshPerApp() }
         }
     }
@@ -2306,8 +2345,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      * query hid apps with no launcher icon (browsers' helpers, VPN
      * apps, work-profile apps) that the user may still want to route.
      * One row per package, sorted by label.
+     * 1.0.5: the third element marks system apps (a system app that
+     * was never updated) so the picker can hide them by default.
      */
-    fun installedApps(): List<Pair<String, String>> {
+    fun installedApps(): List<Triple<String, String, Boolean>> {
         return try {
             val pm = context.packageManager
             val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2320,7 +2361,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 val pkg = info.packageName
                 if (pkg == context.packageName) return@mapNotNull null
                 val label = info.loadLabel(pm)?.toString()?.ifBlank { pkg } ?: pkg
-                label to pkg
+                val isSystem = (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                    (info.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+                Triple(label, pkg, isSystem)
             }
                 .distinctBy { it.second }
                 .sortedBy { it.first.lowercase() }
