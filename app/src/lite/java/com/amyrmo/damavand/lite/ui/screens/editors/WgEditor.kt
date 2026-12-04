@@ -56,5 +56,16 @@ internal fun WgEditor(ctx: EditorCtx) {
             value = f("reserved"),
             onValueChange = { setF("reserved", it) }
         )
+        // 1.0.8 (PattNG ServerWireguardActivity): remote DNS — bare
+        // IP literals, comma-separated; the core default applies
+        // when it is empty.
+        ManualField(
+            labelRes = R.string.manual_remote_dns,
+            value = f("remoteDNS"),
+            onValueChange = { setF("remoteDNS", it) }
+        )
     }
+    // 1.0.8 (PattNG): a profile finalMask rides WireGuard too —
+    // only its udp masks reach the core (checker).
+    FinalMaskFields(ctx)
 }
