@@ -194,9 +194,13 @@ internal fun TlsFields(
     if (showFingerprint) {
         ManualCycleRow(
             labelRes = R.string.manual_fingerprint,
+            // 1.0.8 (PattNG uTLS list): hellochrome_120, 360 and
+            // unsafe — the fork honours curvePreferences only with
+            // fingerprint "unsafe", and all three are checker-accepted.
             options = listOf(
                 "", "chrome", "firefox", "safari", "ios", "android",
-                "edge", "qq", "random", "randomized"
+                "edge", "qq", "hellochrome_120", "360", "random",
+                "randomized", "unsafe"
             ),
             selected = f("fp"),
             onSelect = { setF("fp", it) }
@@ -590,6 +594,52 @@ internal fun KcpFields(ctx: EditorCtx) {
         value = ctx.f("kcpTti"),
         onValueChange = { ctx.setF("kcpTti", it) }
     )
+}
+
+/**
+ * gRPC + XHTTP fields (1.0.8, PattNG's CommonNetworkFields): the
+ * gRPC service name, authority and mode (gun/multi) when the
+ * network is grpc; the XHTTP mode (auto/packet-up/stream-up/
+ * stream-one) and extra JSON when it is xhttp. The path/host
+ * fields are hidden for grpc — they ARE the service name and
+ * authority there — and shown for every other network.
+ */
+@Composable
+internal fun GrpcXhttpFields(ctx: EditorCtx) {
+    val f = ctx.f
+    val setF = ctx.setF
+    if (f("net") == "grpc") {
+        ManualField(
+            labelRes = R.string.manual_grpc_service_name,
+            value = f("serviceName"),
+            onValueChange = { setF("serviceName", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_grpc_authority,
+            value = f("authority"),
+            onValueChange = { setF("authority", it) }
+        )
+        ManualCycleRow(
+            labelRes = R.string.manual_grpc_mode,
+            options = listOf("gun", "multi"),
+            selected = f("mode").ifEmpty { "gun" },
+            onSelect = { setF("mode", it) }
+        )
+    } else if (f("net") == "xhttp") {
+        ManualCycleRow(
+            labelRes = R.string.manual_xhttp_mode,
+            options = listOf("auto", "packet-up", "stream-up", "stream-one"),
+            selected = f("mode").ifEmpty { "auto" },
+            onSelect = { setF("mode", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_xhttp_extra,
+            value = f("extra"),
+            onValueChange = { setF("extra", it) },
+            singleLine = false,
+            minLines = 2
+        )
+    }
 }
 
 /**
