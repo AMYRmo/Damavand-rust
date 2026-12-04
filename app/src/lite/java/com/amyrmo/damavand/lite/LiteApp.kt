@@ -14,8 +14,8 @@ import java.util.Locale
  *
  * 2.0.0 (full rewrite): the 1.1.x builds died on launch twice with a
  * black screen and no UI. The launch path now contains NO native-code
- * loading at all: the Xray core (libgojni) is loaded lazily on the first
- * connect / ping test, via XrayController.ready(). A broken native lib
+ * loading at all: the Xray core (libxray_ffi) is loaded lazily on the first
+ * connect / ping test, via XrayController.start(). A broken native lib
  * can therefore never kill the launch — it can only fail a connect
  * attempt, with a readable error. The only work done here is installing
  * the global crash handler (which writes crash-<time>.txt) and handing
