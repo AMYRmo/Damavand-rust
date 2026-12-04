@@ -2227,6 +2227,44 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Edit a rule in place (1.0.6, rule editor). */
+    fun updateRoutingRule(rule: RoutingRule) {
+        viewModelScope.launch(Dispatchers.IO) {
+            routingStore.updateRule(rule)
+            withContext(Dispatchers.Main) { refreshRouting() }
+        }
+    }
+
+    /** Lock / unlock a rule (1.0.6, rule editor). */
+    fun setRoutingRuleLocked(rule: RoutingRule, locked: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            routingStore.updateRule(rule.copy(locked = locked))
+            withContext(Dispatchers.Main) { refreshRouting() }
+        }
+    }
+
+    /** Persist a drag-reorder drop (1.0.6, rule editor). */
+    fun moveRoutingRule(fromId: String, toId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            routingStore.moveRule(fromId, toId)
+            withContext(Dispatchers.Main) { refreshRouting() }
+        }
+    }
+
+    /**
+     * Import rules from pasted text (1.0.6, clipboard import): fresh
+     * ids for every rule, content-deduped by RoutingStore.addRules.
+     */
+    fun importRules(rules: List<RoutingRule>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val fresh = rules.map {
+                it.copy(id = "rule-" + System.currentTimeMillis().toString(16) + "-" + it.hashCode().toString(16))
+            }
+            routingStore.addRules(fresh)
+            withContext(Dispatchers.Main) { refreshRouting() }
+        }
+    }
+
     /**
      * Import a predefined routing ruleset (3.2.0, PattNG): bypass-Iran
      * (Iranian domains + IPs direct), bypass-Russia, or block-ads.
