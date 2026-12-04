@@ -213,18 +213,10 @@ class MainActivity : ComponentActivity() {
                 SideEffect {
                     LiteColors.applyDark(isDark)
                     LiteColors.applyDynamic(useDynamic)
-                    if (dynamicScheme != null) {
-                        LiteColors.applyDynamicScheme(
-                            accent = dynamicScheme.primary,
-                            bg = dynamicScheme.background,
-                            surface = dynamicScheme.surface,
-                            surface2 = dynamicScheme.surfaceVariant,
-                            text = dynamicScheme.onBackground,
-                            textSecondary = dynamicScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        LiteColors.applyDynamicScheme(null, null, null, null, null, null)
-                    }
+                    // 1.0.2: the whole dynamic palette (LiteColors
+                    // derives every token from the scheme, so no
+                    // surface stays on the fixed tokens).
+                    LiteColors.applyDynamicScheme(dynamicScheme)
                     window.statusBarColor = LiteColors.bg.toArgb()
                     window.navigationBarColor = LiteColors.bg.toArgb()
                     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -233,7 +225,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 MaterialTheme(
-                    colorScheme = if (LiteColors.dark) androidx.compose.material3.darkColorScheme(
+                    // 1.0.2: dynamic on — the wallpaper scheme IS the
+                    // Material scheme, so secondary/tertiary/error/
+                    // outline stop falling back to Material defaults.
+                    colorScheme = if (dynamicScheme != null) dynamicScheme
+                    else if (LiteColors.dark) androidx.compose.material3.darkColorScheme(
                         background = LiteColors.bg,
                         surface = LiteColors.surface,
                         onBackground = LiteColors.text,
