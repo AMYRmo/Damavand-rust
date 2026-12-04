@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.AppNotificationManager
+import com.amyrmo.damavand.lite.AutoSelect
 import com.amyrmo.damavand.lite.BuildConfig
 import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.HOME_DESIGN_DAMAVAND
@@ -128,7 +129,6 @@ fun SettingsScreen(
     val localDns by vm.localDns.collectAsState(initial = true)
     val routeOnly by vm.routeOnly.collectAsState(initial = false)
     val coreLogLevel by vm.coreLogLevel.collectAsState(initial = "warning")
-    val domainStrategy by vm.domainStrategy.collectAsState(initial = "IPIfNonMatch")
     val muxConcurrency by vm.muxConcurrency.collectAsState(initial = "8")
     val muxXudpConcurrency by vm.muxXudpConcurrency.collectAsState(initial = "8")
     val muxXudpQuic by vm.muxXudpQuic.collectAsState(initial = false)
@@ -149,7 +149,7 @@ fun SettingsScreen(
     val homeDesign by vm.homeDesign.collectAsState(initial = HOME_DESIGN_DAMAVAND)
     val doubleColumn by vm.doubleColumn.collectAsState(initial = false)
     // 3.2.8 (Auto): tuning for the autoselect core.
-    val autoProbeUrl by vm.autoProbeUrl.collectAsState(initial = "https://www.gstatic.com/generate_204")
+    val autoProbeUrl by vm.autoProbeUrl.collectAsState(initial = AutoSelect.DEFAULT_PROBE_URL)
     // The tuning flows are Flow<String> — the initials must be
     // strings too (Int initials broke overload resolution and the
     // CycleRow "current" then mismatched String).
@@ -218,13 +218,6 @@ fun SettingsScreen(
             )
             GroupDivider()
             SwitchRow(
-                titleRes = R.string.mux_title,
-                descRes = R.string.mux_desc,
-                checked = mux,
-                onCheckedChange = { vm.setMux(it) }
-            )
-            GroupDivider()
-            SwitchRow(
                 titleRes = R.string.sniffing_title,
                 descRes = R.string.sniffing_desc,
                 checked = sniffing,
@@ -236,12 +229,6 @@ fun SettingsScreen(
                 descRes = R.string.fragment_desc,
                 checked = fragment,
                 onCheckedChange = { vm.setFragment(it) }
-            )
-            GroupDivider()
-            TextEditRow(
-                titleRes = R.string.dns_title,
-                desc = dnsServers,
-                onClick = { editField = "dns" }
             )
         }
         Spacer(Modifier.height(24.dp))
@@ -319,40 +306,10 @@ fun SettingsScreen(
             )
             GroupDivider()
             SwitchRow(
-                titleRes = R.string.local_dns_title,
-                descRes = R.string.local_dns_desc,
-                checked = localDns,
-                onCheckedChange = { vm.setLocalDns(it) }
-            )
-            // Rust variant: the rust core has no FakeDNS — the toggle
-            // would do nothing, so it is hidden. The stored value is
-            // kept, and the config emitter ignores it.
-            if (!XrayConfig.RUST_CORE) {
-                GroupDivider()
-                SwitchRow(
-                    titleRes = R.string.fake_dns_title,
-                    descRes = R.string.fake_dns_desc,
-                    checked = fakeDns,
-                    onCheckedChange = { vm.setFakeDns(it) }
-                )
-            }
-            GroupDivider()
-            SwitchRow(
                 titleRes = R.string.http_proxy_title,
                 descRes = R.string.http_proxy_desc,
                 checked = httpProxy,
                 onCheckedChange = { vm.setHttpProxy(it) }
-            )
-            GroupDivider()
-            // 3.2.9 (PattNG): the local proxy switch — the SOCKS (and
-            // HTTP) inbound other apps use. Forced on in VPN+HEV mode
-            // and in proxy-only mode; this switch bites in Xray-tun
-            // mode and proxy-only mode.
-            SwitchRow(
-                titleRes = R.string.local_proxy_title,
-                descRes = R.string.local_proxy_desc,
-                checked = localProxy,
-                onCheckedChange = { vm.setLocalProxy(it) }
             )
             GroupDivider()
             // 3.2.9 (PattNG useHevTun): on = Lite's HEV bridge (the
@@ -437,6 +394,48 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(24.dp))
 
+        // ---- 1b2. «DNS» (1.0.5): all DNS settings in one place —
+        // resolver, local DNS, FakeDNS, domestic DNS and hosts.
+        SettingsGroup(labelRes = R.string.settings_group_dns) {
+            TextEditRow(
+                titleRes = R.string.dns_title,
+                desc = dnsServers,
+                onClick = { editField = "dns" }
+            )
+            GroupDivider()
+            SwitchRow(
+                titleRes = R.string.local_dns_title,
+                descRes = R.string.local_dns_desc,
+                checked = localDns,
+                onCheckedChange = { vm.setLocalDns(it) }
+            )
+            // Rust variant: the rust core has no FakeDNS — the toggle
+            // would do nothing, so it is hidden. The stored value is
+            // kept, and the config emitter ignores it.
+            if (!XrayConfig.RUST_CORE) {
+                GroupDivider()
+                SwitchRow(
+                    titleRes = R.string.fake_dns_title,
+                    descRes = R.string.fake_dns_desc,
+                    checked = fakeDns,
+                    onCheckedChange = { vm.setFakeDns(it) }
+                )
+            }
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.domestic_dns_title,
+                desc = domesticDns.ifEmpty { "—" },
+                onClick = { editField = "domestic_dns" }
+            )
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.dns_hosts_title,
+                desc = dnsHosts.ifEmpty { "—" },
+                onClick = { editField = "dns_hosts" }
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+
         // ---- 1c. «SOCKS» (3.2.0, PattNG) ----
         SettingsGroup(labelRes = R.string.settings_group_socks) {
             TextEditRow(
@@ -477,6 +476,15 @@ fun SettingsScreen(
                 checked = socksDynamicPort,
                 onCheckedChange = { vm.setSocksDynamicPort(it) }
             )
+            // 1.0.5: moved here from VPN — the local proxy IS the
+            // SOCKS/HTTP inbound other apps use.
+            GroupDivider()
+            SwitchRow(
+                titleRes = R.string.local_proxy_title,
+                descRes = R.string.local_proxy_desc,
+                checked = localProxy,
+                onCheckedChange = { vm.setLocalProxy(it) }
+            )
         }
         Spacer(Modifier.height(24.dp))
 
@@ -509,45 +517,8 @@ fun SettingsScreen(
                 checked = subAutoRemoveInvalid,
                 onCheckedChange = { vm.setSubAutoRemoveInvalid(it) }
             )
-        }
-        Spacer(Modifier.height(24.dp))
-
-        // ---- 3. «مسیریابی و برنامه‌ها» (3.1.0, PattNG) ----
-        SettingsGroup(labelRes = R.string.settings_group_routing_apps) {
-            NavRow(
-                titleRes = R.string.settings_routing,
-                descRes = R.string.settings_routing_desc,
-                onClick = { onNavigate(SubScreen.ROUTING) }
-            )
-            GroupDivider()
-            NavRow(
-                titleRes = R.string.settings_perapp,
-                descRes = R.string.settings_perapp_desc,
-                onClick = { onNavigate(SubScreen.PER_APP) }
-            )
-        }
-        Spacer(Modifier.height(24.dp))
-
-        // ---- 2. «باتری و حجم» ----
-        SettingsGroup(labelRes = R.string.settings_group_battery) {
-            SwitchRow(
-                titleRes = R.string.battery_saver,
-                descRes = R.string.battery_saver_desc,
-                checked = batterySaver,
-                onCheckedChange = { vm.setBatterySaver(it) }
-            )
-            if (!batterySaver) {
-                GroupDivider()
-                Text(
-                    text = stringResource(R.string.battery_saver_off_note),
-                    fontSize = 12.sp,
-                    color = LiteColors.textMuted,
-                    fontFamily = Vazirmatn,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                )
-            }
+            // 1.0.5: moved here from the Battery group — it belongs
+            // with the other subscription settings.
             GroupDivider()
             SwitchRow(
                 titleRes = R.string.sub_auto_update,
@@ -579,8 +550,25 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(24.dp))
 
-        // ---- 3. «هسته اتصال» ----
-        SettingsGroup(labelRes = R.string.settings_group_core) {
+        // ---- 3. «مسیریابی و برنامه‌ها» (3.1.0, PattNG) ----
+        SettingsGroup(labelRes = R.string.settings_group_routing_apps) {
+            NavRow(
+                titleRes = R.string.settings_routing,
+                descRes = R.string.settings_routing_desc,
+                onClick = { onNavigate(SubScreen.ROUTING) }
+            )
+            GroupDivider()
+            NavRow(
+                titleRes = R.string.settings_perapp,
+                descRes = R.string.settings_perapp_desc,
+                onClick = { onNavigate(SubScreen.PER_APP) }
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // ---- 3a. «فایل‌های مکان» (1.0.5): geo files + asset URLs
+        // moved here from Core — they are downloads, not core tuning.
+        SettingsGroup(labelRes = R.string.settings_group_assets) {
             GeoRow(
                 state = geoState,
                 onDownload = { vm.downloadGeo() },
@@ -610,8 +598,35 @@ fun SettingsScreen(
                 downloading = downloadingAsset == "psiphon",
                 onClick = { assetUrlKind = "psiphon" }
             )
-            // 3.2.0 (PattNG): core / mux / DNS details.
-            GroupDivider()
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // ---- 2. «باتری و حجم» ----
+        SettingsGroup(labelRes = R.string.settings_group_battery) {
+            SwitchRow(
+                titleRes = R.string.battery_saver,
+                descRes = R.string.battery_saver_desc,
+                checked = batterySaver,
+                onCheckedChange = { vm.setBatterySaver(it) }
+            )
+            if (!batterySaver) {
+                GroupDivider()
+                Text(
+                    text = stringResource(R.string.battery_saver_off_note),
+                    fontSize = 12.sp,
+                    color = LiteColors.textMuted,
+                    fontFamily = Vazirmatn,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // ---- 3. «هسته اتصال» ----
+        SettingsGroup(labelRes = R.string.settings_group_core) {
+            // 3.2.0 (PattNG): core / mux details.
             CycleRow(
                 titleRes = R.string.core_loglevel_title,
                 descRes = R.string.core_loglevel_desc,
@@ -620,24 +635,13 @@ fun SettingsScreen(
                 onSelect = { vm.setCoreLogLevel(it) }
             )
             GroupDivider()
-            CycleRow(
-                titleRes = R.string.domain_strategy_title,
-                descRes = R.string.domain_strategy_desc,
-                options = listOf("IPIfNonMatch", "AsIs", "IPOnDemand"),
-                current = domainStrategy,
-                onSelect = { vm.setDomainStrategy(it) }
-            )
-            GroupDivider()
-            TextEditRow(
-                titleRes = R.string.domestic_dns_title,
-                desc = domesticDns.ifEmpty { "—" },
-                onClick = { editField = "domestic_dns" }
-            )
-            GroupDivider()
-            TextEditRow(
-                titleRes = R.string.dns_hosts_title,
-                desc = dnsHosts.ifEmpty { "—" },
-                onClick = { editField = "dns_hosts" }
+            // 1.0.5: the mux master switch moved here from Connection —
+            // it belongs with the mux tuning rows.
+            SwitchRow(
+                titleRes = R.string.mux_title,
+                descRes = R.string.mux_desc,
+                checked = mux,
+                onCheckedChange = { vm.setMux(it) }
             )
             GroupDivider()
             TextEditRow(
@@ -743,34 +747,9 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(24.dp))
 
-        // ---- 7b. «متفرقه» (3.2.0, PattNG) ----
-        SettingsGroup(labelRes = R.string.settings_group_misc) {
-            TextEditRow(
-                titleRes = R.string.real_ping_concurrency_title,
-                desc = realPingConcurrency,
-                onClick = { editField = "real_ping_concurrency" }
-            )
-            GroupDivider()
-            TextEditRow(
-                titleRes = R.string.ip_api_url_title,
-                desc = ipApiUrl,
-                onClick = { editField = "ip_api_url" }
-            )
-            GroupDivider()
-            SwitchRow(
-                titleRes = R.string.show_speed_notif_title,
-                descRes = R.string.show_speed_notif_desc,
-                checked = showSpeedNotif,
-                onCheckedChange = { vm.setShowSpeedNotif(it) }
-            )
-            GroupDivider()
-            SwitchRow(
-                titleRes = R.string.confirm_delete_title,
-                descRes = R.string.confirm_delete_desc,
-                checked = confirmDelete,
-                onCheckedChange = { vm.setConfirmDelete(it) }
-            )
-            GroupDivider()
+        // ---- 7a. «ظاهر» (1.0.5): appearance settings, moved out of
+        // Misc so the look of the app has one home.
+        SettingsGroup(labelRes = R.string.settings_group_appearance) {
             LanguageRow(
                 current = language,
                 onSelect = { next ->
@@ -821,6 +800,41 @@ fun SettingsScreen(
                 checked = dynamicColor,
                 onCheckedChange = { vm.setDynamicColor(it) },
                 enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // ---- 7a2. «اعلان‌ها» (1.0.5): notification settings, moved
+        // out of Misc.
+        SettingsGroup(labelRes = R.string.settings_group_notifications) {
+            SwitchRow(
+                titleRes = R.string.show_speed_notif_title,
+                descRes = R.string.show_speed_notif_desc,
+                checked = showSpeedNotif,
+                onCheckedChange = { vm.setShowSpeedNotif(it) }
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // ---- 7b. «متفرقه» (3.2.0, PattNG) ----
+        SettingsGroup(labelRes = R.string.settings_group_misc) {
+            TextEditRow(
+                titleRes = R.string.real_ping_concurrency_title,
+                desc = realPingConcurrency,
+                onClick = { editField = "real_ping_concurrency" }
+            )
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.ip_api_url_title,
+                desc = ipApiUrl,
+                onClick = { editField = "ip_api_url" }
+            )
+            GroupDivider()
+            SwitchRow(
+                titleRes = R.string.confirm_delete_title,
+                descRes = R.string.confirm_delete_desc,
+                checked = confirmDelete,
+                onCheckedChange = { vm.setConfirmDelete(it) }
             )
             GroupDivider()
             // 3.2.6: add the quick settings tile (control-center
@@ -901,7 +915,8 @@ fun SettingsScreen(
             InfoRow(
                 titleRes = R.string.about_core,
                 desc = null,
-                trailing = "Xray"
+                // 1.0.5: the variant runs the Rust core, not Go Xray.
+                trailing = if (XrayConfig.RUST_CORE) "Xray-rust" else "Xray"
             )
             GroupDivider()
             val context = LocalContext.current
@@ -913,7 +928,11 @@ fun SettingsScreen(
                         context.startActivity(
                             Intent(
                                 Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/AMYRmo/Damavand")
+                                // 1.0.5: the variant's repo, not Lite's.
+                                Uri.parse(
+                                    if (XrayConfig.RUST_CORE) "https://github.com/AMYRmo/Damavand-rust"
+                                    else "https://github.com/AMYRmo/Damavand"
+                                )
                             )
                         )
                     }
@@ -1081,7 +1100,12 @@ fun SettingsScreen(
                 { v: String -> vm.setHevRwTimeout(v) }
             )
             "auto_probe_url" -> Quadruple(
-                R.string.auto_probe_url_title, R.string.auto_probe_url_desc, autoProbeUrl,
+                R.string.auto_probe_url_title, R.string.auto_probe_url_desc,
+                // 1.0.5: the stored value is blank by default while the
+                // effective probe URL is the gstatic default — the row
+                // looked empty. Show the effective URL; saving stores
+                // it as an explicit override (same behaviour).
+                autoProbeUrl.ifBlank { AutoSelect.DEFAULT_PROBE_URL },
                 { v: String -> vm.setAutoProbeUrl(v) }
             )
             // 1.0.5 (PattNG WebDAV).
@@ -1409,18 +1433,22 @@ private fun DropdownRow(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = currentLabel,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = valueColor,
-                fontFamily = Vazirmatn,
-                style = valueStyle
-            )
-            Spacer(Modifier.width(4.dp))
-            if (enabled) ChevronDownIcon(size = 16.dp, color = LiteColors.textSecondary)
-        }
-        DropdownMenu(
+            // 1.0.5: the menu anchors to the value (right side) — as a
+            // child of the full-width Box it opened at the left edge.
+            Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = currentLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = valueColor,
+                        fontFamily = Vazirmatn,
+                        style = valueStyle
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    if (enabled) ChevronDownIcon(size = 16.dp, color = LiteColors.textSecondary)
+                }
+                DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
@@ -1442,6 +1470,8 @@ private fun DropdownRow(
                         if (!selected) onSelect(value)
                     }
                 )
+            }
+                }
             }
         }
     }
@@ -1639,7 +1669,7 @@ private fun SwitchRow(
             onCheckedChange = if (enabled) onCheckedChange else null,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = LiteColors.onAccent,
                 checkedTrackColor = LiteColors.accent,
                 checkedBorderColor = Color.Transparent,
                 uncheckedThumbColor = LiteColors.text,
