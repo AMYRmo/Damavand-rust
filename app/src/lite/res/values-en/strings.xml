@@ -156,7 +156,7 @@
     <string name="about_package">App package</string>
     <string name="about_core">Core</string>
     <string name="about_repo">Repository</string>
-    <string name="about_repo_value">AMYRmo/Damavand — lite branch</string>
+    <string name="about_repo_value">AMYRmo/Damavand-rust</string>
     <string name="about_copy">Damavand — built for fast, low-usage connections.</string>
 
     <!-- Subscription import -->
@@ -293,8 +293,11 @@
     <string name="routing_preset_bypass_ir">Iran direct</string>
     <string name="routing_preset_bypass_ru">Russia direct</string>
     <string name="routing_preset_block_ads">Block ads</string>
+    <string name="routing_preset_bypass_lan">LAN direct</string>
+    <string name="routing_preset_lan_ips">Private IPs</string>
+    <string name="routing_preset_lan_domains">Private domains</string>
     <string name="routing_builtin_title">Built-in rules (locked)</string>
-    <string name="routing_builtin_private">Private networks (10/8, 172.16/12, 192.168/16)</string>
+    <string name="routing_builtin_private">Private networks (local &amp; loopback)</string>
     <string name="routing_builtin_torrent">Torrent traffic</string>
     <string name="routing_builtin_ads">Ad domains (with the geo file)</string>
     <string name="logs_source_app">App log</string>
@@ -551,6 +554,15 @@
     <string name="routing_mode_bypass_lan_desc">Local network addresses go direct, the rest through the tunnel</string>
     <string name="routing_mode_custom">Custom rules</string>
     <string name="routing_mode_custom_desc">Add your own rules — custom rules apply first</string>
+    <string name="routing_mode_bypass_ir">Bypass Iran</string>
+    <string name="routing_mode_bypass_ir_desc">Iran traffic goes direct, the rest through the tunnel</string>
+    <string name="routing_mode_bypass_lan_ir">Bypass LAN and Iran</string>
+    <string name="routing_mode_bypass_lan_ir_desc">Local network and Iran traffic go direct, the rest through the tunnel</string>
+    <string name="routing_block_ads_title">Block ads</string>
+    <string name="routing_block_ads_desc">Ad domains are blocked (needs the location files)</string>
+    <string name="routing_geo_needed">Some rules need the location files (geoip/geosite)</string>
+    <string name="routing_geo_download">Download</string>
+    <string name="routing_builtin_iran">Iran traffic (with the geo file)</string>
     <string name="routing_rules_title">Custom rules</string>
     <string name="routing_add_rule">Add rule</string>
     <string name="routing_rule_name">Rule name</string>
@@ -575,6 +587,13 @@
     <string name="perapp_mode_bypass_desc">All apps use the VPN except the selected ones</string>
     <string name="perapp_mode_allow">Only selected apps</string>
     <string name="perapp_mode_allow_desc">Only the selected apps use the VPN</string>
+    <string name="perapp_mode_off">Off</string>
+    <string name="perapp_mode_off_desc">All apps use the VPN</string>
+    <string name="perapp_show_system">Show system apps</string>
+    <string name="perapp_selected_count">%s selected</string>
+    <string name="perapp_select_all">Select all</string>
+    <string name="perapp_select_none">Clear selection</string>
+    <string name="perapp_invert">Invert</string>
     <string name="perapp_search_hint">Search apps…</string>
     <string name="perapp_empty">No app found</string>
     <string name="perapp_applies_next">Applies from the next connection</string>
@@ -585,6 +604,10 @@
     <string name="settings_group_backup">Backup</string>
     <string name="settings_group_webdav">WebDAV</string>
     <string name="settings_group_logs">Logs</string>
+    <string name="settings_group_assets">Location files</string>
+    <string name="settings_group_dns">DNS</string>
+    <string name="settings_group_appearance">Appearance</string>
+    <string name="settings_group_notifications">Notifications</string>
     <string name="settings_subscriptions">Manage subscriptions</string>
     <string name="settings_subscriptions_desc">Update, rename and delete subscriptions</string>
     <string name="settings_routing">Routing</string>
