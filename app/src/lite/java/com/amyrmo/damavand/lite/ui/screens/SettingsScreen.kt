@@ -61,6 +61,7 @@ import com.amyrmo.damavand.lite.HOME_DESIGN_DAMAVAND
 import com.amyrmo.damavand.lite.HOME_DESIGN_PORTAL
 import com.amyrmo.damavand.lite.LiteTileService
 import com.amyrmo.damavand.lite.R
+import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
@@ -321,13 +322,18 @@ fun SettingsScreen(
                 checked = localDns,
                 onCheckedChange = { vm.setLocalDns(it) }
             )
-            GroupDivider()
-            SwitchRow(
-                titleRes = R.string.fake_dns_title,
-                descRes = R.string.fake_dns_desc,
-                checked = fakeDns,
-                onCheckedChange = { vm.setFakeDns(it) }
-            )
+            // Rust variant: the rust core has no FakeDNS — the toggle
+            // would do nothing, so it is hidden. The stored value is
+            // kept, and the config emitter ignores it.
+            if (!XrayConfig.RUST_CORE) {
+                GroupDivider()
+                SwitchRow(
+                    titleRes = R.string.fake_dns_title,
+                    descRes = R.string.fake_dns_desc,
+                    checked = fakeDns,
+                    onCheckedChange = { vm.setFakeDns(it) }
+                )
+            }
             GroupDivider()
             SwitchRow(
                 titleRes = R.string.http_proxy_title,
