@@ -30,6 +30,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -1358,57 +1360,112 @@ private fun TextEditRow(titleRes: Int, desc: String, onClick: () -> Unit) {    R
 
 // ---- Group chrome (§7) ----
 
+/** A settings row that OPENS a dropdown menu with every option
+ *  (1.0.2: replaces tap-to-cycle — the user sees all choices at
+ *  once instead of tapping through them one by one). [options] are
+ *  (value to shown label) pairs; the selected item is accent. */
+@Composable
+private fun DropdownRow(
+    title: String,
+    desc: String,
+    options: List<Pair<String, String>>,
+    current: String,
+    onSelect: (String) -> Unit,
+    enabled: Boolean = true,
+    valueLtr: Boolean = false,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val titleColor = if (enabled) LiteColors.text else LiteColors.textMuted
+    val valueColor = if (enabled) LiteColors.accent else LiteColors.textMuted
+    val currentLabel = options.firstOrNull { it.first == current }?.second ?: current
+    val valueStyle = TextStyle(
+        textDirection = if (valueLtr) androidx.compose.ui.text.style.TextDirection.Ltr
+        else androidx.compose.ui.text.style.TextDirection.Content
+    )
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
+                .clickable(enabled = enabled, onClick = { expanded = true })
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = titleColor,
+                    fontFamily = Vazirmatn
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = desc,
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn,
+                    maxLines = 2
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = currentLabel,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = valueColor,
+                fontFamily = Vazirmatn,
+                style = valueStyle
+            )
+            Spacer(Modifier.width(4.dp))
+            if (enabled) ChevronDownIcon(size = 16.dp, color = LiteColors.textSecondary)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            options.forEach { (value, label) ->
+                val selected = value == current
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = label,
+                            fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) LiteColors.accent else LiteColors.text,
+                            fontFamily = Vazirmatn,
+                            style = valueStyle
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        if (!selected) onSelect(value)
+                    }
+                )
+            }
+        }
+    }
+}
+
 /** A row that cycles through a fixed set of values on tap (3.2.0). */
 @Composable
 private fun LanguageRow(
     current: String,
     onSelect: (String) -> Unit
 ) {
-    // 3.2.0: like CycleRow, but shows the localized label instead
-    // of the raw value ("auto" / "fa" / "en").
-    val options = listOf("auto", "fa", "en")
-    val label = when (current) {
-        "fa" -> stringResource(R.string.language_fa)
-        "en" -> stringResource(R.string.language_en)
-        else -> stringResource(R.string.language_auto)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .clickable(onClick = {
-                val idx = options.indexOf(current).takeIf { it >= 0 } ?: 0
-                onSelect(options[(idx + 1).mod(options.size)])
-            })
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.language_title),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = LiteColors.text,
-                fontFamily = Vazirmatn
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = stringResource(R.string.language_desc),
-                fontSize = 12.sp,
-                color = LiteColors.textSecondary,
-                fontFamily = Vazirmatn,
-                maxLines = 2
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = LiteColors.accent,
-            fontFamily = Vazirmatn
-        )
-    }
+    // 1.0.2: opens a dropdown (was tap-to-cycle) — the options show
+    // their localized labels instead of the raw values.
+    DropdownRow(
+        title = stringResource(R.string.language_title),
+        desc = stringResource(R.string.language_desc),
+        options = listOf(
+            "auto" to stringResource(R.string.language_auto),
+            "fa" to stringResource(R.string.language_fa),
+            "en" to stringResource(R.string.language_en),
+        ),
+        current = current,
+        onSelect = onSelect,
+    )
 }
 
 @Composable
@@ -1416,50 +1473,18 @@ private fun ThemeRow(
     current: String,
     onSelect: (String) -> Unit
 ) {
-    // 3.2.5: like LanguageRow — tap cycles system → night → day.
-    val options = listOf("system", "dark", "light")
-    val label = when (current) {
-        "dark" -> stringResource(R.string.theme_night)
-        "light" -> stringResource(R.string.theme_day)
-        else -> stringResource(R.string.theme_system)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .clickable(onClick = {
-                val idx = options.indexOf(current).takeIf { it >= 0 } ?: 0
-                onSelect(options[(idx + 1).mod(options.size)])
-            })
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.theme_title),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = LiteColors.text,
-                fontFamily = Vazirmatn
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = stringResource(R.string.theme_desc),
-                fontSize = 12.sp,
-                color = LiteColors.textSecondary,
-                fontFamily = Vazirmatn,
-                maxLines = 2
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = LiteColors.accent,
-            fontFamily = Vazirmatn
-        )
-    }
+    // 1.0.2: opens a dropdown (was tap-to-cycle system → night → day).
+    DropdownRow(
+        title = stringResource(R.string.theme_title),
+        desc = stringResource(R.string.theme_desc),
+        options = listOf(
+            "system" to stringResource(R.string.theme_system),
+            "dark" to stringResource(R.string.theme_night),
+            "light" to stringResource(R.string.theme_day),
+        ),
+        current = current,
+        onSelect = onSelect,
+    )
 }
 
 @Composable
@@ -1469,49 +1494,18 @@ private fun IntervalRow(
     onSelect: (Int) -> Unit
 ) {
     // 1.0.11 (§9, ZedSecure SettingsScreen): the global subscription
-    // update interval — like LanguageRow, tap cycles the presets
-    // [1, 3, 6, 12, 24, 48, 72, 168] (+ the current value); disabled
-    // while auto-update is off.
+    // update interval — 1.0.2 opens a dropdown (was tap-to-cycle the
+    // presets [1, 3, 6, 12, 24, 48, 72, 168] + the current value);
+    // disabled while auto-update is off.
     val options = (listOf(1, 3, 6, 12, 24, 48, 72, 168) + currentHours).distinct().sorted()
-    val titleColor = if (enabled) LiteColors.text else LiteColors.textMuted
-    val valueColor = if (enabled) LiteColors.accent else LiteColors.textMuted
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .clickable(enabled = enabled, onClick = {
-                val idx = options.indexOf(currentHours).takeIf { it >= 0 } ?: 0
-                onSelect(options[(idx + 1).mod(options.size)])
-            })
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.settings_sub_interval),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = titleColor,
-                fontFamily = Vazirmatn
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = stringResource(R.string.settings_sub_interval_provider_title),
-                fontSize = 12.sp,
-                color = LiteColors.textSecondary,
-                fontFamily = Vazirmatn,
-                maxLines = 2
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = subIntervalLabel(currentHours),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = valueColor,
-            fontFamily = Vazirmatn
-        )
-    }
+    DropdownRow(
+        title = stringResource(R.string.settings_sub_interval),
+        desc = stringResource(R.string.settings_sub_interval_provider_title),
+        options = options.map { it.toString() to subIntervalLabel(it) },
+        current = currentHours.toString(),
+        onSelect = { onSelect(it.toInt()) },
+        enabled = enabled,
+    )
 }
 
 @Composable
@@ -1537,44 +1531,16 @@ private fun CycleRow(
     current: String,
     onSelect: (String) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .clickable(onClick = {
-                val idx = options.indexOf(current)
-                onSelect(options[(idx + 1).mod(options.size)])
-            })
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(titleRes),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = LiteColors.text,
-                fontFamily = Vazirmatn
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = stringResource(descRes),
-                fontSize = 12.sp,
-                color = LiteColors.textSecondary,
-                fontFamily = Vazirmatn,
-                maxLines = 2
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = current,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = LiteColors.accent,
-            fontFamily = Vazirmatn,
-            style = TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr)
-        )
-    }
+    // 1.0.2: opens a dropdown (was tap-to-cycle) — the values are
+    // Latin codes, so they render left-to-right.
+    DropdownRow(
+        title = stringResource(titleRes),
+        desc = stringResource(descRes),
+        options = options.map { it to it },
+        current = current,
+        onSelect = onSelect,
+        valueLtr = true,
+    )
 }
 
 @Composable
