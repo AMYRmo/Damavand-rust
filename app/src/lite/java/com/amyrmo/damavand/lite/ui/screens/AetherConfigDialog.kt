@@ -87,6 +87,7 @@ import com.amyrmo.damavand.lite.aether.AetherTor
 import com.amyrmo.damavand.lite.aether.AetherTorBridges
 import com.amyrmo.damavand.lite.aether.AetherTorRelays
 import com.amyrmo.damavand.lite.aether.AetherTransport
+import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.ui.ConnState
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
@@ -483,16 +484,21 @@ private fun AetherConfigEditor(
                     onValueChange = { finalMask = it },
                     enabled = freedom,
                 )
-                AetherDropdownField(
-                    labelRes = R.string.aether_keys_dial_mode,
-                    value = dialMode,
-                    items = emptyList(),
-                    editable = true,
-                    defaultOption = stringResource(R.string.preset_default),
-                    supportingText = if (dialMode.isBlank()) stringResource(R.string.preset_default) else null,
-                    enabled = freedom,
-                    onSelect = { dialMode = it },
-                )
+                // Rust variant: sockopt.dialMode is rejected by the
+                // rust checker — the emitter drops it, so the field is
+                // hidden (the stored value is kept for round-trip).
+                if (!XrayConfig.RUST_CORE) {
+                    AetherDropdownField(
+                        labelRes = R.string.aether_keys_dial_mode,
+                        value = dialMode,
+                        items = emptyList(),
+                        editable = true,
+                        defaultOption = stringResource(R.string.preset_default),
+                        supportingText = if (dialMode.isBlank()) stringResource(R.string.preset_default) else null,
+                        enabled = freedom,
+                        onSelect = { dialMode = it },
+                    )
+                }
 
                 AetherDropdownField(
                     labelRes = R.string.aether_psiphon,
@@ -967,16 +973,21 @@ private fun AetherKeysDialog(vm: LiteViewModel, profiles: List<Profile>, onDismi
                     onValueChange = { vm.setAetherKeysSettings(settings.copy(finalMask = it)) },
                     enabled = enabled && freedom,
                 )
-                AetherDropdownField(
-                    labelRes = R.string.aether_keys_dial_mode,
-                    value = settings.dialMode,
-                    items = emptyList(),
-                    editable = true,
-                    defaultOption = stringResource(R.string.preset_default),
-                    supportingText = if (settings.dialMode.isBlank()) stringResource(R.string.preset_default) else null,
-                    enabled = enabled && freedom,
-                    onSelect = { vm.setAetherKeysSettings(settings.copy(dialMode = it)) },
-                )
+                // Rust variant: sockopt.dialMode is rejected by the
+                // rust checker — the emitter drops it, so the field is
+                // hidden (the stored value is kept for round-trip).
+                if (!XrayConfig.RUST_CORE) {
+                    AetherDropdownField(
+                        labelRes = R.string.aether_keys_dial_mode,
+                        value = settings.dialMode,
+                        items = emptyList(),
+                        editable = true,
+                        defaultOption = stringResource(R.string.preset_default),
+                        supportingText = if (settings.dialMode.isBlank()) stringResource(R.string.preset_default) else null,
+                        enabled = enabled && freedom,
+                        onSelect = { vm.setAetherKeysSettings(settings.copy(dialMode = it)) },
+                    )
+                }
 
                 if (blocked) {
                     Text(
