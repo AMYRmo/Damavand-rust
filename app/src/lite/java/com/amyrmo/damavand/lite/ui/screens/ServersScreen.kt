@@ -512,7 +512,7 @@ fun ServersScreen(
                         glyphSize = 20.dp,
                         filled = true,
                         onClick = { showAddSheet = true },
-                        glyphColor = Color.White,
+                        glyphColor = LiteColors.onAccent,
                         icon = PlusVector,
                         contentDescription = stringResource(R.string.cd_add)
                     )
@@ -1423,7 +1423,7 @@ private fun GroupChip(
             text = if (count != null) "$label  ${LiteFormat.toPersian(count.toString())}" else label,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (selected) Color.White else LiteColors.textSecondary,
+            color = if (selected) LiteColors.onAccent else LiteColors.textSecondary,
             fontFamily = Vazirmatn,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1522,7 +1522,7 @@ private fun SubscriptionCard(
                         Icon(
                             imageVector = RefreshVector,
                             contentDescription = stringResource(R.string.subs_update),
-                            tint = Color.White,
+                            tint = LiteColors.onAccent,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -2060,7 +2060,7 @@ private fun ServerRow(
                     .border(1.5.dp, LiteColors.hairlineStrong, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                if (multiSelected) CheckLineIcon(size = 12.dp, color = Color.White)
+                if (multiSelected) CheckLineIcon(size = 12.dp, color = LiteColors.onAccent)
             }
         } else if (pickMode && chainOrder != null) {
             Box(
@@ -2073,7 +2073,7 @@ private fun ServerRow(
                     text = LiteFormat.toPersian(chainOrder.toString()),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = LiteColors.text,
+                    color = LiteColors.onAccent,
                     fontFamily = Vazirmatn
                 )
             }
