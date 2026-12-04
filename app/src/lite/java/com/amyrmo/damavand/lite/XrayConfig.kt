@@ -48,7 +48,7 @@ object XrayConfig {
         val sniffingEnabled: Boolean = true,
         val fragmentEnabled: Boolean = false,
         val dnsServers: List<String> = listOf("8.8.8.8", "1.1.1.1"),
-        val routingMode: String = "bypass_lan", // global | bypass_lan | custom
+        val routingMode: String = "bypass_lan", // global | bypass_lan | bypass_ir | bypass_lan_ir (custom = legacy, behaves like bypass_lan)
         val customRules: List<RoutingRule> = emptyList(),
         // 3.2.0 (PattNG parity). Rust variant default 1082: Damavand
         // (Go core) listens on 1080, and the two apps install side by
@@ -63,6 +63,9 @@ object XrayConfig {
         val httpProxyEnabled: Boolean = false,
         val fakeDnsEnabled: Boolean = false,
         val routeOnly: Boolean = false,
+        // 1.0.5 (ZedSecure): ads blocking is opt-in; default true
+        // preserves the previous always-on behaviour.
+        val blockAds: Boolean = true,
         val coreLogLevel: String = "warning",
         val domainStrategy: String = "IPIfNonMatch",
         val muxConcurrency: Int = 8,
@@ -2248,9 +2251,12 @@ object XrayConfig {
                     // 3.2.10 (Aether): the exit-node rule first — it
                     // wins over every rule below it.
                     extraRulesFirst.forEach { add(it) }
-                    // Custom rules first — they win over the defaults.
-                    if (settings.routingMode == "custom") {
-                        settings.customRules.filter { it.enabled }.forEach {
+                    // 1.0.5 (ZedSecure): custom rules apply in EVERY
+                    // mode, not only in "custom" — they win over the
+                    // defaults. (The "custom" mode itself is gone
+                    // from the picker; a stored "custom" behaves
+                    // like bypass_lan.)
+                    settings.customRules.filter { it.enabled }.forEach {
                             // Geo patterns need the geo files: without
                             // them the core fails to start (issue #81).
                             // Drop them — the built-in ads rule below
@@ -2273,14 +2279,48 @@ object XrayConfig {
                             ) else it
                             add(customRuleJson(rule))
                         }
+                    // Bypass modes (1.0.5, ZedSecure: Global |
+                    // BypassLan | BypassIran | BypassLanAndIran).
+                    // Global: everything through the proxy (only the
+                    // torrent block stays).
+                    val bypassLan = settings.routingMode in setOf("bypass_lan", "bypass_lan_ir", "custom")
+                    val bypassIran = settings.routingMode in setOf("bypass_ir", "bypass_lan_ir")
+                    if (bypassLan) {
+                        // LAN ranges direct. With geo files,
+                        // geoip:private + geosite:private cover
+                        // loopback, CGNAT, link-local and IPv6 too;
+                        // without them, the full literal list
+                        // (ZedSecure PRIVATE_RANGES).
+                        if (geoAvailable) {
+                            add(buildJsonObject {
+                                put("type", "field")
+                                putJsonArray("ip") { add(JsonPrimitive("geoip:private")) }
+                                putJsonArray("domain") { add(JsonPrimitive("geosite:private")) }
+                                put("outboundTag", "direct")
+                            })
+                        } else {
+                            add(buildJsonObject {
+                                put("type", "field")
+                                putJsonArray("ip") {
+                                    listOf(
+                                        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10",
+                                        "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+                                        "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16",
+                                        "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+                                        "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
+                                        "::1/128", "fc00::/7", "fe80::/10"
+                                    ).forEach { add(JsonPrimitive(it)) }
+                                }
+                                put("outboundTag", "direct")
+                            })
+                        }
                     }
-                    // Global mode: everything goes through the proxy
-                    // (only the torrent block stays); the other modes
-                    // keep private ranges direct.
-                    if (settings.routingMode != "global") {
+                    if (bypassIran && geoAvailable) {
+                        // Iran traffic direct (needs the geo files).
                         add(buildJsonObject {
                             put("type", "field")
-                            putJsonArray("ip") { add(JsonPrimitive("10.0.0.0/8")); add(JsonPrimitive("172.16.0.0/12")); add(JsonPrimitive("192.168.0.0/16")) }
+                            putJsonArray("domain") { add(JsonPrimitive("geosite:category-ir")) }
+                            putJsonArray("ip") { add(JsonPrimitive("geoip:ir")) }
                             put("outboundTag", "direct")
                         })
                     }
@@ -2289,7 +2329,10 @@ object XrayConfig {
                         putJsonArray("protocol") { add(JsonPrimitive("bittorrent")) }
                         put("outboundTag", "block")
                     })
-                    if (geoAvailable) {
+                    // 1.0.5: ads blocking is opt-in (ZedSecure); the
+                    // toggle defaults to on, preserving the previous
+                    // always-on behaviour.
+                    if (settings.blockAds && geoAvailable) {
                         // Rust core (1.0.4): the -all list (208,460
                         // domains in the downloaded Loyalsoldier file)
                         // exceeds xray-rust's 200,000-domain cap per
