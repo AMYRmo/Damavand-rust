@@ -99,6 +99,9 @@ object XrayConfig {
         val host: String,
         val flow: String,
         val serviceName: String,
+        // 1.0.8 (PattNG FmtBase): the gRPC authority, a separate link
+        // param from host — the gRPC server name the core dials.
+        val authority: String = "",
         val alpn: String,
         // 3.2.16 (#52): TCP header type (e.g. "http") from the link.
         val headerType: String = "",
@@ -134,6 +137,9 @@ object XrayConfig {
         val wgAddress: String = "",
         val wgMtu: String = "",
         val wgReserved: String = "",
+        // 1.0.8 (PattNG WireguardFmt): remote DNS — bare IP literals,
+        // comma-separated, no default (absent = the core default).
+        val wgRemoteDns: String = "",
         val hyInsecure: String = "",
         // 1.0.2 (PattNG Hysteria2Fmt): the salamander obfs password
         // (obfs-password query param). Without it the obfs layer of
@@ -469,6 +475,31 @@ object XrayConfig {
         return JsonObject(out)
     }
 
+    /** 1.0.8 (PattNG WireguardFmt): WG remote DNS is a list of bare
+     * IP literals — ports, hostnames and DoH URLs would make the
+     * checker reject the whole config. No default: unset means the
+     * key is omitted (unlike MASQUE, which falls back to 1.1.1.1). */
+    private fun wgRemoteDnsServers(p: Parsed, settings: XraySettings): List<String> =
+        p.wgRemoteDns.split(",")
+            .map { it.trim().removePrefix("[").removeSuffix("]") }
+            .filter { it.isNotEmpty() && isIpLiteral(it) }
+            .filter { settings.ipv6Enabled || !it.contains(":") }
+
+    /**
+     * 1.0.8: the WireGuard outbound takes only streamSettings.sockopt
+     * and finalmask.udp (checker) — a TCP fragment mask cannot ride a
+     * UDP protocol. The profile's verbatim finalMask, normalized like
+     * the proxy path, contributes only its udp array; null when there
+     * is none, so the key is omitted like before.
+     */
+    private fun wgUdpFinalMask(p: Parsed): JsonObject? {
+        val custom = p.finalMaskJson.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+        }?.let { if (RUST_CORE) normalizeRustFinalMask(it) else it } ?: return null
+        val udp = (custom["udp"] as? JsonArray)?.takeIf { it.isNotEmpty() } ?: return null
+        return buildJsonObject { putJsonArray("udp") { udp.forEach { add(it) } } }
+    }
+
     /**
      * 1.0.8 (slice 5): the Hysteria2 finalmask, merged. The
      * profile's verbatim finalMask JSON (if parseable) supplies
@@ -621,18 +652,31 @@ object XrayConfig {
                     net = vmessNet,
                     tls = j.optString("tls"),
                     sni = j.optString("sni").ifEmpty { j.optString("host") },
-                    path = j.optString("path"),
-                    host = j.optString("host"),
+                    // 1.0.8 (PattNG VmessFmt): for gRPC/KCP the JSON
+                    // path/host ARE the service name/seed/authority —
+                    // the editor shows those in their own fields, so
+                    // the generic fields stay empty here.
+                    path = if (vmessNet == "grpc" || vmessNet == "kcp") "" else j.optString("path"),
+                    host = if (vmessNet == "grpc") "" else j.optString("host"),
                     flow = "",
                     // 1.0.1.18 (M12): v2rayN carries the TCP header type
                     // in "type" (e.g. "http") — the old code never read
                     // it, so the obfuscation the server expects was
-                    // silently dropped.
-                    headerType = j.optString("type"),
+                    // silently dropped. For gRPC the same key is the
+                    // mode (PattNG VmessFmt), not a header type.
+                    headerType = if (vmessNet == "grpc") "" else j.optString("type"),
                     // 3.2.16 (#52): v2rayN carries the gRPC service
                     // name in the JSON `path` (PattNG VmessFmt) — the
                     // old code always sent "" and grpc never connected.
+                    // 1.0.8: the full PattNG gRPC mapping — mode in
+                    // `type`, service name in `path`, authority in
+                    // `host`; XHTTP mode/extra ride Damavand-only
+                    // `mode`/`extra` keys, like `seed` below.
+                    grpcMode = if (vmessNet == "grpc") j.optString("type") else "",
                     serviceName = if (vmessNet == "grpc") j.optString("path") else "",
+                    authority = if (vmessNet == "grpc") j.optString("host") else "",
+                    xhttpMode = if (vmessNet == "xhttp" || vmessNet == "splithttp") j.optString("mode") else "",
+                    xhttpExtra = if (vmessNet == "xhttp" || vmessNet == "splithttp") j.optString("extra") else "",
                     alpn = j.optString("alpn"),
                     fp = j.optString("fp"),
                     echConfigList = j.optString("ech"),
@@ -646,7 +690,10 @@ object XrayConfig {
                     vmessSecurity = j.optString("scy", "auto"),
                     kcpMtu = j.optString("kcpMtu"),
                     kcpTti = j.optString("kcpTti"),
-                    kcpSeed = j.optString("seed"),
+                    // 1.0.8 (PattNG VmessFmt): the KCP seed rides the
+                    // JSON `path` in PattNG links; our own links carry
+                    // `seed` — read both, ours first.
+                    kcpSeed = j.optString("seed").ifEmpty { if (vmessNet == "kcp") j.optString("path") else "" },
                     finalMaskJson = j.optString("finalMask"),
                     // 1.0.6 (PattNG P76): cp/esr/tut ride in the
                     // VMess JSON too (VmessFmt.kt).
@@ -730,6 +777,8 @@ object XrayConfig {
                 host = q["host"] ?: "",
                 flow = q["flow"] ?: "",
                 serviceName = q["serviceName"] ?: "",
+                // 1.0.8 (PattNG FmtBase): the gRPC authority.
+                authority = q["authority"] ?: "",
                 alpn = if (proto == "masque") masqueAlpn else q["alpn"] ?: "",
                 // 1.0.1.18 (M7): VLESS Encryption (e.g. the mlkem768
                 // strings 3x-ui writes) — the outbound used to hardcode
@@ -788,7 +837,9 @@ object XrayConfig {
                 kcpTti = q["kcpTti"] ?: if (type == "kcp") q["tti"] ?: "" else "",
                 kcpSeed = q["seed"] ?: "",
                 // 1.0.5 (PattNG finalMask): raw finalMask JSON on the link.
-                finalMaskJson = q["finalmask"] ?: "",
+                // 1.0.8: PattNG writes it as `fm` — read that too, or a
+                // PattNG-shared link loses its mask on import.
+                finalMaskJson = q["finalmask"] ?: q["fm"] ?: "",
                 // 1.0.6 (PattNG P76): cp (curvePreferences) / esr
                 // ("1" = enableSessionResumption) / tut
                 // (tcpUserTimeout, ms) — FmtBase query params, read
@@ -956,21 +1007,49 @@ object XrayConfig {
         // 1.0.5 (PattNG finalMask): an SS link may carry
         // ?finalmask=... (our editor writes it); the query is
         // otherwise ignored, and other clients ignore it too.
-        val ssFinalMask = parseQuery(noFrag.substringAfter("?", ""))["finalmask"] ?: ""
+        // 1.0.8 (PattNG ServerShadowsocksActivity): the transport
+        // rides the query too — type/path/host, plus the TLS
+        // fields for a WS/TLS server — or an imported SS-over-WS
+        // link is silently downgraded to plaintext TCP.
+        val q = parseQuery(ssQuery)
+        val ssNet = (q["type"] ?: "tcp").lowercase()
         return Parsed(
             proto = "ss",
             addr = addr,
             port = port,
             id = "$method:$password",
-            net = "tcp",
-            tls = "",
-            sni = "",
-            path = "",
-            host = "",
+            net = ssNet,
+            tls = q["security"] ?: "",
+            sni = q["sni"] ?: q["host"] ?: "",
+            path = q["path"] ?: "",
+            host = q["host"] ?: "",
             flow = "",
-            serviceName = "",
-            alpn = "",
-            finalMaskJson = ssFinalMask,
+            serviceName = q["serviceName"] ?: "",
+            authority = q["authority"] ?: "",
+            alpn = q["alpn"] ?: "",
+            headerType = q["headerType"] ?: "",
+            xhttpMode = q["mode"] ?: "",
+            xhttpExtra = q["extra"] ?: "",
+            grpcMode = q["mode"] ?: "",
+            fp = q["fp"] ?: "",
+            allowInsecure = listOf("insecure", "allowInsecure", "allow_insecure")
+                .any { q[it] == "1" || q[it].equals("true", ignoreCase = true) },
+            cipherSuites = q["cs"] ?: "",
+            realityPublicKey = q["pbk"] ?: "",
+            realityShortId = q["sid"] ?: "",
+            spiderX = q["spx"] ?: "",
+            echConfigList = q["ech"] ?: "",
+            echOutbound = q["echOutbound"] ?: "",
+            verifyPeerCertByName = q["vcn"] ?: "",
+            pinnedCA256 = q["pcs"] ?: q["pinSHA256"] ?: "",
+            mldsa65Verify = q["pqv"] ?: "",
+            kcpMtu = q["kcpMtu"] ?: if (ssNet == "kcp") q["mtu"] ?: "" else "",
+            kcpTti = q["kcpTti"] ?: if (ssNet == "kcp") q["tti"] ?: "" else "",
+            kcpSeed = q["seed"] ?: "",
+            curvePreferences = q["cp"] ?: "",
+            enableSessionResumption = q["esr"] == "1",
+            tcpUserTimeout = q["tut"]?.toIntOrNull()?.takeIf { it > 0 } ?: 0,
+            finalMaskJson = q["finalmask"] ?: q["fm"] ?: "",
         )
     }
 
@@ -1185,6 +1264,9 @@ object XrayConfig {
                 }
                 "grpc" -> putJsonObject("grpcSettings") {
                     put("serviceName", p.serviceName)
+                    // 1.0.8 (PattNG FmtBase): the gRPC authority —
+                    // checker-accepted, the server name the core dials.
+                    if (p.authority.isNotBlank()) put("authority", p.authority)
                     // 1.0.1.2 (#110): PattNG sends multiMode only when
                     // the link's mode is "multi" — the old code
                     // hardcoded true, so a link with no mode (like the
@@ -1609,9 +1691,21 @@ object XrayConfig {
                                 .forEach { add(JsonPrimitive(it)) }
                         }
                     }
+                    // 1.0.8 (PattNG WireguardFmt): remote DNS — bare
+                    // IP literals only, no default when unset.
+                    wgRemoteDnsServers(p, settings).takeIf { it.isNotEmpty() }?.let { dns ->
+                        putJsonArray("remoteDNS") { dns.forEach { add(JsonPrimitive(it)) } }
+                    }
                 }
-                if (sockopt != null) {
-                    putJsonObject("streamSettings") { put("sockopt", sockopt) }
+                // 1.0.8 (PattNG): a profile finalMask rides WireGuard
+                // too — but only its udp masks; the checker rejects
+                // finalmask.tcp on a UDP protocol.
+                val wgMask = wgUdpFinalMask(p)
+                if (sockopt != null || wgMask != null) {
+                    putJsonObject("streamSettings") {
+                        if (sockopt != null) put("sockopt", sockopt)
+                        if (wgMask != null) put("finalmask", wgMask)
+                    }
                 }
             }
             // 1.0.6 (PattNG P76, toOutboundMasque): protocol "masque",
