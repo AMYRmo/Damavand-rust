@@ -143,6 +143,13 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["pbk"] = p.realityPublicKey
             f["sid"] = p.realityShortId
             f["flow"] = p.flow
+            // 1.0.8 (PattNG): gRPC service name/authority/mode and
+            // XHTTP mode/extra — the editor had no field for any of
+            // them, so an edit silently dropped them.
+            f["serviceName"] = p.serviceName
+            f["authority"] = p.authority
+            f["mode"] = if (p.net == "grpc") p.grpcMode else p.xhttpMode
+            f["extra"] = p.xhttpExtra
             // 3.2.9 (PattNG, the rest): ECH + pinning + ML-DSA.
             f["ech"] = p.echConfigList
             f["echOutbound"] = p.echOutbound
@@ -169,6 +176,20 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["password"] = p.id
             f["security"] = p.tls.ifEmpty { "tls" }
             f["sni"] = p.sni
+            // 1.0.8 (PattNG ServerTrojanActivity): the transport —
+            // without it, editing a Trojan-WS/gRPC/XHTTP link
+            // silently rebuilt it as plain TCP Trojan.
+            f["net"] = p.net.ifEmpty { "tcp" }
+            f["path"] = p.path
+            f["host"] = p.host
+            f["serviceName"] = p.serviceName
+            f["authority"] = p.authority
+            f["mode"] = if (p.net == "grpc") p.grpcMode else p.xhttpMode
+            f["extra"] = p.xhttpExtra
+            f["headerType"] = p.headerType
+            f["kcpSeed"] = p.kcpSeed
+            f["kcpMtu"] = p.kcpMtu
+            f["kcpTti"] = p.kcpTti
             f["fp"] = p.fp
             f["allowInsecure"] = if (p.allowInsecure) "1" else "0"
             f["alpn"] = p.alpn
@@ -190,6 +211,36 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
         "ss" -> {
             f["method"] = p.id.substringBefore(":")
             f["password"] = p.id.substringAfter(":", "")
+            // 1.0.8 (PattNG ServerShadowsocksActivity): the transport
+            // + the TLS fields — an imported SS-over-WS link was
+            // silently downgraded to plaintext TCP at import.
+            f["net"] = p.net.ifEmpty { "tcp" }
+            f["security"] = p.tls
+            f["sni"] = p.sni
+            f["path"] = p.path
+            f["host"] = p.host
+            f["serviceName"] = p.serviceName
+            f["authority"] = p.authority
+            f["mode"] = if (p.net == "grpc") p.grpcMode else p.xhttpMode
+            f["extra"] = p.xhttpExtra
+            f["fp"] = p.fp
+            f["allowInsecure"] = if (p.allowInsecure) "1" else "0"
+            f["alpn"] = p.alpn
+            f["cs"] = p.cipherSuites
+            f["pbk"] = p.realityPublicKey
+            f["sid"] = p.realityShortId
+            f["ech"] = p.echConfigList
+            f["echOutbound"] = p.echOutbound
+            f["vcn"] = p.verifyPeerCertByName
+            f["pcs"] = p.pinnedCA256
+            f["spx"] = p.spiderX
+            f["pqv"] = p.mldsa65Verify
+            f["headerType"] = p.headerType
+            f["kcpSeed"] = p.kcpSeed
+            f["kcpMtu"] = p.kcpMtu
+            f["kcpTti"] = p.kcpTti
+            f["cp"] = p.curvePreferences
+            f["esr"] = if (p.enableSessionResumption) "1" else "0"
             f["finalmask"] = p.finalMaskJson
             // 1.0.6 (PattNG P76): TCP user timeout.
             f["tut"] = p.tcpUserTimeout.takeIf { it > 0 }?.toString() ?: ""
@@ -264,6 +315,9 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             // field for either, so an edit dropped them.
             f["preSharedKey"] = p.wgPresharedKey
             f["reserved"] = p.wgReserved
+            // 1.0.8 (PattNG WireguardFmt): remote DNS + finalMask.
+            f["remoteDNS"] = p.wgRemoteDns
+            f["finalmask"] = p.finalMaskJson
         }
     }
     return f
@@ -326,6 +380,8 @@ private fun ManualConfigEditor(
                 (f("net").isNotBlank() && f("net") != "tcp") ||
                 f("sni").isNotBlank() || f("path").isNotBlank() || f("host").isNotBlank() ||
                 f("flow").isNotBlank() || f("encryption").isNotBlank() ||
+                f("serviceName").isNotBlank() || f("authority").isNotBlank() ||
+                f("mode").isNotBlank() || f("extra").isNotBlank() ||
                 (f("headerType").isNotBlank() && f("headerType") != "none") ||
                 f("kcpSeed").isNotBlank() || f("kcpMtu").isNotBlank() || f("kcpTti").isNotBlank() ||
                 f("tut").isNotBlank()
@@ -350,6 +406,7 @@ private fun ManualConfigEditor(
         mutableStateOf(
             f("allowedIps").isNotBlank() || f("localAddress").isNotBlank() || f("mtu").isNotBlank() ||
                 f("preSharedKey").isNotBlank() || f("reserved").isNotBlank() ||
+                f("remoteDNS").isNotBlank() ||
                 f("secretKey").isNotBlank() || f("publicKey").isNotBlank()
         )
     }
@@ -557,8 +614,11 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
     val kcpParams: List<Pair<String, String>> = if (net == "kcp") {
         listOf(
             "seed" to f["kcpSeed"].orEmpty(),
-            "kcpMtu" to f["kcpMtu"].orEmpty(),
-            "kcpTti" to f["kcpTti"].orEmpty(),
+            // 1.0.8: PattNG reads `mtu`/`tti` (FmtBase) — the old
+            // `kcpMtu`/`kcpTti` keys lost non-default values on a
+            // PattNG import (our parser reads both).
+            "mtu" to f["kcpMtu"].orEmpty(),
+            "tti" to f["kcpTti"].orEmpty(),
         )
     } else emptyList()
     return when (proto) {
@@ -594,6 +654,13 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 *kcpParams.toTypedArray(),
                 "finalmask" to f["finalmask"].orEmpty(),
                 "encryption" to f["encryption"].orEmpty(),
+                // 1.0.8 (PattNG FmtBase): gRPC service name +
+                // authority, and one `mode` param — the gRPC mode
+                // when grpc, the XHTTP mode when xhttp — + extra.
+                "serviceName" to f["serviceName"].orEmpty(),
+                "authority" to f["authority"].orEmpty(),
+                "mode" to if (net == "grpc" || net == "xhttp") f["mode"].orEmpty() else "",
+                "extra" to if (net == "xhttp") f["extra"].orEmpty() else "",
                 // 1.0.6 (PattNG P76): cp/esr/tut.
                 "cp" to f["cp"].orEmpty(),
                 "esr" to if (f["esr"] == "1") "1" else "",
@@ -615,9 +682,21 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 // 1.0.5: the header type rides in "type" (the old code
                 // hardcoded "none", so a TCP+HTTP or KCP header was
                 // lost on save); KCP tuning + finalMask ride too.
-                put("type", headerType.ifEmpty { "none" })
-                put("host", f["host"].orEmpty())
-                put("path", f["path"].orEmpty())
+                // 1.0.8 (PattNG VmessFmt): for gRPC `type` is the mode,
+                // `path` the service name, `host` the authority; for
+                // KCP `path` is the seed; XHTTP mode/extra ride
+                // Damavand-only `mode`/`extra` keys.
+                put("type", if (net == "grpc") f["mode"].orEmpty() else headerType.ifEmpty { "none" })
+                put("host", if (net == "grpc") f["authority"].orEmpty() else f["host"].orEmpty())
+                put("path", when (net) {
+                    "grpc" -> f["serviceName"].orEmpty()
+                    "kcp" -> f["kcpSeed"].orEmpty()
+                    else -> f["path"].orEmpty()
+                })
+                if (net == "xhttp") {
+                    if (f["mode"].orEmpty().isNotEmpty()) put("mode", f["mode"].orEmpty())
+                    if (f["extra"].orEmpty().isNotEmpty()) put("extra", f["extra"].orEmpty())
+                }
                 put("tls", f["security"].orEmpty().ifEmpty { "tls" })
                 put("sni", f["sni"].orEmpty())
                 // 3.2.7: fingerprint + ALPN ride in the VMess JSON too.
@@ -654,6 +733,18 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
             "trojan://${enc(pass)}@$addr:$port" + query(
                 "security" to f["security"].orEmpty().ifEmpty { "tls" },
                 "sni" to f["sni"].orEmpty(),
+                // 1.0.8 (PattNG ServerTrojanActivity): the transport —
+                // without it an edited Trojan-WS/gRPC/XHTTP link
+                // rebuilt as plain TCP Trojan.
+                "type" to net,
+                "path" to f["path"].orEmpty(),
+                "host" to f["host"].orEmpty(),
+                "serviceName" to f["serviceName"].orEmpty(),
+                "authority" to f["authority"].orEmpty(),
+                "mode" to if (net == "grpc" || net == "xhttp") f["mode"].orEmpty() else "",
+                "extra" to if (net == "xhttp") f["extra"].orEmpty() else "",
+                "headerType" to headerType,
+                *kcpParams.toTypedArray(),
                 // 3.2.7 (PattNG share link). 3.2.9 (the rest).
                 "fp" to f["fp"].orEmpty(),
                 "allowInsecure" to if (f["allowInsecure"] == "1") "1" else "",
@@ -684,6 +775,34 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 raw.toByteArray(Charsets.UTF_8),
                 Base64.URL_SAFE or Base64.NO_WRAP
             ) + query(
+                // 1.0.8 (PattNG ServerShadowsocksActivity): the
+                // transport + the TLS fields ride the query — without
+                // them an SS-over-WS link rebuilt as plaintext TCP.
+                "type" to net,
+                "path" to f["path"].orEmpty(),
+                "host" to f["host"].orEmpty(),
+                "security" to f["security"].orEmpty(),
+                "sni" to f["sni"].orEmpty(),
+                "serviceName" to f["serviceName"].orEmpty(),
+                "authority" to f["authority"].orEmpty(),
+                "mode" to if (net == "grpc" || net == "xhttp") f["mode"].orEmpty() else "",
+                "extra" to if (net == "xhttp") f["extra"].orEmpty() else "",
+                "fp" to f["fp"].orEmpty(),
+                "allowInsecure" to if (f["allowInsecure"] == "1") "1" else "",
+                "alpn" to f["alpn"].orEmpty(),
+                "cs" to f["cs"].orEmpty(),
+                "pbk" to f["pbk"].orEmpty(),
+                "sid" to f["sid"].orEmpty(),
+                "ech" to f["ech"].orEmpty(),
+                "echOutbound" to f["echOutbound"].orEmpty(),
+                "vcn" to f["vcn"].orEmpty(),
+                "pcs" to f["pcs"].orEmpty(),
+                "spx" to f["spx"].orEmpty(),
+                "pqv" to f["pqv"].orEmpty(),
+                "headerType" to headerType,
+                *kcpParams.toTypedArray(),
+                "cp" to f["cp"].orEmpty(),
+                "esr" to if (f["esr"] == "1") "1" else "",
                 // 1.0.5: finalMask rides as a query param (the
                 // parser reads it; other clients ignore it).
                 "finalmask" to f["finalmask"].orEmpty(),
@@ -756,6 +875,9 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 // 1.0.5: pre-shared key + reserved.
                 "presharedKey" to f["preSharedKey"].orEmpty(),
                 "reserved" to f["reserved"].orEmpty(),
+                // 1.0.8 (PattNG WireguardFmt): remote DNS + finalMask.
+                "dns" to f["remoteDNS"].orEmpty(),
+                "finalmask" to f["finalmask"].orEmpty(),
             ) + frag
         }
         "masque" -> {
