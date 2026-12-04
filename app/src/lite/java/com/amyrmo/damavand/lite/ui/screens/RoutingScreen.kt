@@ -1,5 +1,8 @@
 package com.amyrmo.damavand.lite.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,11 +21,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -30,6 +35,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -41,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -57,11 +64,22 @@ import com.amyrmo.damavand.lite.RoutingRule
 import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
+import com.amyrmo.damavand.lite.ui.components.CopyLineIcon
+import com.amyrmo.damavand.lite.ui.components.DownloadLineIcon
+import com.amyrmo.damavand.lite.ui.components.DragHandleVector
+import com.amyrmo.damavand.lite.ui.components.LockLineIcon
+import com.amyrmo.damavand.lite.ui.components.LockOpenLineIcon
 import com.amyrmo.damavand.lite.ui.components.PlusLineIcon
 import com.amyrmo.damavand.lite.ui.components.TrashLineIcon
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import sh.calvin.reorderable.ReorderableCollectionItemScope
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 /**
  * Routing (3.1.0, PattNG): the mode (all through the tunnel /
@@ -70,6 +88,7 @@ import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
  */
 @Composable
 fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     val mode by vm.routingMode.collectAsState(initial = "bypass_lan")
     val rules by vm.routingRules.collectAsState()
     // 1.0.5 (ZedSecure): ads toggle, domain strategy and the geo
@@ -84,6 +103,22 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     // restore the previous rule's fields.
     var addRuleSession by remember { mutableIntStateOf(0) }
     var ruleToDelete by remember { mutableStateOf<RoutingRule?>(null) }
+    // 1.0.6 (rule editor): the rule being edited, and the drag
+    // reorder state — `order` mirrors the rule list locally while
+    // a row is being dragged; the store move lands on drag stop.
+    var ruleToEdit by remember { mutableStateOf<RoutingRule?>(null) }
+    val listState = rememberLazyListState()
+    var order by remember { mutableStateOf(rules) }
+    LaunchedEffect(rules) { order = rules }
+    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        val f = order.indexOfFirst { it.id == from.key }
+        val t = order.indexOfFirst { it.id == to.key }
+        if (f >= 0 && t >= 0) order = order.toMutableList().apply { add(t, removeAt(f)) }
+    }
+    // 1.0.6 (clipboard import/export): rules as JSON, same shape as
+    // the stored RoutingRule list.
+    val clipboardJson = remember { Json { ignoreUnknownKeys = true } }
+    val lockedToast = stringResource(R.string.routing_rule_locked_toast)
 
     Column(
         modifier = Modifier
@@ -93,7 +128,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
         Spacer(Modifier.height(24.dp))
         SubScreenHeader(titleRes = R.string.routing_title, onBack = onBack)
         Spacer(Modifier.height(16.dp))
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             item {
                 ModeRow(
                     titleRes = R.string.routing_mode_global,
@@ -217,6 +252,48 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.height(12.dp))
+                    // 1.0.6 (rule editor, ZedSecure clipboard): copy
+                    // all custom rules as JSON, or paste rules back.
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val copiedFmt = stringResource(R.string.routing_rules_copied)
+                        val pastedFmt = stringResource(R.string.routing_rules_pasted)
+                        val pasteFailedMsg = stringResource(R.string.routing_rules_paste_failed)
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        ClipboardButton(
+                            icon = { CopyLineIcon(size = 16.dp, color = LiteColors.accent) },
+                            labelRes = R.string.routing_rules_copy,
+                            onClick = {
+                                val text = clipboardJson.encodeToString(rules)
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("rules", text))
+                                AppNotificationManager.show(
+                                    String.format(copiedFmt, LiteFormat.toPersian(rules.size.toString()))
+                                )
+                            }
+                        )
+                        ClipboardButton(
+                            icon = { DownloadLineIcon(size = 16.dp, color = LiteColors.accent) },
+                            labelRes = R.string.routing_rules_paste,
+                            onClick = {
+                                val text = clipboard?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                val parsed: List<RoutingRule>? = try {
+                                    clipboardJson.decodeFromString<List<RoutingRule>>(text.trim())
+                                } catch (_: Exception) {
+                                    null
+                                } ?: RulesetImporter.parse(text)?.let {
+                                    RulesetImporter.toRules(it, emptySet()).first
+                                }
+                                if (parsed.isNullOrEmpty()) {
+                                    AppNotificationManager.show(pasteFailedMsg)
+                                } else {
+                                    vm.importRules(parsed)
+                                    AppNotificationManager.show(
+                                        String.format(pastedFmt, LiteFormat.toPersian(parsed.size.toString()))
+                                    )
+                                }
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                     // Built-in rules (3.2.0): the config always applies
                     // these — shown locked, they cannot be edited here.
                     // 1.0.5: only the ones the current mode + toggles
@@ -265,12 +342,31 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                         Spacer(Modifier.height(12.dp))
                     }
                 }
-                items(rules, key = { it.id }) { rule ->
-                    RoutingRuleRow(
-                        rule = rule,
-                        onToggle = { vm.toggleRoutingRule(rule) },
-                        onDelete = { ruleToDelete = rule }
-                    )
+                items(order, key = { it.id }) { rule ->
+                    ReorderableItem(reorderState, key = rule.id) { dragging ->
+                        RoutingRuleRow(
+                            rule = rule,
+                            dragging = dragging,
+                            onToggle = { vm.toggleRoutingRule(rule) },
+                            onEdit = {
+                                if (rule.locked) {
+                                    AppNotificationManager.show(lockedToast)
+                                } else {
+                                    ruleToEdit = rule
+                                }
+                            },
+                            onToggleLock = { vm.setRoutingRuleLocked(rule, !rule.locked) },
+                            onDelete = { ruleToDelete = rule },
+                            onDragStopped = {
+                                val target = rules.getOrNull(
+                                    order.indexOfFirst { it.id == rule.id }
+                                )
+                                if (target != null && target.id != rule.id) {
+                                    vm.moveRoutingRule(rule.id, target.id)
+                                }
+                            }
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                 }
             }
@@ -282,11 +378,34 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
         // 1.0.7 (U-12): the session key makes each opening start
         // from empty fields, not from the previous rule.
         key(addRuleSession) {
-            AddRuleDialog(
+            RuleDialog(
+                rule = null,
                 onDismiss = { showAddRule = false },
-                onAdd = { name, pattern, action ->
+                onSave = { name, pattern, action, _ ->
                     vm.addRoutingRule(name, pattern, action)
                     showAddRule = false
+                }
+            )
+        }
+    }
+    // 1.0.6 (rule editor): tapping a row opens the same dialog
+    // prefilled with that rule.
+    val editing = ruleToEdit
+    if (editing != null) {
+        key(editing.id) {
+            RuleDialog(
+                rule = editing,
+                onDismiss = { ruleToEdit = null },
+                onSave = { name, pattern, action, locked ->
+                    vm.updateRoutingRule(
+                        editing.copy(
+                            name = name.trim().ifEmpty { pattern.trim() },
+                            pattern = pattern.trim(),
+                            action = action,
+                            locked = locked
+                        )
+                    )
+                    ruleToEdit = null
                 }
             )
         }
@@ -477,21 +596,43 @@ private fun BuiltinRuleRow(label: String, action: String) {
 }
 
 @Composable
-private fun RoutingRuleRow(
+private fun ReorderableCollectionItemScope.RoutingRuleRow(
     rule: RoutingRule,
+    dragging: Boolean,
     onToggle: () -> Unit,
-    onDelete: () -> Unit
+    onEdit: () -> Unit,
+    onToggleLock: () -> Unit,
+    onDelete: () -> Unit,
+    onDragStopped: () -> Unit
 ) {
+    val lockLabel = stringResource(R.string.routing_rule_lock)
+    val unlockLabel = stringResource(R.string.routing_rule_unlock)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp)
-            .background(LiteColors.surface, RoundedCornerShape(20.dp))
+            .background(if (dragging) LiteColors.surface2 else LiteColors.surface, RoundedCornerShape(20.dp))
             .border(1.dp, LiteColors.hairline, RoundedCornerShape(20.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        // Drag handle (1.0.6, ZedSecure ic_drag_handle): the row
+        // moves while this is held; the store move lands on drag
+        // stop (see the call site).
+        Icon(
+            imageVector = DragHandleVector,
+            contentDescription = null,
+            tint = LiteColors.textSecondary,
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .size(20.dp)
+                .draggableHandle(onDragStopped = onDragStopped)
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onEdit)
+        ) {
             Text(
                 text = rule.name,
                 fontSize = 14.sp,
@@ -532,6 +673,26 @@ private fun RoutingRuleRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        // Lock toggle (1.0.6): a locked rule cannot be edited or
+        // deleted until it is unlocked.
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .background(Color.Transparent, CircleShape)
+                .border(1.dp, LiteColors.hairline, CircleShape)
+                .semantics {
+                    contentDescription = if (rule.locked) unlockLabel else lockLabel
+                }
+                .clickable(onClick = onToggleLock),
+            contentAlignment = Alignment.Center
+        ) {
+            if (rule.locked) {
+                LockLineIcon(size = 16.dp, color = LiteColors.accent)
+            } else {
+                LockOpenLineIcon(size = 16.dp, color = LiteColors.textMuted)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
         Switch(
             checked = rule.enabled,
             onCheckedChange = { onToggle() },
@@ -560,20 +721,29 @@ private fun RoutingRuleRow(
     }
 }
 
+/**
+ * Add / edit a routing rule (1.0.6, rule editor): `rule == null`
+ * adds a fresh rule; otherwise the fields are prefilled and the
+ * lock can be changed here too.
+ */
 @Composable
-private fun AddRuleDialog(
+private fun RuleDialog(
+    rule: RoutingRule?,
     onDismiss: () -> Unit,
-    onAdd: (String, String, String) -> Unit
+    onSave: (String, String, String, Boolean) -> Unit
 ) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var pattern by rememberSaveable { mutableStateOf("") }
-    var action by rememberSaveable { mutableStateOf("proxy") }
+    var name by rememberSaveable { mutableStateOf(rule?.name ?: "") }
+    var pattern by rememberSaveable { mutableStateOf(rule?.pattern ?: "") }
+    var action by rememberSaveable { mutableStateOf(rule?.action ?: "proxy") }
+    var locked by rememberSaveable { mutableStateOf(rule?.locked ?: false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = stringResource(R.string.routing_add_rule),
+                text = stringResource(
+                    if (rule == null) R.string.routing_add_rule else R.string.routing_edit_rule
+                ),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = LiteColors.text,
@@ -629,6 +799,13 @@ private fun AddRuleDialog(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.routing_rule_pattern_examples),
+                    fontSize = 12.sp,
+                    color = LiteColors.textMuted,
+                    fontFamily = Vazirmatn
+                )
                 Spacer(Modifier.height(12.dp))
                 for ((value, res) in listOf(
                     "proxy" to R.string.routing_action_proxy,
@@ -668,14 +845,46 @@ private fun AddRuleDialog(
                     }
                 }
             }
+            // Lock (1.0.6): only when editing — a new rule starts
+            // unlocked.
+            if (rule != null) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.routing_rule_lock),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LiteColors.text,
+                        fontFamily = Vazirmatn,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = locked,
+                        onCheckedChange = { locked = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = LiteColors.onAccent,
+                            checkedTrackColor = LiteColors.accent,
+                            checkedBorderColor = Color.Transparent,
+                            uncheckedThumbColor = LiteColors.text,
+                            uncheckedTrackColor = LiteColors.surface2,
+                            uncheckedBorderColor = LiteColors.hairlineStrong
+                        )
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(
-                onClick = { onAdd(name, pattern, action) },
+                onClick = { onSave(name, pattern, action, locked) },
                 enabled = pattern.isNotBlank()
             ) {
                 Text(
-                    text = stringResource(R.string.routing_add_rule),
+                    text = stringResource(
+                        if (rule == null) R.string.routing_add_rule else R.string.server_edit_save
+                    ),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = LiteColors.text,
@@ -938,6 +1147,36 @@ private fun GeoBanner(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (downloading) LiteColors.textSecondary else LiteColors.onAccent,
+                fontFamily = Vazirmatn
+            )
+        }
+    }
+}
+
+/** A small bordered button with an icon + label (1.0.6, clipboard). */
+@Composable
+private fun ClipboardButton(
+    icon: @Composable () -> Unit,
+    labelRes: Int,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .background(Color.Transparent, RoundedCornerShape(12.dp))
+            .border(1.dp, LiteColors.hairline, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            icon()
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = stringResource(labelRes),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = LiteColors.text,
                 fontFamily = Vazirmatn
             )
         }
