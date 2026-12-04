@@ -5,7 +5,14 @@ import com.amyrmo.damavand.lite.R
 
 /**
  * Shadowsocks editor (1.0.5, PattNG's ServerShadowsocksActivity):
- * password, encryption method, and the finalMask section.
+ * password, encryption method, the transport section (security,
+ * network incl. KCP, SNI/path/host, gRPC/XHTTP fields, KCP fields,
+ * TCP header), the stream-security section, and the finalMask section.
+ *
+ * 1.0.8: the transport section — the old editor had no network row
+ * at all, so an imported SS-over-WS link was silently downgraded
+ * to plaintext TCP at import, and the TLS fields for a WS/TLS
+ * server had nowhere to live.
  */
 @Composable
 internal fun SsEditor(ctx: EditorCtx) {
@@ -21,7 +28,72 @@ internal fun SsEditor(ctx: EditorCtx) {
         value = f("method").ifEmpty { "aes-256-gcm" },
         onValueChange = { setF("method", it) }
     )
-    // 1.0.6 (PattNG P76): TCP user timeout (SS rides TCP here).
-    TcpUserTimeoutField(ctx)
+    ManualSection(
+        titleRes = R.string.manual_section_transport,
+        expanded = ctx.showTransport,
+        onExpandedChange = ctx.onShowTransport,
+    ) {
+        ManualChipRow(
+            labelRes = R.string.manual_security,
+            options = listOf("none", "tls"),
+            selected = f("security").ifEmpty { "none" },
+            onSelect = { setF("security", it) }
+        )
+        ManualChipRow(
+            labelRes = R.string.manual_network,
+            options = listOf("tcp", "ws", "grpc", "xhttp", "httpupgrade", "kcp"),
+            selected = f("net").ifEmpty { "tcp" },
+            onSelect = { setF("net", it) }
+        )
+        ManualField(
+            labelRes = R.string.manual_sni,
+            value = f("sni"),
+            onValueChange = { setF("sni", it) }
+        )
+        // 1.0.8 (PattNG): path/host are hidden for gRPC — they ARE
+        // the service name and authority there (GrpcXhttpFields).
+        if (f("net") != "grpc") {
+            ManualField(
+                labelRes = R.string.manual_path,
+                value = f("path"),
+                onValueChange = { setF("path", it) }
+            )
+            ManualField(
+                labelRes = R.string.manual_host,
+                value = f("host"),
+                onValueChange = { setF("host", it) }
+            )
+        }
+        // 1.0.8 (PattNG CommonNetworkFields): gRPC service name +
+        // authority + mode, XHTTP mode + extra.
+        GrpcXhttpFields(ctx)
+        if (f("net") == "kcp") {
+            KcpFields(ctx)
+        } else if (f("net") == "tcp") {
+            ManualChipRow(
+                labelRes = R.string.manual_kcp_header,
+                options = listOf("none", "http"),
+                selected = f("headerType").ifEmpty { "none" },
+                onSelect = { setF("headerType", it) }
+            )
+        }
+        // 1.0.6 (PattNG P76): TCP user timeout (SS rides TCP here).
+        TcpUserTimeoutField(ctx)
+    }
+    // 1.0.8: the stream-security fields for a WS/TLS server —
+    // TlsFields renders nothing when the security is "none".
+    if (f("security").ifEmpty { "none" } != "none") {
+        ManualSection(
+            titleRes = R.string.manual_section_security,
+            expanded = ctx.showSecurity,
+            onExpandedChange = ctx.onShowSecurity,
+        ) {
+            TlsFields(
+                security = f("security").ifEmpty { "tls" },
+                f = f,
+                setF = setF
+            )
+        }
+    }
     FinalMaskFields(ctx)
 }
