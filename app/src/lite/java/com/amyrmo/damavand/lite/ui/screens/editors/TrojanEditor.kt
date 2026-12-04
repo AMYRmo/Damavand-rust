@@ -5,8 +5,13 @@ import com.amyrmo.damavand.lite.R
 
 /**
  * Trojan editor (1.0.5, PattNG's ServerTrojanActivity): password,
- * the transport section (security, SNI), the stream-security
+ * the transport section (security, network incl. KCP, SNI/path/host,
+ * gRPC/XHTTP fields, KCP fields, TCP header), the stream-security
  * section, and the finalMask section.
+ *
+ * 1.0.8: the transport section — the old editor had no network row
+ * at all, so editing a Trojan-WS/gRPC/XHTTP link silently rebuilt
+ * it as plain TCP Trojan.
  */
 @Composable
 internal fun TrojanEditor(ctx: EditorCtx) {
@@ -28,11 +33,44 @@ internal fun TrojanEditor(ctx: EditorCtx) {
             selected = f("security").ifEmpty { "tls" },
             onSelect = { setF("security", it) }
         )
+        ManualChipRow(
+            labelRes = R.string.manual_network,
+            options = listOf("tcp", "ws", "grpc", "xhttp", "httpupgrade", "kcp"),
+            selected = f("net").ifEmpty { "tcp" },
+            onSelect = { setF("net", it) }
+        )
         ManualField(
             labelRes = R.string.manual_sni,
             value = f("sni"),
             onValueChange = { setF("sni", it) }
         )
+        // 1.0.8 (PattNG): path/host are hidden for gRPC — they ARE
+        // the service name and authority there (GrpcXhttpFields).
+        if (f("net") != "grpc") {
+            ManualField(
+                labelRes = R.string.manual_path,
+                value = f("path"),
+                onValueChange = { setF("path", it) }
+            )
+            ManualField(
+                labelRes = R.string.manual_host,
+                value = f("host"),
+                onValueChange = { setF("host", it) }
+            )
+        }
+        // 1.0.8 (PattNG CommonNetworkFields): gRPC service name +
+        // authority + mode, XHTTP mode + extra.
+        GrpcXhttpFields(ctx)
+        if (f("net") == "kcp") {
+            KcpFields(ctx)
+        } else if (f("net") == "tcp") {
+            ManualChipRow(
+                labelRes = R.string.manual_kcp_header,
+                options = listOf("none", "http"),
+                selected = f("headerType").ifEmpty { "none" },
+                onSelect = { setF("headerType", it) }
+            )
+        }
         // 1.0.6 (PattNG P76): TCP user timeout.
         TcpUserTimeoutField(ctx)
     }
