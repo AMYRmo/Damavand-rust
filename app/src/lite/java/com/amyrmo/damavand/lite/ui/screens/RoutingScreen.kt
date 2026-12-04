@@ -3,6 +3,7 @@ package com.amyrmo.damavand.lite.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -48,13 +51,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.AppNotificationManager
+import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.RoutingRule
 import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.ui.LiteViewModel
+import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
 import com.amyrmo.damavand.lite.ui.components.PlusLineIcon
 import com.amyrmo.damavand.lite.ui.components.TrashLineIcon
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
+import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 
 /**
@@ -66,6 +72,11 @@ import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val mode by vm.routingMode.collectAsState(initial = "bypass_lan")
     val rules by vm.routingRules.collectAsState()
+    // 1.0.5 (ZedSecure): ads toggle, domain strategy and the geo
+    // banner live on this screen now.
+    val blockAds by vm.blockAds.collectAsState(initial = true)
+    val domainStrategy by vm.domainStrategy.collectAsState(initial = "IPIfNonMatch")
+    val geoState by vm.geoState.collectAsState()
     var showAddRule by rememberSaveable { mutableStateOf(false) }
     var showRulesetImport by rememberSaveable { mutableStateOf(false) }
     // 1.0.7 (U-12): every opening of the add-rule dialog gets a
@@ -99,15 +110,49 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 )
                 Spacer(Modifier.height(12.dp))
                 ModeRow(
-                    titleRes = R.string.routing_mode_custom,
-                    descRes = R.string.routing_mode_custom_desc,
-                    selected = mode == "custom",
-                    onClick = { vm.setRoutingMode("custom") }
+                    titleRes = R.string.routing_mode_bypass_ir,
+                    descRes = R.string.routing_mode_bypass_ir_desc,
+                    selected = mode == "bypass_ir",
+                    onClick = { vm.setRoutingMode("bypass_ir") }
+                )
+                Spacer(Modifier.height(12.dp))
+                ModeRow(
+                    titleRes = R.string.routing_mode_bypass_lan_ir,
+                    descRes = R.string.routing_mode_bypass_lan_ir_desc,
+                    selected = mode == "bypass_lan_ir",
+                    onClick = { vm.setRoutingMode("bypass_lan_ir") }
+                )
+                Spacer(Modifier.height(12.dp))
+                // 1.0.5 (ZedSecure): ads blocking is an opt-in toggle.
+                SwitchCardRow(
+                    titleRes = R.string.routing_block_ads_title,
+                    descRes = R.string.routing_block_ads_desc,
+                    checked = blockAds,
+                    onChange = { vm.setBlockAds(it) }
+                )
+                Spacer(Modifier.height(12.dp))
+                DomainStrategyRow(
+                    current = domainStrategy,
+                    onSelect = { vm.setDomainStrategy(it) }
                 )
                 Spacer(Modifier.height(24.dp))
             }
-            if (mode == "custom") {
+            // 1.0.5 (ZedSecure): custom rules apply in every mode, so
+            // the rules section is always visible, not only in the
+            // old "custom" mode.
+            run {
                 item {
+                    // 1.0.5 (ZedSecure GeoFilesBanner): the Iran/ads
+                    // rules need the geo files — offer the download
+                    // right here instead of making the user hunt for
+                    // the Core group.
+                    if (geoState !is GeoDownloader.State.Ready) {
+                        GeoBanner(
+                            state = geoState,
+                            onDownload = { vm.downloadGeo() }
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
                     val addRuleLabel = stringResource(R.string.routing_add_rule)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -126,12 +171,13 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                                 .semantics { contentDescription = addRuleLabel },
                             contentAlignment = Alignment.Center
                         ) {
-                            PlusLineIcon(size = 18.dp, color = Color.White)
+                            PlusLineIcon(size = 18.dp, color = LiteColors.onAccent)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
                     // Preset rulesets (3.2.0, PattNG): one tap imports
-                    // the bypass-Iran, bypass-Russia or block-ads rules.
+                    // the bypass-Iran, bypass-Russia, bypass-LAN or
+                    // block-ads rules.
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PresetChip(
                             labelRes = R.string.routing_preset_bypass_ir,
@@ -140,6 +186,10 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                         PresetChip(
                             labelRes = R.string.routing_preset_bypass_ru,
                             onClick = { vm.importRoutingPreset("bypass_ru") }
+                        )
+                        PresetChip(
+                            labelRes = R.string.routing_preset_bypass_lan,
+                            onClick = { vm.importRoutingPreset("bypass_lan") }
                         )
                         PresetChip(
                             labelRes = R.string.routing_preset_block_ads,
@@ -169,6 +219,8 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
                     // Built-in rules (3.2.0): the config always applies
                     // these — shown locked, they cannot be edited here.
+                    // 1.0.5: only the ones the current mode + toggles
+                    // actually apply are shown.
                     Text(
                         text = stringResource(R.string.routing_builtin_title),
                         fontSize = 12.sp,
@@ -176,21 +228,33 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                         fontFamily = Vazirmatn
                     )
                     Spacer(Modifier.height(8.dp))
-                    BuiltinRuleRow(
-                        label = stringResource(R.string.routing_builtin_private),
-                        action = stringResource(R.string.routing_action_direct)
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    if (mode in setOf("bypass_lan", "bypass_lan_ir", "custom")) {
+                        BuiltinRuleRow(
+                            label = stringResource(R.string.routing_builtin_private),
+                            action = stringResource(R.string.routing_action_direct)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (mode in setOf("bypass_ir", "bypass_lan_ir")) {
+                        BuiltinRuleRow(
+                            label = stringResource(R.string.routing_builtin_iran),
+                            action = stringResource(R.string.routing_action_direct)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     BuiltinRuleRow(
                         label = stringResource(R.string.routing_builtin_torrent),
                         action = stringResource(R.string.routing_action_block)
                     )
                     Spacer(Modifier.height(8.dp))
-                    BuiltinRuleRow(
-                        label = stringResource(R.string.routing_builtin_ads),
-                        action = stringResource(R.string.routing_action_block)
-                    )
-                    Spacer(Modifier.height(16.dp))
+                    if (blockAds) {
+                        BuiltinRuleRow(
+                            label = stringResource(R.string.routing_builtin_ads),
+                            action = stringResource(R.string.routing_action_block)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
                     if (rules.isEmpty()) {
                         Text(
                             text = stringResource(R.string.routing_empty),
@@ -472,7 +536,7 @@ private fun RoutingRuleRow(
             checked = rule.enabled,
             onCheckedChange = { onToggle() },
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = LiteColors.onAccent,
                 checkedTrackColor = LiteColors.accent,
                 checkedBorderColor = Color.Transparent,
                 uncheckedThumbColor = LiteColors.text,
@@ -709,4 +773,173 @@ private fun RulesetImportDialog(
         containerColor = LiteColors.surface,
         shape = RoundedCornerShape(20.dp)
     )
+}
+
+/** A ModeRow-style card with a switch instead of a radio (1.0.5). */
+@Composable
+private fun SwitchCardRow(
+    titleRes: Int,
+    descRes: Int,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 64.dp)
+            .background(LiteColors.surface, RoundedCornerShape(20.dp))
+            .border(1.dp, LiteColors.hairline, RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(titleRes),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(descRes),
+                fontSize = 12.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = LiteColors.onAccent,
+                checkedTrackColor = LiteColors.accent,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = LiteColors.text,
+                uncheckedTrackColor = LiteColors.surface2,
+                uncheckedBorderColor = LiteColors.hairlineStrong
+            )
+        )
+    }
+}
+
+/** Domain strategy (1.0.5): moved here from the Core group — it is
+ * a routing setting. The menu anchors to the value (right side). */
+@Composable
+private fun DomainStrategyRow(
+    current: String,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val options = listOf("AsIs", "IPIfNonMatch", "IPOnDemand")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 64.dp)
+            .background(LiteColors.surface, RoundedCornerShape(20.dp))
+            .border(1.dp, LiteColors.hairline, RoundedCornerShape(20.dp))
+            .clickable { expanded = true }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.domain_strategy_title),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(R.string.domain_strategy_desc),
+                fontSize = 12.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Box {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = current,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LiteColors.accent,
+                    fontFamily = Vazirmatn
+                )
+                Spacer(Modifier.width(4.dp))
+                ChevronDownIcon(size = 16.dp, color = LiteColors.textSecondary)
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+            ) {
+                options.forEach { option ->
+                    val selected = option == current
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = option,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) LiteColors.accent else LiteColors.text,
+                                fontFamily = Vazirmatn
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            if (!selected) onSelect(option)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Geo files needed (1.0.5, ZedSecure GeoFilesBanner): the Iran/ads
+ * rules cannot work without geoip/geosite — offer the download here. */
+@Composable
+private fun GeoBanner(
+    state: GeoDownloader.State,
+    onDownload: () -> Unit
+) {
+    val downloading = state is GeoDownloader.State.Downloading
+    val percent = (state as? GeoDownloader.State.Downloading)?.percent
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(LiteColors.surface, RoundedCornerShape(16.dp))
+            .border(1.dp, LiteColors.hairline, RoundedCornerShape(16.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.routing_geo_needed),
+            fontSize = 13.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (downloading) LiteColors.surface2 else LiteColors.accent)
+                .clickable(enabled = !downloading, onClick = onDownload)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (downloading && percent != null) LiteFormat.toPersian(percent.toString()) + "%"
+                    else stringResource(R.string.routing_geo_download),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (downloading) LiteColors.textSecondary else LiteColors.onAccent,
+                fontFamily = Vazirmatn
+            )
+        }
+    }
 }
