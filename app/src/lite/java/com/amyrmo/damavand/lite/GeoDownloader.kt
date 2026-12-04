@@ -476,7 +476,8 @@ class GeoDownloader(private val context: Context) {
         } catch (e: Exception) {
             cleanupPartial()
             val reason = when {
-                e.message?.contains("checksum", ignoreCase = true) == true ->
+                e.message?.contains("checksum", ignoreCase = true) == true ||
+                    e.message?.contains("invalid geodata", ignoreCase = true) == true ->
                     context.getString(R.string.geo_file_corrupt)
                 else ->
                     context.getString(R.string.geo_download_failed)
@@ -496,8 +497,9 @@ class GeoDownloader(private val context: Context) {
     /**
      * Download one file, trying each (url, shaUrl) source in order.
      * Every built-in source pins a checksum (issue #95); a source
-     * whose checksum cannot be fetched fails instead of installing
-     * unverified bytes. Throws when every source fails.
+     * whose checksum cannot be fetched falls back to a protobuf
+     * format check instead of failing (1.0.5). Throws when every
+     * source fails.
      */
     private fun downloadOne(
         sources: List<Pair<String, String?>>,
@@ -550,19 +552,29 @@ class GeoDownloader(private val context: Context) {
             conn.disconnect()
         }
         // Verify the checksum. Every built-in source pins one (issue
-        // #95); when a checksum was expected but could not be fetched,
-        // the download fails instead of installing unverified bytes.
+        // #95); when it can be fetched, a mismatch still fails the
+        // download. But a checksum that cannot be fetched must not
+        // fail it (1.0.5): the .sha256sum fetch is a separate network
+        // round-trip that can fail while the file itself downloads
+        // fine — that is why the single Retry/Update button kept
+        // failing while the per-file rows (no checksum) worked. In
+        // that case the file is format-validated as protobuf instead
+        // (the same check the per-file path applies).
         // A null shaUrl means a user-supplied URL with no checksum to
         // check (custom asset URLs) — those are format-validated by
         // the caller instead.
         val expected = fetchChecksum(shaUrl)
-        if (shaUrl != null && expected == null) {
-            throw java.io.IOException("checksum unavailable")
-        }
         if (expected != null) {
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
             if (!actual.equals(expected, ignoreCase = true)) {
                 throw java.io.IOException("checksum mismatch")
+            }
+        } else if (shaUrl != null) {
+            // Checksum unfetchable: validate the format instead of
+            // installing blind bytes.
+            val bytes = out.readBytes()
+            if (bytes.isEmpty() || !isValidProtobuf(bytes)) {
+                throw java.io.IOException("invalid geodata file")
             }
         }
         if (out.length() == 0L) throw java.io.IOException("empty file")
