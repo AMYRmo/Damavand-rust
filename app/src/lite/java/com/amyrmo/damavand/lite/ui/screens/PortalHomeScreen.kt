@@ -1321,7 +1321,7 @@ private fun PortalTicket(
                 Icon(
                     painterResource(if (locked) R.drawable.ic_encrypted else R.drawable.ic_public),
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = LiteColors.onAccent,
                     modifier = Modifier.size(18.dp),
                 )
             }
