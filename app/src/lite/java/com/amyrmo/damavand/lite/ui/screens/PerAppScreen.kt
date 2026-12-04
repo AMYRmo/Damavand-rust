@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
+import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -57,18 +58,26 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val mode by vm.perAppMode.collectAsState(initial = "bypass")
     val selected by vm.perAppPackages.collectAsState()
     var query by remember { mutableStateOf("") }
-    var apps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    var apps by remember { mutableStateOf<List<Triple<String, String, Boolean>>?>(null) }
+    // 1.0.5 (ZedSecure): system apps are hidden by default.
+    var showSystem by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { vm.installedApps() }
     }
 
-    val filtered = remember(apps, query) {
+    val filtered = remember(apps, query, selected, showSystem) {
         val q = query.trim()
         val list = apps.orEmpty()
-        if (q.isEmpty()) list else list.filter {
-            it.first.contains(q, ignoreCase = true) || it.second.contains(q, ignoreCase = true)
-        }
+            .filter { (_, _, isSystem) -> showSystem || !isSystem }
+            .filter { (label, pkg, _) ->
+                q.isEmpty() || label.contains(q, ignoreCase = true) || pkg.contains(q, ignoreCase = true)
+            }
+        // Selected apps first, then by label (ZedSecure).
+        list.sortedWith(
+            compareByDescending<Triple<String, String, Boolean>> { it.second in selected }
+                .thenBy { it.first.lowercase() }
+        )
     }
 
     Column(
@@ -79,6 +88,42 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
         Spacer(Modifier.height(24.dp))
         SubScreenHeader(titleRes = R.string.perapp_title, onBack = onBack)
         Spacer(Modifier.height(16.dp))
+        // 1.0.5 (ZedSecure): an Off mode exists — the old two cards
+        // left no way to turn per-app proxy off at all.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 64.dp)
+                .background(LiteColors.surface, RoundedCornerShape(20.dp))
+                .border(
+                    1.dp,
+                    if (mode == "off") LiteColors.hairlineStrong else LiteColors.hairline,
+                    RoundedCornerShape(20.dp)
+                )
+                .clickable { vm.setPerAppMode("off") }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ModeRadio(selected = mode == "off")
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.perapp_mode_off),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.perapp_mode_off_desc),
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -178,6 +223,56 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
             fontFamily = Vazirmatn
         )
         Spacer(Modifier.height(12.dp))
+        // 1.0.5 (ZedSecure): selected count, bulk actions and the
+        // show-system toggle.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(
+                    R.string.perapp_selected_count,
+                    LiteFormat.toPersian(selected.size.toString())
+                ),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn,
+                modifier = Modifier.weight(1f)
+            )
+            BulkAction(textRes = R.string.perapp_select_all) {
+                vm.setPerAppPackages(selected + filtered.map { it.second }.toSet())
+            }
+            Spacer(Modifier.width(12.dp))
+            BulkAction(textRes = R.string.perapp_select_none) {
+                vm.setPerAppPackages(emptySet())
+            }
+            Spacer(Modifier.width(12.dp))
+            BulkAction(textRes = R.string.perapp_invert) {
+                val visible = filtered.map { it.second }.toSet()
+                vm.setPerAppPackages((selected - visible) + (visible - selected))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.perapp_show_system),
+                fontSize = 13.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = showSystem,
+                onCheckedChange = { showSystem = it },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = LiteColors.onAccent,
+                    checkedTrackColor = LiteColors.accent,
+                    checkedBorderColor = Color.Transparent,
+                    uncheckedThumbColor = LiteColors.text,
+                    uncheckedTrackColor = LiteColors.surface2,
+                    uncheckedBorderColor = LiteColors.hairlineStrong
+                )
+            )
+        }
+        Spacer(Modifier.height(12.dp))
         when {
             apps == null -> {
                 Box(
@@ -203,7 +298,7 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
             }
             else -> {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(filtered, key = { it.second }) { (label, pkg) ->
+                    items(filtered, key = { it.second }) { (label, pkg, _) ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -237,7 +332,7 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
                                 checked = pkg in selected,
                                 onCheckedChange = { vm.togglePerAppPackage(pkg) },
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
+                                    checkedThumbColor = LiteColors.onAccent,
                                     checkedTrackColor = LiteColors.accent,
                                     checkedBorderColor = Color.Transparent,
                                     uncheckedThumbColor = LiteColors.text,
@@ -271,4 +366,17 @@ private fun ModeRadio(selected: Boolean) {
             )
         }
     }
+}
+
+/** A small accent text button for the bulk actions (1.0.5). */
+@Composable
+private fun BulkAction(textRes: Int, onClick: () -> Unit) {
+    Text(
+        text = stringResource(textRes),
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = LiteColors.accent,
+        fontFamily = Vazirmatn,
+        modifier = Modifier.clickable(onClick = onClick)
+    )
 }
