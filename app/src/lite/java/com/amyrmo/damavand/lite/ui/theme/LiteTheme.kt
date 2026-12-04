@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -37,14 +38,28 @@ object LiteColors {
     private var dynamicText: Color? by mutableStateOf(null)
     private var dynamicTextSecondary: Color? by mutableStateOf(null)
 
-    fun applyDynamicScheme(
-        accent: Color?, bg: Color?, surface: Color?,
-        surface2: Color?, text: Color?, textSecondary: Color?,
-    ) {
-        dynamicAccent = accent; dynamicBg = bg; dynamicSurface = surface
-        dynamicSurface2 = surface2; dynamicText = text
-        dynamicTextSecondary = textSecondary
+    // 1.0.2: the WHOLE palette comes from the dynamic scheme — the
+    // old 6-token version left hairlines, muted text, glass and the
+    // bottom bar on the fixed tokens, so dynamic mode looked half-done.
+    fun applyDynamicScheme(scheme: ColorScheme?) {
+        dynamicAccent = scheme?.primary
+        dynamicBg = scheme?.background
+        dynamicSurface = scheme?.surface
+        dynamicSurface2 = scheme?.surfaceVariant
+        dynamicText = scheme?.onBackground
+        dynamicTextSecondary = scheme?.onSurfaceVariant
+        dynamicHairline = scheme?.outlineVariant?.copy(alpha = 0.5f)
+        dynamicHairlineStrong = scheme?.outline?.copy(alpha = 0.7f)
+        dynamicTextMuted = scheme?.onSurfaceVariant?.copy(alpha = 0.6f)
+        dynamicGlass = scheme?.surface?.copy(alpha = 0.55f)
+        dynamicBottomBar = scheme?.background?.copy(alpha = 0.92f)
     }
+
+    private var dynamicHairline: Color? by mutableStateOf(null)
+    private var dynamicHairlineStrong: Color? by mutableStateOf(null)
+    private var dynamicTextMuted: Color? by mutableStateOf(null)
+    private var dynamicGlass: Color? by mutableStateOf(null)
+    private var dynamicBottomBar: Color? by mutableStateOf(null)
 
     val bg: Color get() = if (dynamic && dynamicBg != null) dynamicBg!!
         else if (dark) Color(0xFF0E0F11) else Color(0xFFF2F3F5)
@@ -52,21 +67,26 @@ object LiteColors {
         else if (dark) Color(0xFF1A1C1F) else Color(0xFFFFFFFF)
     val surface2: Color get() = if (dynamic && dynamicSurface2 != null) dynamicSurface2!!
         else if (dark) Color(0xFF212327) else Color(0xFFE9EAED)
-    val hairline: Color get() = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
-    val hairlineStrong: Color get() = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.14f)
+    val hairline: Color get() = if (dynamic && dynamicHairline != null) dynamicHairline!!
+        else if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+    val hairlineStrong: Color get() = if (dynamic && dynamicHairlineStrong != null) dynamicHairlineStrong!!
+        else if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.14f)
     val text: Color get() = if (dynamic && dynamicText != null) dynamicText!!
         else if (dark) Color(0xFFF2F3F5) else Color(0xFF141518)
     val textSecondary: Color get() = if (dynamic && dynamicTextSecondary != null) dynamicTextSecondary!!
         else if (dark) Color(0xFF9AA0A6) else Color(0xFF5F6368)
-    val textMuted: Color get() = if (dark) Color(0xFF6B7280) else Color(0xFF8A8F98)
+    val textMuted: Color get() = if (dynamic && dynamicTextMuted != null) dynamicTextMuted!!
+        else if (dark) Color(0xFF6B7280) else Color(0xFF8A8F98)
     // Damavand Red — the ONLY accent (unless dynamic color is on).
     val accent: Color get() = if (dynamic && dynamicAccent != null) dynamicAccent!!
         else Color(0xFFE5322D)
     val green: Color get() = if (dark) Color(0xFF34C77B) else Color(0xFF1E8E4F)
     val error: Color get() = if (dark) Color(0xFFE5484D) else Color(0xFFD92D20)
     val amber: Color get() = if (dark) Color(0xFFD8A13A) else Color(0xFFB7791F)
-    val glass: Color get() = if (dark) Color(0x8C1A1C1F) else Color(0x8CFFFFFF)
-    val bottomBar: Color get() = if (dark) Color(0xEB0E0F11) else Color(0xEBF2F3F5)
+    val glass: Color get() = if (dynamic && dynamicGlass != null) dynamicGlass!!
+        else if (dark) Color(0x8C1A1C1F) else Color(0x8CFFFFFF)
+    val bottomBar: Color get() = if (dynamic && dynamicBottomBar != null) dynamicBottomBar!!
+        else if (dark) Color(0xEB0E0F11) else Color(0xEBF2F3F5)
 }
 
 /** Resolve a stored theme mode ("system"/"dark"/"light") to dark or not. */
