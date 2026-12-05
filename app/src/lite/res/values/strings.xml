@@ -235,14 +235,6 @@
     <string name="socks_user_desc">خالی یعنی بدون احراز هویت</string>
     <string name="socks_pass_title">رمز SOCKS</string>
     <string name="socks_pass_desc">رمز عبور پروکسی SOCKS</string>
-    <string name="webdav_url_title">آدرس سرور WebDAV</string>
-    <string name="webdav_url_desc">آدرس پایه سرور، مثلا https://example.com/dav</string>
-    <string name="webdav_user_title">نام کاربری WebDAV</string>
-    <string name="webdav_user_desc">خالی یعنی بدون احراز هویت</string>
-    <string name="webdav_pass_title">رمز WebDAV</string>
-    <string name="webdav_pass_desc">رمز عبور سرور WebDAV</string>
-    <string name="webdav_path_title">مسیر روی سرور</string>
-    <string name="webdav_path_desc">پوشه‌ای که فایل پشتیبان در آن ذخیره می‌شود (پیش‌فرض backups)</string>
     <string name="socks_udp_title">UDP در SOCKS</string>
     <string name="socks_udp_desc">ترافیک UDP هم از پروکسی SOCKS بگذرد</string>
     <string name="socks_share_lan_title">اشتراک در شبکه محلی</string>
@@ -617,7 +609,6 @@
     <string name="settings_group_subscriptions">اشتراک‌ها</string>
     <string name="settings_group_routing_apps">مسیریابی و برنامه‌ها</string>
     <string name="settings_group_backup">پشتیبان‌گیری</string>
-    <string name="settings_group_webdav">WebDAV</string>
     <string name="settings_group_logs">لاگ‌ها</string>
     <string name="settings_group_assets">فایل‌های موقعیت</string>
     <string name="settings_group_dns">DNS</string>
@@ -639,14 +630,6 @@
     <string name="backup_export_fail">ذخیره پشتیبان ناموفق بود</string>
     <string name="backup_import_ok">پشتیبان بازیابی شد</string>
     <string name="backup_import_fail">فایل پشتیبان معتبر نیست</string>
-    <string name="settings_backup_webdav_export">پشتیبان‌گیری با WebDAV</string>
-    <string name="settings_backup_webdav_export_desc">آپلود پشتیبان روی سرور WebDAV</string>
-    <string name="settings_backup_webdav_import">بازیابی از WebDAV</string>
-    <string name="settings_backup_webdav_import_desc">دانلود پشتیبان از سرور WebDAV و بازیابی آن</string>
-    <string name="backup_webdav_export_ok">پشتیبان روی WebDAV ذخیره شد</string>
-    <string name="backup_webdav_export_fail">آپلود روی WebDAV ناموفق بود</string>
-    <string name="backup_webdav_import_ok">پشتیبان از WebDAV بازیابی شد</string>
-    <string name="backup_webdav_import_fail">دانلود از WebDAV ناموفق بود</string>
     <string name="test_url_title">آدرس تست اتصال</string>
     <string name="test_url_desc">آدرسی که برای بررسی واقعی تونل واکشی می‌شود</string>
     <string name="mux_title">MUX</string>
@@ -880,4 +863,6 @@
     <!-- 3.2.9 — dynamic color (PattNG) -->
     <string name="dynamic_color_title">رنگ پویا</string>
     <string name="dynamic_color_desc">رنگ‌ها از تصویر پس‌زمینه (اندروید ۱۲ به بالا)</string>
+    <string name="settings_color_palette">پالت رنگی</string>
+    <string name="settings_color_palette_desc">روی یک رنگ بزن تا امتحانش کنی — انتخاب رنگ، رنگ پویا را خاموش می‌کند</string>
 </resources>
