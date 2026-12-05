@@ -39,6 +39,11 @@ internal fun TrojanEditor(ctx: EditorCtx) {
             selected = f("net").ifEmpty { "tcp" },
             onSelect = { setF("net", it) }
         )
+        // 1.0.10: the gRPC/XHTTP fields sit right under the network
+        // choice they belong to (PattNG's CommonNetworkFields order)
+        // — they used to sit below path/host, which left a dead gap
+        // between the network row and SNI on XHTTP profiles.
+        GrpcXhttpFields(ctx)
         ManualField(
             labelRes = R.string.manual_sni,
             value = f("sni"),
@@ -58,9 +63,6 @@ internal fun TrojanEditor(ctx: EditorCtx) {
                 onValueChange = { setF("host", it) }
             )
         }
-        // 1.0.8 (PattNG CommonNetworkFields): gRPC service name +
-        // authority + mode, XHTTP mode + extra.
-        GrpcXhttpFields(ctx)
         if (f("net") == "kcp") {
             KcpFields(ctx)
         } else if (f("net") == "tcp") {
