@@ -115,6 +115,20 @@ object LiteColors {
     val onAccent: Color get() = if (dynamic && dynamicOnAccent != null) dynamicOnAccent!!
         else paletteOnAccent ?: Color.White
     val green: Color get() = if (dark) Color(0xFF34C77B) else Color(0xFF1E8E4F)
+    /** The accent's complement (1.0.12): the Portal home pairs the accent
+     *  with a second colour — its ring, its "Connected" gradient, the
+     *  glow and the download badge. That second colour used to be a
+     *  fixed green, so it stayed green whatever palette was picked.
+     *  It now comes from the palette too, as the accent's opposite on
+     *  the colour wheel (hue + 180°, same saturation and brightness),
+     *  so the pair always contrasts. Derived from the accent in use,
+     *  so it follows dynamic colour and the picked palette alike. */
+    val accentContrast: Color get() {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
+        hsv[0] = (hsv[0] + 180f) % 360f
+        return Color(android.graphics.Color.HSVToColor(hsv))
+    }
     val error: Color get() = if (dark) Color(0xFFE5484D) else Color(0xFFD92D20)
     val amber: Color get() = if (dark) Color(0xFFD8A13A) else Color(0xFFB7791F)
     val glass: Color get() = if (dynamic && dynamicGlass != null) dynamicGlass!!
