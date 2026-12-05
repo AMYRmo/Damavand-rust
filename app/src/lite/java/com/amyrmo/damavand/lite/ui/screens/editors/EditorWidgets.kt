@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -129,7 +131,11 @@ internal fun ManualField(
     value: String,
     onValueChange: (String) -> Unit,
     singleLine: Boolean = true,
-    minLines: Int = 1
+    minLines: Int = 1,
+    // 1.0.10: cap a multi-line field's height — a long value (e.g. the
+    // XHTTP extra JSON) grew the field without bound and pushed the
+    // section's later fields far down.
+    maxLines: Int = Int.MAX_VALUE
 ) {
     OutlinedTextField(
         value = value,
@@ -144,6 +150,7 @@ internal fun ManualField(
         },
         singleLine = singleLine,
         minLines = minLines,
+        maxLines = maxLines,
         textStyle = TextStyle(
             fontFamily = Vazirmatn,
             fontSize = 14.sp,
@@ -406,6 +413,12 @@ internal fun ManualSwitchRow(
     }
 }
 
+/**
+ * Chip row (1.0.10): a FlowRow, not a Row — the network row has six
+ * options and the plain Row clipped the last two (httpupgrade, kcp)
+ * off the card's right edge. Rows that fit stay on one line.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ManualChipRow(
     labelRes: Int,
@@ -421,7 +434,10 @@ internal fun ManualChipRow(
             fontFamily = Vazirmatn
         )
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             for (opt in options) {
                 ManualChip(
                     label = opt,
@@ -436,7 +452,9 @@ internal fun ManualChipRow(
 /**
  * Chip row where the shown label differs from the stored value
  * (1.0.5, VLESS flow: "vision" stores "xtls-rprx-vision").
+ * FlowRow like ManualChipRow (1.0.10) — same clipping fix.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ManualMappedChipRow(
     labelRes: Int,
@@ -452,7 +470,10 @@ internal fun ManualMappedChipRow(
             fontFamily = Vazirmatn
         )
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             for ((label, value) in options) {
                 ManualChip(
                     label = label,
@@ -637,7 +658,8 @@ internal fun GrpcXhttpFields(ctx: EditorCtx) {
             value = f("extra"),
             onValueChange = { setF("extra", it) },
             singleLine = false,
-            minLines = 2
+            minLines = 2,
+            maxLines = 4
         )
     }
 }
