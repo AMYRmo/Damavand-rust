@@ -1773,7 +1773,23 @@ class LiteVpnService : VpnService() {
                         // HTTPS fetch through the tunnel, so its ms must
                         // never become the displayed ping — it only fills
                         // in when the profile has no tested ping yet.
-                        val probe = XrayController.measureDelay(currentTestUrl)
+                        // Rust variant (Auto): a probe with no outbound tag
+                    // goes through the core's DEFAULT outbound — in an
+                    // Auto config that is the first member (proxy@N),
+                    // not the group, and selector overrides are
+                    // bypassed. Probe the member the loop selected, so
+                    // the verdict below (and noteTunnelProbe) is about
+                    // the server actually carrying the traffic.
+                    val autoTag = if (autoMode && autoSessionActive) {
+                        AutoSelect.session.value?.status?.selected?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                    val probe = if (autoTag != null) {
+                        XrayController.probeOutbound(currentTestUrl, 5_000, autoTag)
+                    } else {
+                        XrayController.measureDelay(currentTestUrl)
+                    }
                         // Rust variant (Auto): feed the tunnel probe into
                         // the policy loop as real-traffic evidence — a
                         // failed probe counts as a hard failure of the
