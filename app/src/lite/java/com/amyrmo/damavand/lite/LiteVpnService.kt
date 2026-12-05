@@ -813,6 +813,13 @@ class LiteVpnService : VpnService() {
                         winner = listOf(candidates[0])
                     }
                 }
+                // 1.0.18: the 10 candidates all failed the same way —
+                // fall through to every other profile instead of
+                // giving up (same exhaustion the 2026-12-05 log showed).
+                if (winner == null) {
+                    winner = tryFallback(candidates.toSet(), testUrl, gen)
+                    if (!sessionLive(gen)) return
+                }
                 winner ?: run {
                     lastDetail = getString(R.string.conn_no_server_responded)
                     broadcastStatus()
@@ -879,26 +886,11 @@ class LiteVpnService : VpnService() {
                 winner = chosen
             }
             if (winner == null) {
-                // 1.0.16 (audit W10): the old filter required a
-                // stored ping, so a connect failed with "Server did
-                // not respond" even when never-tested servers existed.
-                // Untested profiles are included now, sorted last —
-                // realTest still vets each one before it wins.
-                val fallback = repo.loadProfiles()
-                    .filter { !it.isAether && it.link !in chosen }
-                    .sortedBy { if (it.lastPingMs > 0) it.lastPingMs else Long.MAX_VALUE }
-                    .take(10)
-                    .map { it.link }
-                for ((index, candidate) in fallback.withIndex()) {
-                    if (!sessionLive(gen)) return
-                    lastDetail = getString(R.string.fastest_testing, index + 1, fallback.size)
-                    broadcastStatus()
-                    broadcastLog(lastDetail)
-                    if (realTest(listOf(candidate), testUrl, gen)) {
-                        winner = listOf(candidate)
-                        break
-                    }
-                }
+                // 1.0.18: try every profile, not just the 10 fastest
+                // (see tryFallback — the 2026-12-05 log showed all 10
+                // failing the same way while other members worked).
+                winner = tryFallback(chosen.toSet(), testUrl, gen)
+                if (!sessionLive(gen)) return
             }
             if (winner == null) {
                 lastDetail = getString(R.string.conn_server_no_response)
@@ -911,6 +903,38 @@ class LiteVpnService : VpnService() {
         }
         if (!sessionLive(gen)) return
         connectWinner(chosen, gen)
+    }
+
+    /**
+     * 1.0.18 (log 2026-12-05 19:17): the old fallback stopped after
+     * the 10 fastest-pinged profiles — and on this network all 10
+     * failed the tunnel test the same way (the operator kills TLS
+     * to Cloudflare IPs while plain TCP connects), so the connect
+     * ended with "Server did not respond" while working members
+     * existed further down the list (Auto proves it: its sessions
+     * carry traffic on other members). Try EVERY non-Aether profile
+     * now, ping-ranked with never-tested last — realTest still vets
+     * each one before it wins. Returns the winner link, or null when
+     * nothing won or the session died (the caller re-checks
+     * sessionLive before showing an error).
+     */
+    private fun tryFallback(exclude: Set<String>, testUrl: String, gen: Int): List<String>? {
+        // 1.0.16 (audit W10): untested profiles are included, sorted
+        // last — realTest still vets each one before it wins.
+        val fallback = ProfileRepository(applicationContext).loadProfiles()
+            .filter { !it.isAether && it.link !in exclude }
+            .sortedBy { if (it.lastPingMs > 0) it.lastPingMs else Long.MAX_VALUE }
+            .map { it.link }
+        for ((index, candidate) in fallback.withIndex()) {
+            if (!sessionLive(gen)) return null
+            lastDetail = getString(R.string.fastest_testing, index + 1, fallback.size)
+            broadcastStatus()
+            broadcastLog(lastDetail)
+            if (realTest(listOf(candidate), testUrl, gen)) {
+                return listOf(candidate)
+            }
+        }
+        return null
     }
 
     /** Start Xray with [links] on the resolved test port and fetch the test URL through it. */
