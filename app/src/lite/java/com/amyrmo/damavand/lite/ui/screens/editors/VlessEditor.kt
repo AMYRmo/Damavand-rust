@@ -31,9 +31,13 @@ internal fun VlessEditor(ctx: EditorCtx) {
         )
         ManualChipRow(
             labelRes = R.string.manual_network,
-            options = listOf("tcp", "ws", "grpc", "xhttp", "httpupgrade", "kcp"),
+            options = listOf("tcp", "ws", "grpc", "xhttp", "splithttp", "httpupgrade", "kcp"),
             selected = f("net").ifEmpty { "tcp" },
-            onSelect = { setF("net", it) }
+            // 1.0.16 (audit UI-15): one shared "mode" field serves
+            // gRPC and XHTTP — switching networks kept the old mode,
+            // so a gRPC "multi" became an invalid XHTTP mode (the
+            // checker rejects it). Reset it; each network re-defaults.
+            onSelect = { setF("net", it); setF("mode", "") }
         )
         // 1.0.10: the gRPC/XHTTP fields sit right under the network
         // choice they belong to (PattNG's CommonNetworkFields order)
