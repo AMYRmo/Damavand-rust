@@ -455,7 +455,7 @@ fun PortalHomeScreen(
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val localProxyOn by vm.localProxy.collectAsState(initial = true)
-    val socksPort by vm.socksPort.collectAsState(initial = "1080")
+    val socksPort by vm.socksPort.collectAsState(initial = "1082")
     val localProxyAddress = if (localProxyOn) "127.0.0.1:$socksPort" else null
     var burst by remember { mutableIntStateOf(0) }
 
