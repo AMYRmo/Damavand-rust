@@ -260,7 +260,13 @@ class ProfileRepository(private val context: Context) {
             }
         }.trim()
         synchronized(fileLock) {
-            val profiles = loadProfiles().map {
+            val existing = loadProfiles()
+            // 1.0.16 (audit DATA-10): editing a link to one that
+            // already exists made a same-link duplicate pair (the
+            // refresh dedupe then kept only one, pings sorted
+            // inconsistently). Refuse the edit instead.
+            if (existing.any { it.id != id && it.link == newLink.trim() }) return false
+            val profiles = existing.map {
                 if (it.id == id) {
                     it.copy(
                         link = newLink.trim(),
@@ -852,14 +858,17 @@ class ProfileRepository(private val context: Context) {
     }
 
     private fun decodeSubscriptionBody(body: String): String {
-        val trimmed = body.trim()
+        // 1.0.16 (audit DATA-8): trim() does not strip a UTF-8 BOM
+        // (U+FEFF) — a BOM'd body lost exactly its first server, with
+        // no error (the BOM'd scheme matched no protocol).
+        val trimmed = body.trim().removePrefix("\uFEFF")
         if (trimmed.isEmpty()) return ""
         // Plain text already contains share links.
         if (trimmed.contains("://")) return trimmed
         // Otherwise try base64 (standard, then URL-safe).
         for (flags in listOf(Base64.DEFAULT, Base64.URL_SAFE)) {
             try {
-                val decoded = String(Base64.decode(trimmed, flags), Charsets.UTF_8)
+                val decoded = String(Base64.decode(trimmed, flags), Charsets.UTF_8).removePrefix("\uFEFF")
                 if (decoded.contains("://")) return decoded
             } catch (_: Exception) {
             }
@@ -1041,34 +1050,74 @@ class ProfileRepository(private val context: Context) {
             is FetchResult.Ok -> {
                 synchronized(fileLock) {
                     val existing = loadProfiles()
-                    val existingLinks = existing.map { it.link }.toHashSet()
                     val blocked = loadDeletedLinkIds()
-                    val fresh = fetched.profiles.filter {
-                        it.link !in existingLinks && !isDeletedLink(blocked, it.link)
-                    }
-                    saveProfiles(existing + fresh)
-                    val subs = loadSubscriptions()
                     val info = fetched.userInfo
-                    saveSubscriptions(subs.map {
-                        if (it.id == ownerId) {
-                            val withMeta = if (info != null) it.withMeta(info) else it
-                            withMeta.copy(
-                                // A fresh add takes the given name,
-                                // else the panel title, else the host;
-                                // a re-add keeps the stored name (the
-                                // panel title still applies via withMeta
-                                // when the name is still the host).
-                                name = if (createdNow) {
-                                    name.trim().ifBlank {
+                    if (createdNow) {
+                        val existingLinks = existing.map { it.link }.toHashSet()
+                        val fresh = fetched.profiles.filter {
+                            it.link !in existingLinks && !isDeletedLink(blocked, it.link)
+                        }
+                        saveProfiles(existing + fresh)
+                        val subs = loadSubscriptions()
+                        saveSubscriptions(subs.map {
+                            if (it.id == ownerId) {
+                                val withMeta = if (info != null) it.withMeta(info) else it
+                                withMeta.copy(
+                                    // A fresh add takes the given name,
+                                    // else the panel title, else the host.
+                                    name = name.trim().ifBlank {
                                         info?.title?.ifBlank { host } ?: host
-                                    }
-                                } else withMeta.name,
-                                lastUpdated = System.currentTimeMillis(),
-                                serverCount = existing.count { p -> p.subscriptionId == ownerId } + fresh.size,
+                                    },
+                                    lastUpdated = System.currentTimeMillis(),
+                                    serverCount = existing.count { p -> p.subscriptionId == ownerId } + fresh.size,
+                                )
+                            } else it
+                        })
+                        FetchResult.Ok(fresh, fetched.skippedUnsupported, info)
+                    } else {
+                        // 1.0.16 (audit DATA-5): a re-add used to APPEND
+                        // — servers the panel removed stayed in the list
+                        // forever, while a plain refresh replaces them.
+                        // Same replace-merge as refreshOne: this sub's
+                        // profiles are replaced, other subs untouched, a
+                        // surviving link keeps its ping and user name.
+                        val fresh = fetched.profiles.filter { !isDeletedLink(blocked, it.link) }
+                        val kept = existing.filter { it.subscriptionId != ownerId }
+                        val keptLinks = kept.map { it.link }.toHashSet()
+                        val byLink = existing.associateBy { it.link }
+                        val freshDeduped = fresh.distinctBy { it.link }
+                            .filter { it.link !in keptLinks }
+                        val freshWithPing = freshDeduped.map { p ->
+                            val old = byLink[p.link] ?: return@map p
+                            p.copy(
+                                lastPingMs = if (old.lastPingMs >= 0) old.lastPingMs else p.lastPingMs,
+                                lastTestedAt = old.lastTestedAt,
+                                name = if (old.userRenamed) old.name else p.name,
+                                userRenamed = old.userRenamed,
                             )
-                        } else it
-                    })
-                    FetchResult.Ok(fresh, fetched.skippedUnsupported, info)
+                        }
+                        saveProfiles(kept + freshWithPing)
+                        val alive = (kept + freshWithPing).map { it.id }.toSet()
+                        val pruned = loadChains().mapNotNull { chain ->
+                            val members = chain.memberIds.filter { it in alive }
+                            if (members.size < 2) null else chain.copy(memberIds = members)
+                        }
+                        saveChains(pruned)
+                        saveSubscriptions(loadSubscriptions().map {
+                            if (it.id == ownerId) {
+                                val withMeta = if (info != null) it.withMeta(info) else it
+                                withMeta.copy(
+                                    // A re-add keeps the stored name (the
+                                    // panel title still applies via withMeta
+                                    // when the name is still the host).
+                                    name = withMeta.name,
+                                    lastUpdated = System.currentTimeMillis(),
+                                    serverCount = freshWithPing.size,
+                                )
+                            } else it
+                        })
+                        FetchResult.Ok(freshWithPing, fetched.skippedUnsupported, info)
+                    }
                 }
             }
             is FetchResult.NetworkError -> fetched
