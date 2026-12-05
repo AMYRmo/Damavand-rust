@@ -701,7 +701,11 @@ object XrayConfig {
                     // JSON `path` in PattNG links; our own links carry
                     // `seed` — read both, ours first.
                     kcpSeed = j.optString("seed").ifEmpty { if (vmessNet == "kcp") j.optString("path") else "" },
-                    finalMaskJson = j.optString("finalMask"),
+                    // A subscription preset writes the mask as `fm`
+                    // in the VMess JSON (SubscriptionPresets.rewriteVmess,
+                    // the same key it uses in query links) — read it
+                    // too, or the preset's mask is silently dropped.
+                    finalMaskJson = j.optString("finalMask").ifEmpty { j.optString("fm") },
                     // 1.0.6 (PattNG P76): cp/esr/tut ride in the
                     // VMess JSON too (VmessFmt.kt).
                     curvePreferences = j.optString("cp"),
