@@ -69,6 +69,17 @@ object LiteColors {
         dynamicBottomBar = scheme?.surfaceContainer?.copy(alpha = 0.92f)
     }
 
+    // 1.0.10: a fixed accent palette, chosen in Settings → Appearance.
+    // The VM keeps it exclusive with dynamic color (picking a palette
+    // turns dynamic off, turning dynamic on clears the palette), but
+    // the getter prefers dynamic anyway, so the two can never fight.
+    private var paletteAccent: Color? by mutableStateOf(null)
+    private var paletteOnAccent: Color? by mutableStateOf(null)
+    fun applyPalette(palette: AccentPalette?) {
+        paletteAccent = palette?.accent
+        paletteOnAccent = palette?.onAccent
+    }
+
     private var dynamicHairline: Color? by mutableStateOf(null)
     private var dynamicHairlineStrong: Color? by mutableStateOf(null)
     private var dynamicTextMuted: Color? by mutableStateOf(null)
@@ -91,16 +102,18 @@ object LiteColors {
         else if (dark) Color(0xFF9AA0A6) else Color(0xFF5F6368)
     val textMuted: Color get() = if (dynamic && dynamicTextMuted != null) dynamicTextMuted!!
         else if (dark) Color(0xFF6B7280) else Color(0xFF8A8F98)
-    // Damavand Red — the ONLY accent (unless dynamic color is on).
+    // Damavand Red — the ONLY accent (unless dynamic color is on, or
+    // a fixed palette is picked in Settings → Appearance).
     val accent: Color get() = if (dynamic && dynamicAccent != null) dynamicAccent!!
-        else Color(0xFFE5322D)
+        else paletteAccent ?: Color(0xFFE5322D)
     // Content on an accent fill (switch thumb, icon on an accent
     // button): the scheme's onPrimary while a dynamic accent is in
-    // use, else white (the fixed red's content). White content on a
+    // use, the palette's own content color while a palette is picked,
+    // else white (the fixed red's content). White content on a
     // near-white dynamic primary was invisible — this is the token
     // that fixes it.
     val onAccent: Color get() = if (dynamic && dynamicOnAccent != null) dynamicOnAccent!!
-        else Color.White
+        else paletteOnAccent ?: Color.White
     val green: Color get() = if (dark) Color(0xFF34C77B) else Color(0xFF1E8E4F)
     val error: Color get() = if (dark) Color(0xFFE5484D) else Color(0xFFD92D20)
     val amber: Color get() = if (dark) Color(0xFFD8A13A) else Color(0xFFB7791F)
@@ -108,6 +121,39 @@ object LiteColors {
         else if (dark) Color(0x8C1A1C1F) else Color(0x8CFFFFFF)
     val bottomBar: Color get() = if (dynamic && dynamicBottomBar != null) dynamicBottomBar!!
         else if (dark) Color(0xEB0E0F11) else Color(0xEBF2F3F5)
+}
+
+/** One fixed accent palette (1.0.10): the accent color plus the
+ *  content color that stays legible on it (white on the saturated
+ *  mid-dark accents, black on the light ones). */
+data class AccentPalette(val id: String, val accent: Color, val onAccent: Color)
+
+/** The 20 accent palettes offered in Settings → Appearance (1.0.10).
+ *  The first is Damavand Red — the default when nothing is picked. */
+object AccentPalettes {
+    val all: List<AccentPalette> = listOf(
+        AccentPalette("damavand", Color(0xFFE5322D), Color.White),
+        AccentPalette("rose", Color(0xFFD81B60), Color.White),
+        AccentPalette("pink", Color(0xFFEC407A), Color.White),
+        AccentPalette("purple", Color(0xFF8E24AA), Color.White),
+        AccentPalette("violet", Color(0xFF7C4DFF), Color.White),
+        AccentPalette("indigo", Color(0xFF5E35B1), Color.White),
+        AccentPalette("blue", Color(0xFF1E88E5), Color.White),
+        AccentPalette("sky", Color(0xFF039BE5), Color.White),
+        AccentPalette("cyan", Color(0xFF00ACC1), Color.Black),
+        AccentPalette("teal", Color(0xFF00897B), Color.White),
+        AccentPalette("green", Color(0xFF43A047), Color.White),
+        AccentPalette("lightgreen", Color(0xFF7CB342), Color.Black),
+        AccentPalette("lime", Color(0xFFC0CA33), Color.Black),
+        AccentPalette("yellow", Color(0xFFFDD835), Color.Black),
+        AccentPalette("amber", Color(0xFFFFB300), Color.Black),
+        AccentPalette("orange", Color(0xFFFB8C00), Color.Black),
+        AccentPalette("deeporange", Color(0xFFF4511E), Color.White),
+        AccentPalette("brown", Color(0xFF8D6E63), Color.White),
+        AccentPalette("slate", Color(0xFF546E7A), Color.White),
+        AccentPalette("mint", Color(0xFF00BFA5), Color.Black),
+    )
+    fun byId(id: String): AccentPalette? = all.firstOrNull { it.id == id }
 }
 
 /** True when the color carries enough hue to read as an accent (1.0.5):
