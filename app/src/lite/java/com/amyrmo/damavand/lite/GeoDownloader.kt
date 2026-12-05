@@ -474,6 +474,11 @@ class GeoDownloader(private val context: Context) {
             }
             false
         } catch (e: Exception) {
+            // 1.0.16 (audit DATA-6): cleanupPartial() deletes only the
+            // legacy shared "geo-tmp" dir — the real scratch dir is
+            // "geo-tmp-<nanoTime>" and used to leak up to ~24 MB per
+            // failed download. Delete this run's dir too.
+            runCatching { tmpDir.deleteRecursively() }
             cleanupPartial()
             val reason = when {
                 e.message?.contains("checksum", ignoreCase = true) == true ||
