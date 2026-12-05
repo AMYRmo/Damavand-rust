@@ -70,9 +70,13 @@ internal fun VmessEditor(ctx: EditorCtx) {
         // 1.0.5 (PattNG VMess): the security/method ("scy") — the
         // parser and the outbound hardcoded "auto" before.
         // 1.0.8: "zero" (PattNG's securitys list) was missing.
+        // 1.0.9: "none" and "zero" are REMOVED again — the xray-rust
+        // core rejects both ("unsupported VMess AEAD security",
+        // checker-proven), so the picker must not offer what the
+        // core cannot do; a profile carrying one is skipped in Auto.
         ManualCycleRow(
             labelRes = R.string.manual_vmess_security,
-            options = listOf("auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero"),
+            options = listOf("auto", "aes-128-gcm", "chacha20-poly1305"),
             selected = f("vmessSecurity").ifEmpty { "auto" },
             onSelect = { setF("vmessSecurity", it) }
         )
