@@ -235,14 +235,6 @@
     <string name="socks_user_desc">Empty means no authentication</string>
     <string name="socks_pass_title">SOCKS password</string>
     <string name="socks_pass_desc">SOCKS proxy password</string>
-    <string name="webdav_url_title">WebDAV server URL</string>
-    <string name="webdav_url_desc">The server base URL, e.g. https://example.com/dav</string>
-    <string name="webdav_user_title">WebDAV username</string>
-    <string name="webdav_user_desc">Empty means no authentication</string>
-    <string name="webdav_pass_title">WebDAV password</string>
-    <string name="webdav_pass_desc">WebDAV server password</string>
-    <string name="webdav_path_title">Remote path</string>
-    <string name="webdav_path_desc">The folder the backup is stored in (default backups)</string>
     <string name="socks_udp_title">UDP in SOCKS</string>
     <string name="socks_udp_desc">UDP traffic also goes through the SOCKS proxy</string>
     <string name="socks_share_lan_title">Share on local network</string>
@@ -618,7 +610,6 @@
     <string name="settings_group_subscriptions">Subscriptions</string>
     <string name="settings_group_routing_apps">Routing &amp; apps</string>
     <string name="settings_group_backup">Backup</string>
-    <string name="settings_group_webdav">WebDAV</string>
     <string name="settings_group_logs">Logs</string>
     <string name="settings_group_assets">Location files</string>
     <string name="settings_group_dns">DNS</string>
@@ -640,14 +631,6 @@
     <string name="backup_export_fail">Saving the backup failed</string>
     <string name="backup_import_ok">Backup restored</string>
     <string name="backup_import_fail">The backup file is not valid</string>
-    <string name="settings_backup_webdav_export">Back up to WebDAV</string>
-    <string name="settings_backup_webdav_export_desc">Upload the backup to the WebDAV server</string>
-    <string name="settings_backup_webdav_import">Restore from WebDAV</string>
-    <string name="settings_backup_webdav_import_desc">Download the backup from the WebDAV server and restore it</string>
-    <string name="backup_webdav_export_ok">Backup saved to WebDAV</string>
-    <string name="backup_webdav_export_fail">Upload to WebDAV failed</string>
-    <string name="backup_webdav_import_ok">Backup restored from WebDAV</string>
-    <string name="backup_webdav_import_fail">Download from WebDAV failed</string>
     <string name="test_url_title">Connection test URL</string>
     <string name="test_url_desc">The address fetched to really check the tunnel</string>
     <string name="mux_title">MUX</string>
@@ -881,4 +864,6 @@
     <!-- 3.2.9 — dynamic color (PattNG) -->
     <string name="dynamic_color_title">Dynamic color</string>
     <string name="dynamic_color_desc">Colors from the wallpaper (Android 12+)</string>
+    <string name="settings_color_palette">Color palette</string>
+    <string name="settings_color_palette_desc">Tap a color to try it — picking one turns dynamic color off</string>
 </resources>
