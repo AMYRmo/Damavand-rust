@@ -659,8 +659,8 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 // when grpc, the XHTTP mode when xhttp — + extra.
                 "serviceName" to f["serviceName"].orEmpty(),
                 "authority" to f["authority"].orEmpty(),
-                "mode" to if (net == "grpc" || net == "xhttp") f["mode"].orEmpty() else "",
-                "extra" to if (net == "xhttp") f["extra"].orEmpty() else "",
+                "mode" to if (net == "grpc" || net == "xhttp" || net == "splithttp") f["mode"].orEmpty() else "",
+                "extra" to if (net == "xhttp" || net == "splithttp") f["extra"].orEmpty() else "",
                 // 1.0.6 (PattNG P76): cp/esr/tut.
                 "cp" to f["cp"].orEmpty(),
                 "esr" to if (f["esr"] == "1") "1" else "",
@@ -741,8 +741,8 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "host" to f["host"].orEmpty(),
                 "serviceName" to f["serviceName"].orEmpty(),
                 "authority" to f["authority"].orEmpty(),
-                "mode" to if (net == "grpc" || net == "xhttp") f["mode"].orEmpty() else "",
-                "extra" to if (net == "xhttp") f["extra"].orEmpty() else "",
+                "mode" to if (net == "grpc" || net == "xhttp" || net == "splithttp") f["mode"].orEmpty() else "",
+                "extra" to if (net == "xhttp" || net == "splithttp") f["extra"].orEmpty() else "",
                 "headerType" to headerType,
                 *kcpParams.toTypedArray(),
                 // 3.2.7 (PattNG share link). 3.2.9 (the rest).
@@ -785,8 +785,8 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "sni" to f["sni"].orEmpty(),
                 "serviceName" to f["serviceName"].orEmpty(),
                 "authority" to f["authority"].orEmpty(),
-                "mode" to if (net == "grpc" || net == "xhttp") f["mode"].orEmpty() else "",
-                "extra" to if (net == "xhttp") f["extra"].orEmpty() else "",
+                "mode" to if (net == "grpc" || net == "xhttp" || net == "splithttp") f["mode"].orEmpty() else "",
+                "extra" to if (net == "xhttp" || net == "splithttp") f["extra"].orEmpty() else "",
                 "fp" to f["fp"].orEmpty(),
                 "allowInsecure" to if (f["allowInsecure"] == "1") "1" else "",
                 "alpn" to f["alpn"].orEmpty(),
@@ -920,6 +920,14 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
         "json" -> {
             val json = f["json"].orEmpty().trim()
             if (!json.startsWith("{")) return null
+            // 1.0.16 (audit UI-17): the old check was only startsWith
+            // "{" — malformed JSON was accepted and the profile could
+            // never connect. Validate like "custom-outbound" above.
+            try {
+                JSONObject(json)
+            } catch (_: Exception) {
+                return null
+            }
             "custom://" + Base64.encodeToString(
                 json.toByteArray(Charsets.UTF_8),
                 Base64.URL_SAFE or Base64.NO_WRAP
