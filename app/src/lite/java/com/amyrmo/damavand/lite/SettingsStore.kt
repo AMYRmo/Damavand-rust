@@ -104,6 +104,9 @@ class SettingsStore(private val context: Context) {
         val KEY_AUTO_LAST_PICK = stringPreferencesKey("auto_last_pick")
         // 3.2.9 (PattNG, the rest): dynamic color, local proxy, HEV tun.
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        // 1.0.10: a fixed accent palette (20 hand-picked accents) —
+        // picking one turns dynamic color off (the VM enforces it).
+        val KEY_ACCENT_PALETTE = stringPreferencesKey("accent_palette")
         val KEY_LOCAL_PROXY = booleanPreferencesKey("local_proxy")
         val KEY_USE_HEV = booleanPreferencesKey("use_hev_tun")
         // 3.2.10 (PattNG root mode): system-wide routing via iptables + hev tun.
@@ -123,14 +126,6 @@ class SettingsStore(private val context: Context) {
         val KEY_ASSET_GEOIP_URL = stringPreferencesKey("asset_geoip_url")
         val KEY_ASSET_GEOSITE_URL = stringPreferencesKey("asset_geosite_url")
         val KEY_ASSET_PSIPHON_URL = stringPreferencesKey("asset_psiphon_url")
-        // 1.0.5 (PattNG WebDAV): the WebDAV backup server — base URL,
-        // credentials, remote path (default "backups"). The password
-        // sits in DataStore like the SOCKS password above (PattNG
-        // keeps its WebDAV credentials in MMKV the same way).
-        val KEY_WEBDAV_URL = stringPreferencesKey("webdav_url")
-        val KEY_WEBDAV_USER = stringPreferencesKey("webdav_user")
-        val KEY_WEBDAV_PASS = stringPreferencesKey("webdav_pass")
-        val KEY_WEBDAV_PATH = stringPreferencesKey("webdav_path")
     }
 
     val killSwitch: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_KILL_SWITCH] ?: false }
@@ -228,6 +223,9 @@ class SettingsStore(private val context: Context) {
     // tun inbound reading the VPN fd).
     val dynamicColor: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_DYNAMIC_COLOR] ?: false }
+    // 1.0.10: the chosen accent palette id ("" = Damavand Red).
+    val accentPalette: Flow<String> =
+        context.liteDataStore.data.map { it[KEY_ACCENT_PALETTE] ?: "" }
     val localProxy: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_LOCAL_PROXY] ?: true }
     val useHev: Flow<Boolean> =
@@ -251,15 +249,6 @@ class SettingsStore(private val context: Context) {
         context.liteDataStore.data.map { it[KEY_ASSET_GEOSITE_URL] ?: "" }
     val assetPsiphonUrl: Flow<String> =
         context.liteDataStore.data.map { it[KEY_ASSET_PSIPHON_URL] ?: "" }
-    // 1.0.5 (PattNG WebDAV).
-    val webdavUrl: Flow<String> =
-        context.liteDataStore.data.map { it[KEY_WEBDAV_URL] ?: "" }
-    val webdavUser: Flow<String> =
-        context.liteDataStore.data.map { it[KEY_WEBDAV_USER] ?: "" }
-    val webdavPass: Flow<String> =
-        context.liteDataStore.data.map { it[KEY_WEBDAV_PASS] ?: "" }
-    val webdavPath: Flow<String> =
-        context.liteDataStore.data.map { it[KEY_WEBDAV_PATH] ?: "backups" }
     val rootLanShare: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_ROOT_LAN_SHARE] ?: false }
 
@@ -350,6 +339,8 @@ class SettingsStore(private val context: Context) {
     suspend fun setAutoRetry(v: Boolean) = context.liteDataStore.edit { it[KEY_AUTO_RETRY] = v }
     // 3.2.9 (PattNG, the rest).
     suspend fun setDynamicColor(v: Boolean) = context.liteDataStore.edit { it[KEY_DYNAMIC_COLOR] = v }
+    // 1.0.10: the chosen accent palette id ("" = Damavand Red).
+    suspend fun setAccentPalette(v: String) = context.liteDataStore.edit { it[KEY_ACCENT_PALETTE] = v }
     suspend fun setLocalProxy(v: Boolean) = context.liteDataStore.edit { it[KEY_LOCAL_PROXY] = v }
     suspend fun setUseHev(v: Boolean) = context.liteDataStore.edit { it[KEY_USE_HEV] = v }
     // 3.2.10 (PattNG root mode).
@@ -363,19 +354,6 @@ class SettingsStore(private val context: Context) {
     suspend fun setAssetGeoipUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_GEOIP_URL] = v }
     suspend fun setAssetGeositeUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_GEOSITE_URL] = v }
     suspend fun setAssetPsiphonUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_PSIPHON_URL] = v }
-    // 1.0.5 (PattNG WebDAV).
-    suspend fun setWebdavUrl(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_URL] = v }
-    suspend fun setWebdavUser(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_USER] = v }
-    suspend fun setWebdavPass(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_PASS] = v }
-    suspend fun setWebdavPath(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_PATH] = v }
-
-    /** The WebDAV backup config snapshot (1.0.5, PattNG). */
-    suspend fun webdavConfigNow(): WebDavConfig = WebDavConfig(
-        baseUrl = webdavUrl.first().trim(),
-        username = webdavUser.first(),
-        password = webdavPass.first(),
-        remotePath = webdavPath.first().trim().ifEmpty { "backups" },
-    )
     suspend fun rootModeNow(): Boolean = rootMode.first()
     suspend fun rootLanShareNow(): Boolean = rootLanShare.first()
     suspend fun socksUserNow(): String = socksUser.first()
