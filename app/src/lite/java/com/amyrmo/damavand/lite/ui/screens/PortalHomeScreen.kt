@@ -747,11 +747,13 @@ private fun WallOfLight(
         if (error) LiteColors.error else LiteColors.accent, tween(700), label = "glow-inner",
     )
     val glowOuter by animateColorAsState(
-        if (error) LiteColors.error else LiteColors.green, tween(700), label = "glow-outer",
+        // 1.0.12: the glow's outer colour is the accent's complement,
+        // not a fixed green — it pairs with glowInner (the accent).
+        if (error) LiteColors.error else LiteColors.accentContrast, tween(700), label = "glow-outer",
     )
     val dotColor = LiteColors.text
     val accent = LiteColors.accent
-    val downColor = LiteColors.green
+    val downColor = LiteColors.accentContrast
     val upColor = LiteColors.accent
     val down = rateFraction(downloadBps)
     val up = rateFraction(uploadBps)
@@ -956,7 +958,9 @@ private fun PortalDoor(
     val c2 by animateColorAsState(
         when {
             connected -> LiteColors.accent
-            searching -> LiteColors.green
+            // 1.0.12: the ring's second stop is the accent's
+            // complement, not a fixed green (same for c3 below).
+            searching -> LiteColors.accentContrast
             error -> LiteColors.error
             else -> LiteColors.surface2
         },
@@ -965,7 +969,7 @@ private fun PortalDoor(
     )
     val c3 by animateColorAsState(
         when {
-            connected -> LiteColors.green
+            connected -> LiteColors.accentContrast
             searching -> LiteColors.accent
             error -> LiteColors.error
             else -> LiteColors.surface2
@@ -1127,7 +1131,9 @@ private fun PortalCaption(state: ConnState, compact: Boolean, onStatusTap: () ->
                 ),
                 style = if (s == ConnState.CONNECTED) {
                     headline.copy(
-                        brush = Brush.linearGradient(listOf(LiteColors.accent, LiteColors.green)),
+                        // 1.0.12: the "Connected" gradient runs from the
+                        // accent to its complement, not to a fixed green.
+                        brush = Brush.linearGradient(listOf(LiteColors.accent, LiteColors.accentContrast)),
                     )
                 } else {
                     headline
@@ -1186,8 +1192,11 @@ private fun FlowMeter(
                 bps = downloadBps,
                 total = totalDownload,
                 live = live,
-                badge = LiteColors.green.copy(alpha = 0.18f),
-                onBadge = LiteColors.green,
+                // 1.0.12: the download badge pairs with the upload
+                // badge (accent) — its colour is the accent's
+                // complement, not a fixed green.
+                badge = LiteColors.accentContrast.copy(alpha = 0.18f),
+                onBadge = LiteColors.accentContrast,
                 modifier = Modifier.weight(1f),
             )
             // 1.0.1.12: no divider — the line down the middle still
