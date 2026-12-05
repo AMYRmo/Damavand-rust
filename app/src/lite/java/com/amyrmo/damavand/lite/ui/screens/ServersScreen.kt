@@ -2094,6 +2094,11 @@ private fun ServerRow(
             }
         }
         Spacer(Modifier.width(12.dp))
+        // 1.0.17: ZedSecure/PattNG-style protocol line, parsed from the
+        // link itself so it always matches what the core dials.
+        val protocolLine = remember(profile.link, profile.isAether) {
+            if (profile.isAether) "AETHER" else XrayConfig.protocolLine(profile.link)
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = profile.name,
@@ -2106,6 +2111,19 @@ private fun ServerRow(
             )
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (protocolLine.isNotBlank()) {
+                    Text(
+                        text = protocolLine,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LiteColors.textSecondary,
+                        fontFamily = Vazirmatn,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 val location = listOf(profile.city, profile.country)
                     .filter { it.isNotBlank() }
                     .joinToString(if (LiteFormat.persianDigits) "، " else ", ")
