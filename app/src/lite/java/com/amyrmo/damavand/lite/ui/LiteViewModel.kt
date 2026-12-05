@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -755,8 +756,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // instant it is tapped, on every screen, with no composition
         // timing in between; the SideEffect in MainActivity stays as
         // a second, idempotent application.
+        // 1.0.14: distinctUntilChanged — the DataStore flow emits on
+        // ANY write to the settings file, so without it this collector
+        // re-applied (and re-logged) the palette on every connect,
+        // ping save and usage write, ~15 times in one session.
         viewModelScope.launch {
-            settings.accentPalette.collect {
+            settings.accentPalette.distinctUntilChanged().collect {
                 LiteColors.applyPalette(AccentPalettes.byId(it))
                 AppLog.i("LiteViewModel", "Accent palette applied: $it")
             }
@@ -946,7 +951,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         val candidates = _profiles.value
             .filter { !it.isAether && it.lastPingMs > 0 }
             .sortedBy { it.lastPingMs }
-            .take(5)
+            // 1.0.14: ten candidates, not five — the top five by TCP
+            // ping are usually the Cloudflare members, whose TLS the
+            // operator kills, so five can all fail the tunnel test
+            // while a direct member further down would pass.
+            .take(10)
             .map { it.link }
         if (candidates.isNotEmpty()) {
             startService(emptyList(), candidates)
@@ -1048,7 +1057,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     setConnectionError(strings.getString(R.string.fastest_none))
                     return@withContext
                 }
-                startService(emptyList(), ranked.take(5).map { it.link })
+                // 1.0.14: ten candidates, not five — same reason as
+                // connect() above: the top five by TCP ping can all
+                // be Cloudflare members whose TLS is killed.
+                startService(emptyList(), ranked.take(10).map { it.link })
             }
             } finally {
                 // 1.0.4 (U-5): the testing state always resets — even
