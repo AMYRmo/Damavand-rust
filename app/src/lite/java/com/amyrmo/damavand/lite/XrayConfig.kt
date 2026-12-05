@@ -17,6 +17,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Parses vless/vmess/trojan/ss share links and builds the minimal Xray
@@ -952,6 +953,48 @@ object XrayConfig {
         }
         flush()
         return String(bytes.toByteArray(), Charsets.UTF_8)
+    }
+
+    /**
+     * 1.0.17: ZedSecure/PattNG-style protocol line for the server list
+     * — "VLESS · WS / TLS", "VLESS · TCP / REALITY", "TROJAN / TLS",
+     * "HYSTERIA2", "WIREGUARD". Built from [parse] so the row shows
+     * exactly what the core will dial — no second source of truth.
+     * Transport shows always for vless/vmess (TCP is real info there —
+     * ZedSecure shows "VLESS · TCP / REALITY"); for the rest only when
+     * it is not the default TCP (trojan/ss over WS, ...). Security
+     * shows only for TLS/Reality. Unparseable links (incl. Aether,
+     * which parse() rejects) return "" — the caller shows "AETHER".
+     */
+    fun protocolLine(link: String): String {
+        val p = parse(link) ?: return ""
+        if (p.proto == "custom-outbound") {
+            val inner = runCatching {
+                JSONObject(p.customOutboundJson).optString("protocol")
+            }.getOrNull().orEmpty()
+            return if (inner.isNotBlank()) "${inner.uppercase(Locale.ROOT)} · CUSTOM"
+            else "CUSTOM OUTBOUND"
+        }
+        if (p.proto == "custom") return "CUSTOM"
+        val proto = when (p.proto) {
+            "ss" -> "SS"
+            "wg" -> "WIREGUARD"
+            "hysteria2" -> "HYSTERIA2"
+            else -> p.proto.uppercase(Locale.ROOT)
+        }
+        val net = p.net.lowercase(Locale.ROOT)
+        val showNet = when (p.proto) {
+            "vless", "vmess" -> net.isNotBlank()
+            "masque" -> false
+            else -> net.isNotBlank() && net != "tcp"
+        }
+        val tls = p.tls.lowercase(Locale.ROOT)
+        val showTls = tls == "tls" || tls == "reality"
+        return buildString {
+            append(proto)
+            if (showNet) append(" · ").append(net.uppercase(Locale.ROOT))
+            if (showTls) append(" / ").append(tls.uppercase(Locale.ROOT))
+        }
     }
 
     /**
