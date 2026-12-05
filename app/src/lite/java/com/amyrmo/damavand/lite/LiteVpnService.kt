@@ -1741,8 +1741,13 @@ class LiteVpnService : VpnService() {
                     if (tick % 30 == 0) refreshSettingsCache()
                     // 3.2.8 (Auto): poll the group's live status — the
                     // notification follows the live exit member.
-                    // Skipped under Battery Saver (issue #93).
-                    if (autoMode && autoSessionActive && !batterySaver) {
+                    // Rust variant: this poll IS the Auto policy loop
+                    // (probes, failover, switching — xray-rust has no
+                    // autoselect outbound of its own), so it must run
+                    // under Battery Saver too, at the slower 10 s tick.
+                    // Skipping it (the Go-era #93 rule) pinned Auto to
+                    // its first member for the whole session.
+                    if (autoMode && autoSessionActive) {
                         pollAutoSelect()
                     }
                     // Live per-server usage (3.2.0): attribute the session
