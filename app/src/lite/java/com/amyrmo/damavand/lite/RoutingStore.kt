@@ -28,7 +28,13 @@ class RoutingStore(private val context: Context) {
     // their own RoutingStore, so per-instance locks never excluded
     // each other and a rule / per-app list / usage history could be
     // silently overwritten with a stale copy.
-    private val fileLock: Any get() = FILE_LOCK
+    // 1.0.16 (audit DATA-2): this file used to have its OWN lock
+    // object, so BackupManager's restore (which holds
+    // ProfileRepository.FILE_LOCK while swapping routing.json /
+    // perapp.json / usage.json) never excluded the usage poller or
+    // a rule edit — a restore mid-session could be silently
+    // overwritten with pre-restore data. One shared lock now.
+    private val fileLock: Any get() = ProfileRepository.FILE_LOCK
 
     /** Atomic write (same pattern as ProfileRepository): never truncate the live file. */
     private fun atomicWrite(file: File, text: String) {
@@ -128,7 +134,11 @@ class RoutingStore(private val context: Context) {
         synchronized(fileLock) {
             val config = loadRouting()
             val existing = config.rules.map { Triple(it.name, it.pattern, it.action) }.toSet()
+            // 1.0.16 (audit UI-1): dedupe WITHIN the batch too — two
+            // identical pasted rules used to keep their identical ids
+            // and crash the Routing screen on a duplicate Compose key.
             val fresh = rules.filter { Triple(it.name, it.pattern, it.action) !in existing }
+                .distinctBy { Triple(it.name, it.pattern, it.action) }
             if (fresh.isEmpty()) return 0
             saveRouting(config.copy(rules = config.rules + fresh))
             return fresh.size
@@ -187,9 +197,9 @@ class RoutingStore(private val context: Context) {
 
     companion object {
         const val USAGE_RETENTION_DAYS = 30
-
-        /** One lock for the whole process (1.0.4, C-1). See fileLock. */
-        private val FILE_LOCK = Any()
+        // 1.0.16 (audit DATA-2): the lock lives in ProfileRepository
+        // now — see fileLock above. (The separate object that used
+        // to sit here never excluded the restore path.)
     }
 
     /**
