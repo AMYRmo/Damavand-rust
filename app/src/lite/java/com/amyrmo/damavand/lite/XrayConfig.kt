@@ -2243,7 +2243,7 @@ object XrayConfig {
     }
 
     /** One custom rule → its Xray routing rule object. */
-    private fun customRuleJson(rule: RoutingRule): JsonObject {
+    private fun customRuleJson(rule: RoutingRule, proxyBalancerTag: String? = null): JsonObject {
         val pattern = rule.pattern.trim()
         val isIp = pattern.startsWith("geoip:") ||
             Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+(/\\d+)?$").matches(pattern)
@@ -2259,7 +2259,14 @@ object XrayConfig {
             } else {
                 putJsonArray("domain") { add(JsonPrimitive(pattern)) }
             }
-            put("outboundTag", tag)
+            // Rust variant (Auto): "proxy" is a routing BALANCER there,
+            // not an outbound — an outboundTag "proxy" fails the whole
+            // config ("routing policy references unknown outbound").
+            if (tag == "proxy" && proxyBalancerTag != null) {
+                put("balancerTag", proxyBalancerTag)
+            } else {
+                put("outboundTag", tag)
+            }
         }
     }
 
@@ -2440,7 +2447,12 @@ object XrayConfig {
                             val rule = if (RUST_CORE) it.copy(
                                 pattern = p.replace("category-ads-all", "category-ads", ignoreCase = true)
                             ) else it
-                            add(customRuleJson(rule))
+                            add(
+                                customRuleJson(
+                                    rule,
+                                    balancer?.let { b -> (b["tag"] as? JsonPrimitive)?.content ?: "proxy" },
+                                )
+                            )
                         }
                     // Bypass modes (1.0.5, ZedSecure: Global |
                     // BypassLan | BypassIran | BypassLanAndIran).
