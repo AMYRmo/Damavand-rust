@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -67,6 +69,7 @@ import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
+import com.amyrmo.damavand.lite.ui.theme.AccentPalettes
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
@@ -83,9 +86,6 @@ fun SettingsScreen(
     onNavigate: (SubScreen) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
-    // 1.0.5 (PattNG WebDAV): upload to / download from the WebDAV server.
-    onBackupToWebDav: () -> Unit,
-    onRestoreFromWebDav: () -> Unit,
     onImportGeo: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -102,11 +102,6 @@ fun SettingsScreen(
     val assetGeoipUrl by vm.assetGeoipUrl.collectAsState(initial = "")
     val assetGeositeUrl by vm.assetGeositeUrl.collectAsState(initial = "")
     val assetPsiphonUrl by vm.assetPsiphonUrl.collectAsState(initial = "")
-    // 1.0.5 (PattNG WebDAV): the backup server config.
-    val webdavUrl by vm.webdavUrl.collectAsState(initial = "")
-    val webdavUser by vm.webdavUser.collectAsState(initial = "")
-    val webdavPass by vm.webdavPass.collectAsState(initial = "")
-    val webdavPath by vm.webdavPath.collectAsState(initial = "backups")
     val updateCheck by vm.updateCheck.collectAsState()
     // 3.1.0 (PattNG): connection settings.
     val testUrl by vm.testUrl.collectAsState(initial = "https://www.google.com/generate_204")
@@ -165,6 +160,8 @@ fun SettingsScreen(
     val hevRwTimeout by vm.hevRwTimeout.collectAsState(initial = "0")
     // 3.2.9 (PattNG, the rest): dynamic color, local proxy, HEV tun.
     val dynamicColor by vm.dynamicColor.collectAsState(initial = false)
+    // 1.0.10: the chosen accent palette id ("" = Damavand Red).
+    val accentPalette by vm.accentPalette.collectAsState(initial = "")
     val localProxy by vm.localProxy.collectAsState(initial = true)
     val useHev by vm.useHev.collectAsState(initial = true)
     // 3.2.10 (PattNG root mode).
@@ -692,48 +689,6 @@ fun SettingsScreen(
                 descRes = R.string.settings_backup_import_desc,
                 onClick = onImportBackup
             )
-            GroupDivider()
-            // 1.0.5 (PattNG WebDAV): the same bundle, up to / down
-            // from the configured server (no file picker).
-            NavRow(
-                titleRes = R.string.settings_backup_webdav_export,
-                descRes = R.string.settings_backup_webdav_export_desc,
-                onClick = onBackupToWebDav
-            )
-            GroupDivider()
-            NavRow(
-                titleRes = R.string.settings_backup_webdav_import,
-                descRes = R.string.settings_backup_webdav_import_desc,
-                onClick = onRestoreFromWebDav
-            )
-        }
-        Spacer(Modifier.height(24.dp))
-
-        // ---- 6b. «WebDAV» (1.0.5, PattNG) ----
-        SettingsGroup(labelRes = R.string.settings_group_webdav) {
-            TextEditRow(
-                titleRes = R.string.webdav_url_title,
-                desc = webdavUrl.ifEmpty { "—" },
-                onClick = { editField = "webdav_url" }
-            )
-            GroupDivider()
-            TextEditRow(
-                titleRes = R.string.webdav_user_title,
-                desc = webdavUser.ifEmpty { "—" },
-                onClick = { editField = "webdav_user" }
-            )
-            GroupDivider()
-            TextEditRow(
-                titleRes = R.string.webdav_pass_title,
-                desc = if (webdavPass.isEmpty()) "—" else "••••••••",
-                onClick = { editField = "webdav_pass" }
-            )
-            GroupDivider()
-            TextEditRow(
-                titleRes = R.string.webdav_path_title,
-                desc = webdavPath.ifEmpty { "backups" },
-                onClick = { editField = "webdav_path" }
-            )
         }
         Spacer(Modifier.height(24.dp))
 
@@ -800,6 +755,13 @@ fun SettingsScreen(
                 checked = dynamicColor,
                 onCheckedChange = { vm.setDynamicColor(it) },
                 enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            )
+            GroupDivider()
+            // 1.0.10: 20 fixed accent palettes — tap a dot to try a
+            // color; picking one turns dynamic color off.
+            AccentPaletteRow(
+                selectedId = accentPalette,
+                onSelect = { vm.setAccentPalette(it) }
             )
         }
         Spacer(Modifier.height(24.dp))
@@ -1107,23 +1069,6 @@ fun SettingsScreen(
                 // it as an explicit override (same behaviour).
                 autoProbeUrl.ifBlank { AutoSelect.DEFAULT_PROBE_URL },
                 { v: String -> vm.setAutoProbeUrl(v) }
-            )
-            // 1.0.5 (PattNG WebDAV).
-            "webdav_url" -> Quadruple(
-                R.string.webdav_url_title, R.string.webdav_url_desc, webdavUrl,
-                { v: String -> vm.setWebdavUrl(v) }
-            )
-            "webdav_user" -> Quadruple(
-                R.string.webdav_user_title, R.string.webdav_user_desc, webdavUser,
-                { v: String -> vm.setWebdavUser(v) }
-            )
-            "webdav_pass" -> Quadruple(
-                R.string.webdav_pass_title, R.string.webdav_pass_desc, webdavPass,
-                { v: String -> vm.setWebdavPass(v) }
-            )
-            "webdav_path" -> Quadruple(
-                R.string.webdav_path_title, R.string.webdav_path_desc, webdavPath,
-                { v: String -> vm.setWebdavPath(v) }
             )
             else -> Quadruple(
                 R.string.test_url_title, R.string.test_url_desc, testUrl,
@@ -1677,6 +1622,68 @@ private fun SwitchRow(
                 uncheckedBorderColor = LiteColors.hairlineStrong
             )
         )
+    }
+}
+
+/** 1.0.10: the 20 fixed accent palettes — a grid of color dots;
+ *  tapping one applies it (and turns dynamic color off, via the VM).
+ *  The selected dot shows a check in the palette's own on-accent color. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccentPaletteRow(
+    selectedId: String,
+    onSelect: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.settings_color_palette),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = LiteColors.text,
+            fontFamily = Vazirmatn
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = stringResource(R.string.settings_color_palette_desc),
+            fontSize = 12.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn,
+            maxLines = 2
+        )
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            for (palette in AccentPalettes.all) {
+                val selected = palette.id == selectedId
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(palette.accent, CircleShape)
+                        .then(
+                            if (selected) Modifier.border(2.dp, Color.White, CircleShape)
+                            else Modifier.border(1.dp, LiteColors.hairlineStrong, CircleShape)
+                        )
+                        .clickable { onSelect(palette.id) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) {
+                        Text(
+                            text = "✓",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.onAccent,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
