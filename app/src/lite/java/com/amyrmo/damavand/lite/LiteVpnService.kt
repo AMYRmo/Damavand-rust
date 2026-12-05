@@ -784,7 +784,7 @@ class LiteVpnService : VpnService() {
             return
         }
         val repo = ProfileRepository(applicationContext)
-        val chosen: List<String> = when {
+        var chosen: List<String> = when {
             links.isNotEmpty() -> links
             candidates.isNotEmpty() -> {
                 // Fastest-connect: try candidates in order until one
@@ -853,10 +853,56 @@ class LiteVpnService : VpnService() {
             chosen.any { link -> profiles.firstOrNull { it.link == link }?.isAether == true }
         }.getOrDefault(false)
         if (links.isNotEmpty() && !chainHasAether && !realTest(chosen, testUrl, gen)) {
-            lastDetail = getString(R.string.conn_server_no_response)
+            if (links.size > 1) {
+                // A chain is the user's explicit route — it never
+                // falls back to a single server. Keep the old refusal.
+                lastDetail = getString(R.string.conn_server_no_response)
+                broadcastStatus()
+                stopTunnel()
+                return
+            }
+            // 1.0.14: the chosen server pings but its tunnel test
+            // failed — on this network the operator kills TLS
+            // handshakes to Cloudflare IPs while plain TCP connects,
+            // so the fastest-pinged member can fail the test again
+            // and again while other members work (Auto proves it:
+            // its sessions carry traffic on other members). One
+            // flaky failure must not end the connect: retry the
+            // chosen server once, then try the other ping-ranked
+            // servers in order, before giving up with the old
+            // "Server did not respond".
+            var winner: List<String>? = null
+            lastDetail = getString(R.string.fastest_retry)
             broadcastStatus()
-            stopTunnel()
-            return
+            broadcastLog(lastDetail)
+            if (sessionLive(gen) && realTest(chosen, testUrl, gen)) {
+                winner = chosen
+            }
+            if (winner == null) {
+                val fallback = repo.loadProfiles()
+                    .filter { !it.isAether && it.lastPingMs > 0 && it.link !in chosen }
+                    .sortedBy { it.lastPingMs }
+                    .take(10)
+                    .map { it.link }
+                for ((index, candidate) in fallback.withIndex()) {
+                    if (!sessionLive(gen)) return
+                    lastDetail = getString(R.string.fastest_testing, index + 1, fallback.size)
+                    broadcastStatus()
+                    broadcastLog(lastDetail)
+                    if (realTest(listOf(candidate), testUrl, gen)) {
+                        winner = listOf(candidate)
+                        break
+                    }
+                }
+            }
+            if (winner == null) {
+                lastDetail = getString(R.string.conn_server_no_response)
+                broadcastStatus()
+                stopTunnel()
+                return
+            }
+            chosen = winner
+            currentLinks = winner
         }
         if (!sessionLive(gen)) return
         connectWinner(chosen, gen)
