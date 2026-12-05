@@ -88,7 +88,11 @@ object SubscriptionHeaders {
             }.getOrNull()?.takeIf { '\uFFFD' !in it } ?: return null
         } else if (raw.all { it.code < 256 } && raw.any { it.code >= 128 }) {
             val bytes = ByteArray(raw.length) { raw[it].code.toByte() }
-            bytes.decodeToString().takeIf { '�' !in it } ?: raw
+            // 1.0.16 (audit DATA-11): when the UTF-8 re-decode of a
+            // Latin-1-mojibake title yields U+FFFD, the old code fell
+            // back to the mojibake itself — return null like the
+            // base64 branch, so the previous clean title is kept.
+            bytes.decodeToString().takeIf { '�' !in it } ?: return null
         } else {
             raw
         }
