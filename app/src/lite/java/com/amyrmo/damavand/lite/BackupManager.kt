@@ -125,11 +125,6 @@ object BackupManager {
             settings.put("asset_geoip_url", store.assetGeoipUrl.first())
             settings.put("asset_geosite_url", store.assetGeositeUrl.first())
             settings.put("asset_psiphon_url", store.assetPsiphonUrl.first())
-            // 1.0.5 (PattNG WebDAV): the server config rides along.
-            settings.put("webdav_url", store.webdavUrl.first())
-            settings.put("webdav_user", store.webdavUser.first())
-            settings.put("webdav_pass", store.webdavPass.first())
-            settings.put("webdav_path", store.webdavPath.first())
         }
         // 1.0.4 (C-2): the file reads run under the process-wide lock,
         // or a concurrent refresh / ping save hands export a half-old,
@@ -202,7 +197,6 @@ object BackupManager {
             "auto_probe_url", "auto_check_seconds", "auto_sweep_minutes",
             "auto_switch_margin", "aether_listen_port", "aether_keys_settings",
             "asset_geoip_url", "asset_geosite_url", "asset_psiphon_url",
-            "webdav_url", "webdav_user", "webdav_pass", "webdav_path",
             "routing_mode", "perapp_mode", "selected_profile_id",
             "last_winner_link", "auto_last_pick",
         )
@@ -441,11 +435,6 @@ object BackupManager {
                     if (settings.has("asset_geoip_url")) store.setAssetGeoipUrl(settings.getString("asset_geoip_url"))
                     if (settings.has("asset_geosite_url")) store.setAssetGeositeUrl(settings.getString("asset_geosite_url"))
                     if (settings.has("asset_psiphon_url")) store.setAssetPsiphonUrl(settings.getString("asset_psiphon_url"))
-                    // 1.0.5 (PattNG WebDAV).
-                    if (settings.has("webdav_url")) store.setWebdavUrl(settings.getString("webdav_url"))
-                    if (settings.has("webdav_user")) store.setWebdavUser(settings.getString("webdav_user"))
-                    if (settings.has("webdav_pass")) store.setWebdavPass(settings.getString("webdav_pass"))
-                    if (settings.has("webdav_path")) store.setWebdavPath(settings.getString("webdav_path"))
                 }
             }
             true
