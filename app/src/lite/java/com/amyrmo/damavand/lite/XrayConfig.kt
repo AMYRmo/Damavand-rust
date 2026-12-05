@@ -678,7 +678,9 @@ object XrayConfig {
                     xhttpMode = if (vmessNet == "xhttp" || vmessNet == "splithttp") j.optString("mode") else "",
                     xhttpExtra = if (vmessNet == "xhttp" || vmessNet == "splithttp") j.optString("extra") else "",
                     alpn = j.optString("alpn"),
-                    fp = j.optString("fp"),
+                    // 1.0.9: a panel may write the literal string
+                    // "null" for an unset fingerprint — cleanNull.
+                    fp = cleanNull(j.optString("fp")),
                     echConfigList = j.optString("ech"),
                     echOutbound = j.optString("echOutbound"),
                     verifyPeerCertByName = j.optString("vcn"),
@@ -687,7 +689,12 @@ object XrayConfig {
                     spiderX = j.optString("spx"),
                     // 1.0.5 (PattNG): VMess security + KCP/finalMask
                     // extras our own editor writes into the JSON.
-                    vmessSecurity = j.optString("scy", "auto"),
+                    // 1.0.9: the core only accepts the AEAD securities
+                    // below — "none"/"zero" are rejected at start, so
+                    // a member carrying one is skipped in Auto (see
+                    // coreRejectReason); lowercase here so "Auto"
+                    // from a panel does not trip the check.
+                    vmessSecurity = j.optString("scy", "auto").lowercase(),
                     kcpMtu = j.optString("kcpMtu"),
                     kcpTti = j.optString("kcpTti"),
                     // 1.0.8 (PattNG VmessFmt): the KCP seed rides the
@@ -940,10 +947,16 @@ object XrayConfig {
      * (percentDecode never throws, so one bad parameter can never
      * take down an otherwise good link).
      */
+    /** 1.0.9: a bare "null" string is never a real value — some
+     * panels write it for an unset field (e.g. `fp=null`), and the
+     * core rejects that fingerprint outright. */
+    private fun cleanNull(s: String): String = if (s == "null") "" else s
+
     private fun parseQuery(query: String): Map<String, String> =
         query.split("&").mapNotNull {
             val kv = it.split("=", limit = 2)
-            if (kv.size == 2) kv[0] to percentDecode(kv[1]) else null
+            // 1.0.9: see cleanNull — a "null" value reads as empty.
+            if (kv.size == 2) kv[0] to cleanNull(percentDecode(kv[1])) else null
         }.toMap()
 
     /** Base64 (URL-safe first, then standard) with padding repaired. */
@@ -1079,7 +1092,10 @@ object XrayConfig {
                     // same. curvePreferences DOES apply on h3.
                     val masqueH3 = p.proto == "masque" && p.alpn.trim() != "h2"
                     if (!masqueH3) {
-                        put("fingerprint", p.fp.ifEmpty { "chrome" })
+                        // 1.0.9: cleanNull is the last line of defence
+                        // before the core — a "null" fingerprint fails
+                        // the whole start (see parseQuery).
+                        put("fingerprint", cleanNull(p.fp).ifEmpty { "chrome" })
                     }
                     if (p.alpn.isNotEmpty()) {
                         putJsonArray("alpn") { p.alpn.split(",").forEach { add(JsonPrimitive(it.trim())) } }
@@ -1131,7 +1147,8 @@ object XrayConfig {
                 put("security", "reality")
                 putJsonObject("realitySettings") {
                     put("serverName", p.sni.ifEmpty { p.addr })
-                    put("fingerprint", p.fp.ifEmpty { "chrome" })
+                    // 1.0.9: cleanNull — see the TLS branch above.
+                    put("fingerprint", cleanNull(p.fp).ifEmpty { "chrome" })
                     put("publicKey", p.realityPublicKey)
                     put("shortId", p.realityShortId)
                     if (p.spiderX.isNotEmpty()) put("spiderX", p.spiderX)
@@ -1841,6 +1858,51 @@ object XrayConfig {
     }
 
     /**
+     * 1.0.9: the core validates the WHOLE Auto config up front — one
+     * bad member fails the start for all 195 (the 1.0.8 report:
+     * "invalid UUID" x6, "invalid Hysteria authentication value",
+     * fingerprint `null` x3, "unsupported VMess AEAD security").
+     * The checker proves the triggers (probe109.py): an empty
+     * VLESS/VMess id, a VMess security of none/zero, an empty Hy2
+     * auth, a fingerprint of the literal string "null". The fork
+     * checker ACCEPTS a non-empty non-UUID id while the stock core
+     * rejects it at start — a checker/core mismatch, same class as
+     * freedom+TLS — so the UUID check here is strict: the 36-char
+     * hyphenated form, or the 32-hex "simple" form the uuid crate
+     * also accepts. A member failing any of these can never connect
+     * through this core, so it is skipped with a log line instead
+     * of killing the group. Chains are NOT filtered — a chain hop
+     * is the user's explicit route, dropping it would silently
+     * change where the traffic goes.
+     */
+    private fun isValidUuid(s: String): Boolean {
+        val t = s.trim()
+        if (t.length == 36) return try {
+            java.util.UUID.fromString(t); true
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+        if (t.length == 32) return t.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
+        return false
+    }
+
+    private val VMESS_AEAD_SECURITIES = setOf("auto", "aes-128-gcm", "chacha20-poly1305")
+
+    private fun coreRejectReason(p: Parsed): String? = when (p.proto) {
+        "vless", "vmess" -> when {
+            !isValidUuid(p.id) -> "invalid UUID"
+            p.proto == "vmess" && p.vmessSecurity.ifEmpty { "auto" }.lowercase() !in VMESS_AEAD_SECURITIES ->
+                "unsupported VMess security '${p.vmessSecurity}'"
+            else -> null
+        }
+        // The core requires Hysteria auth (checker: "Hysteria
+        // requires authentication"); a Hy2 link with no password
+        // can never connect through it.
+        "hysteria2" -> if (p.id.isEmpty()) "empty Hysteria auth" else null
+        else -> null
+    }
+
+    /**
      * Auto-select config (3.2.8, Damavand/ZedSecure-faithful) — a port
      * of Damavand's XrayJsonBuilder.buildAutoSelect/autoSelectGroup,
      * re-shaped for xray-rust: one outbound per member link (tags
@@ -1873,6 +1935,13 @@ object XrayConfig {
         val members = links.mapIndexedNotNull { i, link ->
             val p = parse(link) ?: run {
                 AppLog.w("XrayConfig", "Auto: skipping unparseable member #$i")
+                return@mapIndexedNotNull null
+            }
+            // 1.0.9: one member the core would reject must not kill
+            // the whole group — skip it and log why (see
+            // coreRejectReason).
+            coreRejectReason(p)?.let { reason ->
+                AppLog.w("XrayConfig", "Auto: skipping member #$i (${p.proto} ${p.addr}:${p.port}): $reason")
                 return@mapIndexedNotNull null
             }
             val ob = outbound(p, "proxy@$i", null, settings) ?: run {
