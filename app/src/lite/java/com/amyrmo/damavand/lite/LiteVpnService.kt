@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.service.quicksettings.TileService
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import com.amyrmo.damavand.lite.aether.AetherArgs
 import com.amyrmo.damavand.lite.aether.AetherCore
@@ -25,6 +26,7 @@ import com.amyrmo.damavand.lite.aether.AetherPsiphon
 import com.amyrmo.damavand.lite.aether.AetherSettings
 import com.amyrmo.damavand.lite.aether.AetherTor
 import com.amyrmo.damavand.lite.root.RootProxyManager
+import com.amyrmo.damavand.lite.ui.theme.AccentPalettes
 import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -205,6 +207,9 @@ class LiteVpnService : VpnService() {
      */
     @Volatile private var cachedNotifDynamic: Boolean = false
     @Volatile private var cachedNotifThemeMode: String = "system"
+    // 1.0.11: the picked palette accent, resolved to ARGB (the
+    // notification must follow the palette like the rest of the UI).
+    @Volatile private var cachedNotifAccent: Int = 0xFFE5322D.toInt()
     @Volatile private var notifThemeLoaded: Boolean = false
     @Volatile private var lastDetail = ""
     @Volatile private var lastError: String? = null
@@ -281,6 +286,10 @@ class LiteVpnService : VpnService() {
                 kotlinx.coroutines.runBlocking {
                     cachedNotifDynamic = store.dynamicColorNow()
                     cachedNotifThemeMode = store.themeModeNow()
+                    // 1.0.11: the picked palette accent for the
+                    // notification (unknown id → Damavand Red).
+                    cachedNotifAccent = AccentPalettes.byId(store.accentPaletteNow())?.accent?.toArgb()
+                        ?: 0xFFE5322D.toInt()
                     batterySaverOn = store.batterySaverNow()
                 }
                 notifThemeLoaded = true
@@ -450,13 +459,13 @@ class LiteVpnService : VpnService() {
     // live notification takes the dynamic primary — dark system_accent1_200,
     // light system_accent1_600, the same primary LiteTheme's dynamic scheme
     // uses — so the notification and the app are one colour; otherwise
-    // Damavand Red.
+    // the picked palette accent (Damavand Red when nothing is picked).
     // 1.0.7 (D-1): reads the cached theme values (loaded in onCreate,
     // refreshed by the poller) — no DataStore read, no block, on any
     // thread. Until the cache loads, Damavand Red applies.
     private fun notifColor(): Int {
         val dynamic = cachedNotifDynamic
-        if (!dynamic || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0xFFE5322D.toInt()
+        if (!dynamic || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return cachedNotifAccent
         val themeMode = cachedNotifThemeMode
         val dark = when (themeMode) {
             "dark" -> true
@@ -467,7 +476,7 @@ class LiteVpnService : VpnService() {
         return try {
             getColor(if (dark) android.R.color.system_accent1_200 else android.R.color.system_accent1_600)
         } catch (_: Exception) {
-            0xFFE5322D.toInt()
+            cachedNotifAccent
         }
     }
 
