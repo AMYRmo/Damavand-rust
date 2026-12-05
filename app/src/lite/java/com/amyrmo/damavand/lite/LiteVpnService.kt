@@ -1702,8 +1702,6 @@ class LiteVpnService : VpnService() {
         // healthy new tunnel.
         val gen = sessionGen.get()
         poller = Thread({
-            var lastDown = 0L
-            var lastUp = 0L
             var lastTime = System.currentTimeMillis()
             var tick = 0
             var probeFailStreak = 0
@@ -1725,14 +1723,20 @@ class LiteVpnService : VpnService() {
                 // a dead poller freezes the Stats tab at 0 while the
                 // pill still says "connected" (3.1.0 on-device).
                 try {
+                    // Rust variant: readTrafficDelta() already returns
+                    // the bytes moved SINCE THE PREVIOUS CALL (it keeps
+                    // its own baseline), unlike the Go core's cumulative
+                    // counters — so use it as-is. Differencing it again
+                    // turned the speed into the change of speed and
+                    // the session total into the sum of speed-ups.
                     val (down, up) = XrayController.readTrafficDelta()
                     val now = System.currentTimeMillis()
                     val dt = max(1, now - lastTime) / 1000.0
-                    downSpeed = ((down - lastDown) / dt).toLong().coerceAtLeast(0)
-                    upSpeed = ((up - lastUp) / dt).toLong().coerceAtLeast(0)
-                    totalDown += max(0, down - lastDown)
-                    totalUp += max(0, up - lastUp)
-                    lastDown = down; lastUp = up; lastTime = now
+                    downSpeed = (down / dt).toLong().coerceAtLeast(0)
+                    upSpeed = (up / dt).toLong().coerceAtLeast(0)
+                    totalDown += max(0, down)
+                    totalUp += max(0, up)
+                    lastTime = now
                     tick++
                     // 1.0.7 (D-1): refresh the cached notification
                     // theme + battery saver every 30 ticks, so a
