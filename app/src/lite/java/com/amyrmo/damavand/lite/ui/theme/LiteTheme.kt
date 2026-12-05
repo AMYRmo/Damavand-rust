@@ -75,9 +75,14 @@ object LiteColors {
     // the getter prefers dynamic anyway, so the two can never fight.
     private var paletteAccent: Color? by mutableStateOf(null)
     private var paletteOnAccent: Color? by mutableStateOf(null)
+    // 1.0.13: each palette also carries its own hand-picked partner
+    // colour (the Portal home's second colour). The default is the
+    // original green — the red → green pair he liked on 1.0.11.
+    private var paletteContrast: Color by mutableStateOf(Color(0xFF34C77B))
     fun applyPalette(palette: AccentPalette?) {
         paletteAccent = palette?.accent
         paletteOnAccent = palette?.onAccent
+        paletteContrast = palette?.contrast ?: Color(0xFF34C77B)
     }
 
     private var dynamicHairline: Color? by mutableStateOf(null)
@@ -115,18 +120,34 @@ object LiteColors {
     val onAccent: Color get() = if (dynamic && dynamicOnAccent != null) dynamicOnAccent!!
         else paletteOnAccent ?: Color.White
     val green: Color get() = if (dark) Color(0xFF34C77B) else Color(0xFF1E8E4F)
-    /** The accent's complement (1.0.12): the Portal home pairs the accent
-     *  with a second colour — its ring, its "Connected" gradient, the
-     *  glow and the download badge. That second colour used to be a
-     *  fixed green, so it stayed green whatever palette was picked.
-     *  It now comes from the palette too, as the accent's opposite on
-     *  the colour wheel (hue + 180°, same saturation and brightness),
-     *  so the pair always contrasts. Derived from the accent in use,
-     *  so it follows dynamic colour and the picked palette alike. */
-    val accentContrast: Color get() {
+    /** The accent's partner colour (1.0.12–1.0.13): the Portal home
+     *  pairs the accent with a second colour — its ring, its
+     *  "Connected" gradient, the glow and the download badge. 1.0.12
+     *  derived it as the accent's exact opposite (hue + 180°), and
+     *  on-device it looked garish — red → cyan is a clash, not a
+     *  pair. So 1.0.13 hand-picks the partner per palette instead:
+     *  each AccentPalette carries a contrast colour chosen to sit
+     *  next to its accent (warm next to warm, cool next to cool).
+     *  Dynamic colour has no fixed palette, so its partner is
+     *  derived as an analogous shift (hue + 35°, same saturation and
+     *  brightness) — always in the same colour family, so it can
+     *  never clash with any wallpaper. The structure mirrors the
+     *  accent getter: a dynamic accent gets its derived partner,
+     *  anything else gets the palette's own partner. */
+    val accentContrast: Color get() = if (dynamic && dynamicAccent != null) {
+        analogous(dynamicAccent!!)
+    } else {
+        paletteContrast
+    }
+
+    /** Analogous shift (1.0.13): the partner of a colour 35° up the
+     *  wheel, same saturation and brightness — always in the same
+     *  family, so it can never clash. Used only for dynamic colour,
+     *  whose accent can be any hue. */
+    private fun analogous(color: Color): Color {
         val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
-        hsv[0] = (hsv[0] + 180f) % 360f
+        android.graphics.Color.colorToHSV(color.toArgb(), hsv)
+        hsv[0] = (hsv[0] + 35f) % 360f
         return Color(android.graphics.Color.HSVToColor(hsv))
     }
     val error: Color get() = if (dark) Color(0xFFE5484D) else Color(0xFFD92D20)
@@ -139,33 +160,38 @@ object LiteColors {
 
 /** One fixed accent palette (1.0.10): the accent color plus the
  *  content color that stays legible on it (white on the saturated
- *  mid-dark accents, black on the light ones). */
-data class AccentPalette(val id: String, val accent: Color, val onAccent: Color)
+ *  mid-dark accents, black on the light ones). 1.0.13 adds the partner
+ *  colour the Portal home pairs with the accent — hand-picked per
+ *  palette so the pair always looks designed, never computed. */
+data class AccentPalette(val id: String, val accent: Color, val onAccent: Color, val contrast: Color)
 
 /** The 20 accent palettes offered in Settings → Appearance (1.0.10).
- *  The first is Damavand Red — the default when nothing is picked. */
+ *  The first is Damavand Red — the default when nothing is picked.
+ *  Partner colours (1.0.13), each chosen to sit next to its accent:
+ *  warm next to warm, cool next to cool. Damavand Red keeps the
+ *  original green — the red → green pair he liked on 1.0.11. */
 object AccentPalettes {
     val all: List<AccentPalette> = listOf(
-        AccentPalette("damavand", Color(0xFFE5322D), Color.White),
-        AccentPalette("rose", Color(0xFFD81B60), Color.White),
-        AccentPalette("pink", Color(0xFFEC407A), Color.White),
-        AccentPalette("purple", Color(0xFF8E24AA), Color.White),
-        AccentPalette("violet", Color(0xFF7C4DFF), Color.White),
-        AccentPalette("indigo", Color(0xFF5E35B1), Color.White),
-        AccentPalette("blue", Color(0xFF1E88E5), Color.White),
-        AccentPalette("sky", Color(0xFF039BE5), Color.White),
-        AccentPalette("cyan", Color(0xFF00ACC1), Color.Black),
-        AccentPalette("teal", Color(0xFF00897B), Color.White),
-        AccentPalette("green", Color(0xFF43A047), Color.White),
-        AccentPalette("lightgreen", Color(0xFF7CB342), Color.Black),
-        AccentPalette("lime", Color(0xFFC0CA33), Color.Black),
-        AccentPalette("yellow", Color(0xFFFDD835), Color.Black),
-        AccentPalette("amber", Color(0xFFFFB300), Color.Black),
-        AccentPalette("orange", Color(0xFFFB8C00), Color.Black),
-        AccentPalette("deeporange", Color(0xFFF4511E), Color.White),
-        AccentPalette("brown", Color(0xFF8D6E63), Color.White),
-        AccentPalette("slate", Color(0xFF546E7A), Color.White),
-        AccentPalette("mint", Color(0xFF00BFA5), Color.Black),
+        AccentPalette("damavand", Color(0xFFE5322D), Color.White, Color(0xFF34C77B)),
+        AccentPalette("rose", Color(0xFFD81B60), Color.White, Color(0xFF26A69A)),
+        AccentPalette("pink", Color(0xFFEC407A), Color.White, Color(0xFF7E57C2)),
+        AccentPalette("purple", Color(0xFF8E24AA), Color.White, Color(0xFFEC407A)),
+        AccentPalette("violet", Color(0xFF7C4DFF), Color.White, Color(0xFF40C4FF)),
+        AccentPalette("indigo", Color(0xFF5E35B1), Color.White, Color(0xFFF06292)),
+        AccentPalette("blue", Color(0xFF1E88E5), Color.White, Color(0xFF26C6DA)),
+        AccentPalette("sky", Color(0xFF039BE5), Color.White, Color(0xFF26A69A)),
+        AccentPalette("cyan", Color(0xFF00ACC1), Color.Black, Color(0xFF42A5F5)),
+        AccentPalette("teal", Color(0xFF00897B), Color.White, Color(0xFF66BB6A)),
+        AccentPalette("green", Color(0xFF43A047), Color.White, Color(0xFF9CCC65)),
+        AccentPalette("lightgreen", Color(0xFF7CB342), Color.Black, Color(0xFF26A69A)),
+        AccentPalette("lime", Color(0xFFC0CA33), Color.Black, Color(0xFF66BB6A)),
+        AccentPalette("yellow", Color(0xFFFDD835), Color.Black, Color(0xFFFF9800)),
+        AccentPalette("amber", Color(0xFFFFB300), Color.Black, Color(0xFFFF7043)),
+        AccentPalette("orange", Color(0xFFFB8C00), Color.Black, Color(0xFFEF5350)),
+        AccentPalette("deeporange", Color(0xFFF4511E), Color.White, Color(0xFFFFB300)),
+        AccentPalette("brown", Color(0xFF8D6E63), Color.White, Color(0xFFFFB74D)),
+        AccentPalette("slate", Color(0xFF546E7A), Color.White, Color(0xFF4FC3F7)),
+        AccentPalette("mint", Color(0xFF00BFA5), Color.Black, Color(0xFF00ACC1)),
     )
     fun byId(id: String): AccentPalette? = all.firstOrNull { it.id == id }
 }
