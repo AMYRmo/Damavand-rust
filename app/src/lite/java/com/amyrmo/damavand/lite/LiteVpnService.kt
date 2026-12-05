@@ -1424,7 +1424,13 @@ class LiteVpnService : VpnService() {
                 // descriptor is non-null here: the null check above returns
                 // when !proxyOnlyMode; in proxy-only mode the fd is unused.
                 if (!HevTunCore.start(
-                        this, descriptor!!, activeSocksPort, settings.mtu,
+                        // The interface MTU (setMtu above), not the raw
+                        // setting: supportedMtu() replaces a value the
+                        // rust lib cannot run (below 1280, or any value
+                        // when the lib lacks TunMtu) with 1500, and hev
+                        // must read packets of the size the interface
+                        // really carries.
+                        this, descriptor!!, activeSocksPort, XrayController.supportedMtu(settings.mtu),
                         settings.ifaceAddr,
                         if (tunHasIpv6) "fc00::10:10:14:1" else null,
                         pipeline = true,
