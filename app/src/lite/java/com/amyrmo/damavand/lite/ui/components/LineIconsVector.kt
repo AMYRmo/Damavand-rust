@@ -257,14 +257,22 @@ val GlobeVector: ImageVector = buildIcon("globe") {
     strokePath(listOf(PathNode.MoveTo(3.5f, 12f), PathNode.LineTo(20.5f, 12f)))
 }
 
-/** Refresh: circular arrow (270° arc + arrowhead). */
+/** Refresh: circular arrow (1.0.15 redraw). The old glyph's arrowhead
+ *  floated detached from the arc end, pointing the wrong way — the
+ *  crooked arrow he kept rejecting («فلشش درست نیست», «کجه باز»,
+ *  «تخمیه»). Now the arc ends at the top (12, 4) and the chevron's
+ *  vertex sits exactly on that end, its arms trailing behind the
+ *  direction of motion, so the arrow reads as one piece pointing
+ *  clockwise. Same 24-unit viewport, same 1.5 stroke as the rest
+ *  of the set. Geometry verified by rendering the exact coordinates
+ *  before shipping. */
 val RefreshVector: ImageVector = buildIcon("refresh") {
-    strokePath(arcNodes(12f, 12f, 8f, 40f, 270f))
+    strokePath(arcNodes(12f, 12f, 8f, 325f, 305f))
     strokePath(
         listOf(
-            PathNode.MoveTo(17.5f, 3f),
-            PathNode.LineTo(21.5f, 3.5f),
-            PathNode.LineTo(19f, 7f)
+            PathNode.MoveTo(8.8f, 2.4f),
+            PathNode.LineTo(12f, 4f),
+            PathNode.LineTo(8.8f, 5.6f)
         )
     )
 }
