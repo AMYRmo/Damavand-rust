@@ -102,6 +102,13 @@ object BackupManager {
             settings.put("auto_retry", store.autoRetry.first())
             // 3.2.9: dynamic color, local proxy, HEV tun.
             settings.put("dynamic_color", store.dynamicColor.first())
+            // 1.0.16 (audit DATA-3): the palette, the ads toggle and
+            // the subscription interval were missing — a restore reset
+            // the palette to red, re-enabled ads blocking and reset
+            // the interval to 12 h.
+            settings.put("accent_palette", store.accentPalette.first())
+            settings.put("block_ads", store.blockAds.first())
+            settings.put("sub_update_interval", store.subUpdateIntervalHours.first())
             settings.put("local_proxy", store.localProxy.first())
             settings.put("use_hev_tun", store.useHev.first())
             settings.put("root_mode", store.rootMode.first())
@@ -186,7 +193,7 @@ object BackupManager {
             "sub_auto_remove_invalid", "double_column", "auto_retry",
             "dynamic_color", "local_proxy", "use_hev_tun", "root_mode",
             "root_lan_share", "mux", "sniffing", "fragment",
-            "ipv6_enabled", "prefer_ipv6",
+            "ipv6_enabled", "prefer_ipv6", "block_ads",
         )
         val strings = setOf(
             "test_url", "dns_servers", "socks_port", "socks_user", "socks_pass",
@@ -198,8 +205,20 @@ object BackupManager {
             "auto_switch_margin", "aether_listen_port", "aether_keys_settings",
             "asset_geoip_url", "asset_geosite_url", "asset_psiphon_url",
             "routing_mode", "perapp_mode", "selected_profile_id",
-            "last_winner_link", "auto_last_pick",
+            "last_winner_link", "auto_last_pick", "accent_palette",
         )
+        // 1.0.16 (audit DATA-3): validateSettings had no int branch
+        // at all — sub_update_interval needs one.
+        val ints = setOf("sub_update_interval")
+        for (key in ints) {
+            val v = settings.opt(key)
+            if (v === JSONObject.NULL) {
+                throw IllegalArgumentException("setting $key is null")
+            }
+            if (v != null && v !is Int) {
+                throw IllegalArgumentException("setting $key is not an int")
+            }
+        }
         for (key in booleans) {
             val v = settings.opt(key)
             // 1.0.4 (C-18): a JSON null used to pass validation and then
@@ -405,6 +424,11 @@ object BackupManager {
                     if (settings.has("auto_retry")) store.setAutoRetry(settings.getBoolean("auto_retry"))
                     // 3.2.9.
                     if (settings.has("dynamic_color")) store.setDynamicColor(settings.getBoolean("dynamic_color"))
+                    // 1.0.16 (audit DATA-3): the palette, the ads
+                    // toggle and the subscription interval.
+                    if (settings.has("accent_palette")) store.setAccentPalette(settings.optString("accent_palette") ?: "")
+                    if (settings.has("block_ads")) store.setBlockAds(settings.getBoolean("block_ads"))
+                    if (settings.has("sub_update_interval")) store.setSubUpdateIntervalHours(settings.optInt("sub_update_interval", 12))
                     if (settings.has("local_proxy")) store.setLocalProxy(settings.getBoolean("local_proxy"))
                     if (settings.has("use_hev_tun")) store.setUseHev(settings.getBoolean("use_hev_tun"))
                     if (settings.has("root_mode")) store.setRootMode(settings.getBoolean("root_mode"))
