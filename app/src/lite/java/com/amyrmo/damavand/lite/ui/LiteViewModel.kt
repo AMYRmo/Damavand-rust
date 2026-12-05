@@ -667,6 +667,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
             if (intent?.action != LiteVpnService.ACTION_STATUS) return
+            // 1.0.16 (audit UI-4): the connect watchdog's liveness
+            // signal — a service that broadcasts is alive, even if
+            // its connect is slow (Aether can take minutes).
+            lastStatusBroadcastMs = System.currentTimeMillis()
             val state = when (intent.getStringExtra("state")) {
                 LiteVpnService.STATE_CONNECTED -> ConnState.CONNECTED
                 LiteVpnService.STATE_CONNECTING -> ConnState.CONNECTING
@@ -717,6 +721,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 val best = _bestSessionPing.value
                 if (best < 0 || ping < best) _bestSessionPing.value = ping
             } else if (state == ConnState.DISCONNECTED) {
+                // 1.0.16 (audit UI-25): cancel the 8 s after-connect
+                // job on disconnect — without this it fired 6 s after
+                // a 2 s connection and refreshed subscriptions (and
+                // ran auto-test/sort/remove) while the user was
+                // disconnected and browsing.
+                subAfterConnectJob?.cancel()
+                subAfterConnectJob = null
                 // 1.0.7 (U-7/U-8): the service itself says it stopped.
                 lastServiceStoppedMs = System.currentTimeMillis()
                 _bestSessionPing.value = -1
@@ -874,6 +885,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     // CONNECTING state may be retried.
     private var lastConnectAt = 0L
 
+    // 1.0.16 (audit UI-4): when the last status broadcast arrived —
+    // the watchdog's proof the service is alive.
+    @Volatile
+    private var lastStatusBroadcastMs = 0L
+
     private fun startService(
         links: List<String>,
         candidates: List<String> = emptyList(),
@@ -923,8 +939,33 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             // 1.0.7 (A-15): startForegroundService, like the tile,
             // boot and Tasker paths — the old startService could be
             // refused from the background on Android 12+.
-            runCatching { context.startForegroundService(intent) }
-                .onFailure { runCatching { context.startService(intent) } }
+            // 1.0.16 (audit UI-4): both starts used to fail silently
+            // — the UI sat on optimistic CONNECTING forever. Report it,
+            // and arm a watchdog: if the service never broadcasts (it
+            // crashed on start), CONNECTING must not sit forever. A
+            // newer attempt moves lastConnectAt, so only this attempt
+            // can trip it; a live-but-slow service keeps broadcasting,
+            // which also holds the watchdog off.
+            val attemptAt = lastConnectAt
+            val started = runCatching { context.startForegroundService(intent) }
+                .recoverCatching { context.startService(intent) }
+                .isSuccess
+            if (!started) {
+                AppLog.e("LiteViewModel", "service start failed")
+                withContext(Dispatchers.Main) {
+                    setConnectionError(strings.getString(R.string.conn_service_start_failed))
+                }
+            } else {
+                viewModelScope.launch {
+                    delay(30_000)
+                    if (_connection.value.state == ConnState.CONNECTING &&
+                        lastConnectAt == attemptAt &&
+                        System.currentTimeMillis() - lastStatusBroadcastMs > 30_000
+                    ) {
+                        setConnectionError(strings.getString(R.string.conn_service_start_failed))
+                    }
+                }
+            }
         }
     }
 
@@ -1025,6 +1066,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             // variables declared inside the try (1.0.4 CI fix — the
             // first push failed to compile on `results` here).
             val results = java.util.concurrent.ConcurrentHashMap<String, Long>()
+            // 1.0.16 (audit UI-2): whether the sweep handed off to
+            // startService — the finally below must not clear a
+            // CONNECTING that belongs to a live handoff.
+            var handedOff = false
             try {
             val concurrency = try {
                 settings.realPingConcurrencyNow()
@@ -1073,6 +1118,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 // 1.0.14: ten candidates, not five — same reason as
                 // connect() above: the top five by TCP ping can all
                 // be Cloudflare members whose TLS is killed.
+                // 1.0.16 (audit UI-3): the sweep itself set CONNECTING
+                // and startService's 30 s dedup guard would swallow
+                // this handoff when the last tap was recent — the
+                // sweep IS the fresh intent, so the guard resets.
+                lastConnectAt = 0L
+                handedOff = true
                 startService(emptyList(), ranked.take(10).map { it.link })
             }
             } finally {
@@ -1087,6 +1138,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     _testingIds.value = emptySet()
                     _isTesting.value = false
                     testJob = null
+                    // 1.0.16 (audit UI-2): a cancelled sweep used to
+                    // leave the UI stuck on CONNECTING forever — no
+                    // service was ever started, so no broadcast would
+                    // clear it. Reset only when nothing handed off.
+                    if (!handedOff && _connection.value.state == ConnState.CONNECTING) {
+                        _connection.update { it.copy(state = ConnState.DISCONNECTED, detail = "") }
+                    }
                 }
             }
         }
@@ -1160,7 +1218,16 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         sessionStartMs = 0L
         _bestSessionPing.value = -1
         _connection.update {
-            it.copy(state = ConnState.DISCONNECTED, detail = "", elapsedSeconds = 0)
+            // 1.0.16 (audit UI-6): the old copy kept the last session's
+            // ping, speeds, totals and exit — Home showed "84 ms" and
+            // "1.2 GB session" while DISCONNECTED until the next
+            // connect. (The service clears its own copies in
+            // stopTunnel, so its final broadcast cannot resurrect them.)
+            it.copy(
+                state = ConnState.DISCONNECTED, detail = "", elapsedSeconds = 0,
+                pingMs = -1, downSpeed = 0, upSpeed = 0, totalDown = 0, totalUp = 0,
+                location = "", countryCode = "", ip = "", isp = "",
+            )
         }
         val intent = Intent(context, LiteVpnService::class.java).apply {
             action = LiteVpnService.ACTION_STOP
@@ -1238,13 +1305,18 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 val jobs = list.map { profile ->
                     launch {
                         semaphore.withPermit {
-                            val ping = if (profile.isAether) {
+                            // 1.0.16 (audit UI-23): beside a live Aether
+                            // session an Aether profile is UNTESTABLE,
+                            // not failed — recording -1 painted the row
+                            // red and could even get it deleted as
+                            // "invalid". Record nothing for it.
+                            val ping: Long? = if (profile.isAether) {
                                 // 3.2.13 (PattNG AetherDelayTester): measured
                                 // through a test tunnel, not the server ping
                                 // — the core has no server to ping. Refused
                                 // beside a live Aether session; the tester
                                 // serialises the Aether profiles itself.
-                                if (aetherSessionLive()) -1L
+                                if (aetherSessionLive()) null
                                 else AetherDelayTester.measure(
                                     context,
                                     AetherSettings.fromJson(profile.aetherJson),
@@ -1254,7 +1326,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                             } else {
                                 PingTester.ping(profile, preferIpv6)
                             }
-                            results[profile.id] = ping
+                            if (ping != null) results[profile.id] = ping
                             withContext(Dispatchers.Main) {
                                 _testingIds.update { it - profile.id }
                                 val (done, total) = _testProgress.value
@@ -1468,16 +1540,18 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Delete invalid profiles (PattNG DeleteInvalid): unparseable links,
-     * or profiles that were tested and failed (ping -1 after a test).
-     * Never-tested profiles are kept.
+     * Delete invalid profiles (PattNG DeleteInvalid): unparseable links
+     * only. 1.0.16 (audit DATA-1): the old second condition deleted any
+     * profile that merely failed its last ping sweep (ping -1) — a
+     * temporarily-down server was permanently deleted AND blocklisted,
+     * so a refresh could never bring it back. A failed ping is not an
+     * invalid profile.
      */
     fun deleteInvalidProfiles() {
         val badIds = _profiles.value.filter {
             // 3.2.10 (Aether): an Aether profile's link is not a
             // share link — it is never invalid by the parser.
-            !it.isAether && (XrayConfig.parse(it.link) == null ||
-                (it.lastPingMs == -1L && it.lastTestedAt > 0))
+            !it.isAether && XrayConfig.parse(it.link) == null
         }.map { it.id }.toSet()
         deleteProfiles(badIds)
     }
@@ -1519,11 +1593,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         if (profile.id in _testingIds.value) return
         _testingIds.update { it + profile.id }
         viewModelScope.launch(Dispatchers.IO) {
-            val ping = if (profile.isAether) {
+            // 1.0.16 (audit UI-23): see testAll — an untestable Aether
+            // profile records nothing, not a -1 failure.
+            val ping: Long? = if (profile.isAether) {
                 // 3.2.13 (PattNG AetherDelayTester): a test tunnel on
                 // the Aether listen port; refused beside a live Aether
                 // session, whose core holds that port.
-                if (aetherSessionLive()) -1L
+                if (aetherSessionLive()) null
                 else AetherDelayTester.measure(
                     context,
                     AetherSettings.fromJson(profile.aetherJson),
@@ -1539,7 +1615,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 PingTester.ping(profile, preferIpv6)
             }
-            repo.updatePing(profile.id, ping)
+            if (ping != null) repo.updatePing(profile.id, ping)
             withContext(Dispatchers.Main) {
                 refreshProfiles()
                 _testingIds.update { it - profile.id }
@@ -2169,6 +2245,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     refreshProfiles()
                     refreshChains()
                     refreshSubscriptions()
+                    // 1.0.16 (audit UI-20): deleting the selected
+                    // subscription left a stale group key — "Test all"
+                    // then silently tested nothing. Fall back to All.
+                    if (selectedGroupKey.value == id) selectGroup("__all__")
                     if (selectedIsGone) {
                         _selectedId.value = _profiles.value.firstOrNull()?.id
                         viewModelScope.launch { settings.setSelectedProfileId(_selectedId.value) }
@@ -2258,7 +2338,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             routingStore.addRule(
                 RoutingRule(
-                    id = "rule-" + System.currentTimeMillis().toString(16),
+                    // 1.0.16 (audit UI-1): the old millisecond id
+                    // collided when two rules were added in the same
+                    // millisecond (the second overwrote the first).
+                    id = "rule-" + java.util.UUID.randomUUID().toString(),
                     name = name.trim().ifEmpty { pattern.trim() },
                     pattern = pattern.trim(),
                     action = action,
@@ -2312,8 +2395,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun importRules(rules: List<RoutingRule>) {
         viewModelScope.launch(Dispatchers.IO) {
+            // 1.0.16 (audit UI-1): the old id was millisecond +
+            // hashCode — two identical pasted rules got the SAME id
+            // and the Routing screen crashed on the duplicate Compose
+            // key. A UUID per rule (as RulesetImporter already does).
             val fresh = rules.map {
-                it.copy(id = "rule-" + System.currentTimeMillis().toString(16) + "-" + it.hashCode().toString(16))
+                it.copy(id = "rule-" + java.util.UUID.randomUUID().toString())
             }
             routingStore.addRules(fresh)
             withContext(Dispatchers.Main) { refreshRouting() }
@@ -2471,10 +2558,16 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val ok = try {
                 val text = BackupManager.exportJson(context)
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(text.toByteArray(Charsets.UTF_8))
+                // 1.0.16 (audit UI-26): openOutputStream() returning
+                // null used to report success — the user discovered
+                // the missing file only when they needed the restore.
+                val out = context.contentResolver.openOutputStream(uri)
+                if (out == null) {
+                    false
+                } else {
+                    out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    true
                 }
-                true
             } catch (_: Exception) {
                 false
             }
