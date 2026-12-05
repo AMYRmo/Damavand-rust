@@ -405,6 +405,8 @@ class SettingsStore(private val context: Context) {
     suspend fun hevRwTimeoutNow(): String = hevRwTimeout.first()
     // 3.2.9 (PattNG, the rest).
     suspend fun dynamicColorNow(): Boolean = dynamicColor.first()
+    // 1.0.11: the notification takes the picked palette accent too.
+    suspend fun accentPaletteNow(): String = accentPalette.first()
     suspend fun localProxyNow(): Boolean = localProxy.first()
     suspend fun useHevNow(): Boolean = useHev.first()
     // 3.2.11 (PattNG full parity).
