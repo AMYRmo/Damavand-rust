@@ -879,9 +879,14 @@ class LiteVpnService : VpnService() {
                 winner = chosen
             }
             if (winner == null) {
+                // 1.0.16 (audit W10): the old filter required a
+                // stored ping, so a connect failed with "Server did
+                // not respond" even when never-tested servers existed.
+                // Untested profiles are included now, sorted last —
+                // realTest still vets each one before it wins.
                 val fallback = repo.loadProfiles()
-                    .filter { !it.isAether && it.lastPingMs > 0 && it.link !in chosen }
-                    .sortedBy { it.lastPingMs }
+                    .filter { !it.isAether && it.link !in chosen }
+                    .sortedBy { if (it.lastPingMs > 0) it.lastPingMs else Long.MAX_VALUE }
                     .take(10)
                     .map { it.link }
                 for ((index, candidate) in fallback.withIndex()) {
@@ -924,15 +929,21 @@ class LiteVpnService : VpnService() {
         val cfg = XrayConfig.buildLinks(links, activeTestPort, geoReady, settings) ?: return false
         if (!XrayController.start(cfg)) return false
         try {
+            // 1.0.16 (audit M10): if the test SOCKS port never opens,
+            // fail fast instead of burning the 3 s fetch timeout on a
+            // core that is not listening.
+            var portOpen = false
             val t0 = System.currentTimeMillis()
             while (System.currentTimeMillis() - t0 < 2000) {
                 try {
                     Socket().use { it.connect(InetSocketAddress("127.0.0.1", activeTestPort), 300) }
+                    portOpen = true
                     break
                 } catch (_: Exception) {
                     Thread.sleep(200)
                 }
             }
+            if (!portOpen) return false
             val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", activeTestPort))
             val conn = URL(testUrl).openConnection(proxy) as HttpURLConnection
             conn.connectTimeout = 3000
@@ -940,7 +951,11 @@ class LiteVpnService : VpnService() {
             conn.instanceFollowRedirects = false
             val code = conn.responseCode
             conn.disconnect()
-            return code == 204 || code == 200
+            // 1.0.16 (audit W14): redirects are not followed, so a
+            // test URL that 301/302s (e.g. google.com → www) failed
+            // the test for a working tunnel. Any 2xx/3xx proves
+            // traffic flows.
+            return code in 200..399
         } catch (_: Exception) {
             return false
         } finally {
@@ -2036,6 +2051,28 @@ class LiteVpnService : VpnService() {
 
     // ---- stop ----
 
+    /**
+     * 1.0.16 (audit UI-6/UI-7): reset the session's visible values so
+     * the final DISCONNECTED broadcast carries no stale ping, speeds,
+     * totals or exit — and no stale "dropped, reconnecting" detail
+     * after an intentional stop (the VM promotes DISCONNECTED +
+     * detail to ERROR). Called after recordUsageRemainder() has
+     * flushed the totals.
+     */
+    private fun clearSessionStats() {
+        pingMs = -1
+        downSpeed = 0
+        upSpeed = 0
+        totalDown = 0
+        totalUp = 0
+        profilePingMs = -1
+        location = ""
+        countryCode = ""
+        ip = ""
+        isp = ""
+        if (intentionalStop) lastDetail = ""
+    }
+
     private fun stopTunnel(stopService: Boolean = true) {
         // 3.2.23: a stale worker unwinding after a newer connect
         // started must never tear the new session down: only the main
@@ -2060,6 +2097,7 @@ class LiteVpnService : VpnService() {
             // here with no tunnel up — still reset the persisted tile
             // state and broadcast, or the tile stays "connected"
             // forever and can never connect again.
+            clearSessionStats()
             broadcastStatus()
             if (stopService) stopSelf()
             return
@@ -2089,6 +2127,7 @@ class LiteVpnService : VpnService() {
         tun = null
         closeTunAfterHev(descriptor, hevStopped)
         stopForeground(STOP_FOREGROUND_REMOVE)
+        clearSessionStats()
         broadcastStatus()
         if (stopService) stopSelf()
     }
