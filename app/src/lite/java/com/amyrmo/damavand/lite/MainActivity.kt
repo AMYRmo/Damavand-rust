@@ -55,6 +55,7 @@ import com.amyrmo.damavand.lite.ui.screens.StatsScreen
 import com.amyrmo.damavand.lite.ui.screens.SubScreen
 import com.amyrmo.damavand.lite.ui.screens.SubscriptionsScreen
 import com.amyrmo.damavand.lite.ui.screens.SummitHomeScreen
+import com.amyrmo.damavand.lite.ui.theme.AccentPalettes
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 import com.amyrmo.damavand.lite.ui.theme.isSystemDark
@@ -205,6 +206,8 @@ class MainActivity : ComponentActivity() {
                 // wallpaper palette, resolved in composition (the
                 // dynamic*ColorScheme calls are @Composable).
                 val dynamicColor by vm.dynamicColor.collectAsState(initial = false)
+                // 1.0.10: the fixed accent palette id ("" = Damavand Red).
+                val accentPalette by vm.accentPalette.collectAsState(initial = "")
                 val useDynamic = dynamicColor &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 val dynamicScheme = if (useDynamic) {
@@ -217,6 +220,9 @@ class MainActivity : ComponentActivity() {
                     // derives every token from the scheme, so no
                     // surface stays on the fixed tokens).
                     LiteColors.applyDynamicScheme(dynamicScheme)
+                    // 1.0.10: the fixed accent palette — the accent
+                    // getter prefers dynamic, then the palette.
+                    LiteColors.applyPalette(AccentPalettes.byId(accentPalette))
                     window.statusBarColor = LiteColors.bg.toArgb()
                     window.navigationBarColor = LiteColors.bg.toArgb()
                     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -260,18 +266,6 @@ class MainActivity : ComponentActivity() {
                         onFastestRequest = { requestFastestConnect() },
                         onExportBackup = { exportBackupLauncher.launch("damavand-lite-backup.json") },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/json")) },
-                        // 1.0.5 (PattNG WebDAV): no file picker — the
-                        // VM talks to the configured server directly.
-                        onBackupToWebDav = {
-                            vm.backupToWebDav { ok ->
-                                AppNotificationManager.show(if (ok) getString(R.string.backup_webdav_export_ok) else getString(R.string.backup_webdav_export_fail))
-                            }
-                        },
-                        onRestoreFromWebDav = {
-                            vm.restoreFromWebDav { ok ->
-                                AppNotificationManager.show(if (ok) getString(R.string.backup_webdav_import_ok) else getString(R.string.backup_webdav_import_fail))
-                            }
-                        },
                         onImportFile = { importFileLauncher.launch(arrayOf("*/*")) },
                         onImportGeo = { kind ->
                             pendingGeoKind = kind
@@ -367,8 +361,6 @@ private fun LiteRoot(
     onFastestRequest: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
-    onBackupToWebDav: () -> Unit,
-    onRestoreFromWebDav: () -> Unit,
     onImportFile: () -> Unit,
     onImportGeo: (String) -> Unit
 ) {
@@ -490,8 +482,6 @@ private fun LiteRoot(
                             onNavigate = { subScreen = it },
                             onExportBackup = onExportBackup,
                             onImportBackup = onImportBackup,
-                            onBackupToWebDav = onBackupToWebDav,
-                            onRestoreFromWebDav = onRestoreFromWebDav,
                             onImportFile = onImportFile,
                             onImportGeo = onImportGeo,
                             onOpenQrScan = { subScreen = SubScreen.QR_SCAN },
@@ -531,8 +521,6 @@ private fun TabContent(
     onNavigate: (SubScreen) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
-    onBackupToWebDav: () -> Unit,
-    onRestoreFromWebDav: () -> Unit,
     onImportFile: () -> Unit,
     onImportGeo: (String) -> Unit,
     onOpenQrScan: () -> Unit,
@@ -589,8 +577,6 @@ private fun TabContent(
             onNavigate = onNavigate,
             onExportBackup = onExportBackup,
             onImportBackup = onImportBackup,
-            onBackupToWebDav = onBackupToWebDav,
-            onRestoreFromWebDav = onRestoreFromWebDav,
             onImportGeo = onImportGeo,
         )
     }
