@@ -32,7 +32,6 @@ import com.amyrmo.damavand.lite.aether.AetherKeysSettings
 import com.amyrmo.damavand.lite.aether.AetherSettings
 import com.amyrmo.damavand.lite.aether.PsiphonServerList
 import com.amyrmo.damavand.lite.BackupManager
-import com.amyrmo.damavand.lite.WebDavManager
 import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.LiteVpnService
 import com.amyrmo.damavand.lite.LocaleHelper
@@ -319,6 +318,8 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     // 3.2.9 (PattNG, the rest): dynamic color, local proxy, HEV tun.
     val dynamicColor = settings.dynamicColor
+    // 1.0.10: the chosen accent palette id ("" = Damavand Red).
+    val accentPalette = settings.accentPalette
     val localProxy = settings.localProxy
     // 1.0.1.9 (Portal): which home interface the connect page shows.
     val homeDesign = settings.homeDesign
@@ -350,7 +351,17 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoSweepMinutes(v: String) = viewModelScope.launch { settings.setAutoSweepMinutes(v) }
     fun setAutoSwitchMargin(v: String) = viewModelScope.launch { settings.setAutoSwitchMargin(v) }
     fun setAutoRetry(v: Boolean) = viewModelScope.launch { settings.setAutoRetry(v) }
-    fun setDynamicColor(v: Boolean) = viewModelScope.launch { settings.setDynamicColor(v) }
+    // 1.0.10: dynamic color and a fixed palette exclude each other —
+    // picking a palette turns dynamic off, turning dynamic on clears
+    // the palette, so the accent in use is never ambiguous.
+    fun setDynamicColor(v: Boolean) = viewModelScope.launch {
+        settings.setDynamicColor(v)
+        if (v) settings.setAccentPalette("")
+    }
+    fun setAccentPalette(id: String) = viewModelScope.launch {
+        settings.setAccentPalette(id)
+        settings.setDynamicColor(false)
+    }
     fun setLocalProxy(v: Boolean) = viewModelScope.launch { settings.setLocalProxy(v) }
     fun setHomeDesign(v: String) = viewModelScope.launch { settings.setHomeDesign(v) }
     fun setUseHev(v: Boolean) = viewModelScope.launch { settings.setUseHev(v) }
@@ -2494,57 +2505,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     // are new data — refresh the Stats tab and re-read
                     // the restored selected id, or Stats keeps showing
                     // pre-import usage until restart.
-                    refreshUsage()
-                    runCatching { _selectedId.value = settings.selectedProfileIdNow() }
-                }
-                onResult(ok)
-            }
-        }
-    }
-
-    // ---- WebDAV backup (1.0.5, PattNG) ----
-
-    val webdavUrl = settings.webdavUrl
-    val webdavUser = settings.webdavUser
-    val webdavPass = settings.webdavPass
-    val webdavPath = settings.webdavPath
-
-    fun setWebdavUrl(v: String) = viewModelScope.launch { settings.setWebdavUrl(v) }
-    fun setWebdavUser(v: String) = viewModelScope.launch { settings.setWebdavUser(v) }
-    fun setWebdavPass(v: String) = viewModelScope.launch { settings.setWebdavPass(v) }
-    fun setWebdavPath(v: String) = viewModelScope.launch { settings.setWebdavPath(v) }
-
-    /** Upload the backup bundle to the configured WebDAV server. */
-    fun backupToWebDav(onResult: (Boolean) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val ok = try {
-                val config = settings.webdavConfigNow()
-                if (config.baseUrl.isBlank()) false
-                else WebDavManager.uploadBackup(config, BackupManager.exportJson(context))
-            } catch (_: Exception) {
-                false
-            }
-            withContext(Dispatchers.Main) { onResult(ok) }
-        }
-    }
-
-    /** Download the backup bundle from the WebDAV server and restore it. */
-    fun restoreFromWebDav(onResult: (Boolean) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val ok = try {
-                val config = settings.webdavConfigNow()
-                val text = if (config.baseUrl.isBlank()) null else WebDavManager.downloadBackup(config)
-                text != null && BackupManager.importJson(context, text)
-            } catch (_: Exception) {
-                false
-            }
-            withContext(Dispatchers.Main) {
-                if (ok) {
-                    refreshProfiles()
-                    refreshChains()
-                    refreshSubscriptions()
-                    refreshRouting()
-                    refreshPerApp()
                     refreshUsage()
                     runCatching { _selectedId.value = settings.selectedProfileIdNow() }
                 }
