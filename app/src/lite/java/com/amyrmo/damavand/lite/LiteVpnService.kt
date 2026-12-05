@@ -1234,9 +1234,18 @@ class LiteVpnService : VpnService() {
         if (autoMode) {
             try {
                 val profiles = ProfileRepository(applicationContext).loadProfiles()
+                // buildAutoSelect skips members the core would reject
+                // (bad UUID, plaintext VLESS/Trojan, unbuildable...):
+                // only the tags really present in the config are
+                // members, or the loop selects, pins and shows a
+                // server that does not exist in the core.
+                val builtTags = runCatching {
+                    val outs = JSONObject(cfg).getJSONArray("outbounds")
+                    (0 until outs.length()).mapNotNull { outs.optJSONObject(it)?.optString("tag") }.toSet()
+                }.getOrDefault(emptySet())
                 val memberProfiles = links.mapIndexedNotNull { i, link ->
                     profiles.firstOrNull { it.link == link }?.id?.let { "proxy@$i" to it }
-                }.toMap()
+                }.filter { (tag, _) -> builtTags.isEmpty() || tag in builtTags }.toMap()
                 // 1.0.12: every member of one subscription shares its
                 // name, so "AMYR -> AMYR" in the failover log hides
                 // which server actually failed. When a name repeats
