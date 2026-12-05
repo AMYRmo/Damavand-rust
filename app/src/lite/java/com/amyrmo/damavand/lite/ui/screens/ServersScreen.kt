@@ -367,7 +367,7 @@ fun ServersScreen(
         // 1.0.7 (U-9): the old formula counted the chips row but NOT
         // the provider card — the target landed one row too high
         // whenever the selected group was a subscription.
-        val providerShown = if (subscriptions.any { it.url == group.key }) 1 else 0
+        val providerShown = if (subscriptions.any { it.id == group.key }) 1 else 0
         val target = 2 + banner + chains.size + 1 + providerShown + autoShown + rowPos
         scope.launch {
             // 1.0.7 (U-9): the old delay(150) guessed when the async
@@ -726,7 +726,7 @@ fun ServersScreen(
                             when (entry) {
                                 is GroupChipEntry.Group -> {
                                     val group = entry.group
-                                    val isSub = subscriptions.any { it.url == group.key }
+                                    val isSub = subscriptions.any { it.id == group.key }
                                     var chipMenuOpen by remember { mutableStateOf(false) }
                                     Box {
                                         GroupChip(
@@ -750,7 +750,7 @@ fun ServersScreen(
                                                 onDismissRequest = { chipMenuOpen = false }
                                             ) {
                                                 // Groups have nothing to fetch — no Update item.
-                                                val groupSub = subscriptions.firstOrNull { it.url == group.key }
+                                                val groupSub = subscriptions.firstOrNull { it.id == group.key }
                                                 if (groupSub?.isGroup != true) {
                                                     MenuActionItem(
                                                         labelRes = R.string.subs_update,
