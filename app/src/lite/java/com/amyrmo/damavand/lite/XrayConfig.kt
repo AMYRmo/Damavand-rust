@@ -639,7 +639,11 @@ object XrayConfig {
                 val vmessAddr = j.optString("add")
                 val vmessPort = j.optInt("port", 0).takeIf { it != 0 }
                     ?: j.optString("port").toIntOrNull() ?: 0
-                if (vmessAddr.isEmpty() || vmessPort == 0) return null
+                // 1.0.16 (audit B3): the old gate only rejected 0 —
+                // a port like 99999 imported fine and the core
+                // rejected the whole config at start ("must fit in
+                // u16"), killing an Auto group from one bad member.
+                if (vmessAddr.isEmpty() || vmessPort !in 1..65535) return null
                 // 1.0.7 (C-10): an empty id is a dead profile — the
                 // core rejects it at connect time, so reject it at
                 // import instead (same gate as the generic branch).
@@ -649,8 +653,10 @@ object XrayConfig {
                     addr = vmessAddr,
                     port = vmessPort,
                     id = j.optString("id"),
-                    net = vmessNet,
-                    tls = j.optString("tls"),
+                    // 1.0.16 (audit B6/W9): same h2→xhttp remap and
+                    // security lowercasing as the URI branch above.
+                    net = if (vmessNet.equals("h2", ignoreCase = true)) "xhttp" else vmessNet,
+                    tls = j.optString("tls").lowercase(),
                     sni = j.optString("sni").ifEmpty { j.optString("host") },
                     // 1.0.8 (PattNG VmessFmt): for gRPC/KCP the JSON
                     // path/host ARE the service name/seed/authority —
@@ -766,7 +772,10 @@ object XrayConfig {
             // legitimately run without auth.
             if (proto in setOf("vless", "vmess", "trojan", "wg") && user.isEmpty()) return null
             val q = parseQuery(query)
-            val type = q["type"] ?: "tcp"
+            // 1.0.16 (audit B6): the checker removed network "h2"
+            // ("use xhttp instead") — a link carrying type=h2 built
+            // a config the core rejects. Remap it at parse time.
+            val type = (q["type"] ?: "tcp").let { if (it.equals("h2", ignoreCase = true)) "xhttp" else it }
             // 1.0.6 (PattNG P76, MasqueFmt): MASQUE forces TLS +
             // network "masque"; alpn defaults to h3 and must be
             // exactly h2 or h3 (anything else rejects the link).
@@ -782,7 +791,10 @@ object XrayConfig {
                 // trojan-gfw shape omit security= — but a Trojan server
                 // IS a TLS server, so a missing value must mean TLS,
                 // not plaintext.
-                tls = q["security"] ?: if (proto == "trojan" || proto == "masque") "tls" else "",
+                // 1.0.16 (audit W9): security= is case-sensitive
+                // downstream ("TLS" was treated as plaintext) —
+                // lowercase it once here.
+                tls = q["security"]?.lowercase() ?: if (proto == "trojan" || proto == "masque") "tls" else "",
                 sni = q["sni"] ?: q["host"] ?: "",
                 path = q["path"] ?: "",
                 host = q["host"] ?: "",
@@ -954,7 +966,11 @@ object XrayConfig {
     /** 1.0.9: a bare "null" string is never a real value — some
      * panels write it for an unset field (e.g. `fp=null`), and the
      * core rejects that fingerprint outright. */
-    private fun cleanNull(s: String): String = if (s == "null") "" else s
+    // 1.0.16 (audit M1): panels also write "Null"/"NULL"/" null " —
+    // only the exact lowercase "null" was stripped, the rest was
+    // emitted (e.g. fingerprint "Null") and the core rejected it.
+    private fun cleanNull(s: String): String =
+        if (s.trim().equals("null", ignoreCase = true)) "" else s
 
     private fun parseQuery(query: String): Map<String, String> =
         query.split("&").mapNotNull {
@@ -1029,14 +1045,16 @@ object XrayConfig {
         // fields for a WS/TLS server — or an imported SS-over-WS
         // link is silently downgraded to plaintext TCP.
         val q = parseQuery(ssQuery)
-        val ssNet = (q["type"] ?: "tcp").lowercase()
+        // 1.0.16 (audit B6/W9): same h2→xhttp remap and security
+        // lowercasing as the generic URI branch above.
+        val ssNet = (q["type"] ?: "tcp").lowercase().let { if (it == "h2") "xhttp" else it }
         return Parsed(
             proto = "ss",
             addr = addr,
             port = port,
             id = "$method:$password",
             net = ssNet,
-            tls = q["security"] ?: "",
+            tls = q["security"]?.lowercase() ?: "",
             sni = q["sni"] ?: q["host"] ?: "",
             path = q["path"] ?: "",
             host = q["host"] ?: "",
@@ -1175,7 +1193,11 @@ object XrayConfig {
             // and Fragment did nothing. Fragmentation here is a TCP
             // finalmask: packets "tlshello", length/delay ranges
             // (infra/conf/transport_finalmask.go, FragmentMask).
-            if (settings.fragmentEnabled) {
+            // 1.0.16 (audit B7): the TCP tlshello fragment mask was
+            // added for every transport — the checker rejects
+            // finalmask.tcp on KCP/MASQUE ("requires a TCP TLS/
+            // REALITY carrier"). Only TCP-based transports get it.
+            if (settings.fragmentEnabled && net in setOf("tcp", "ws", "httpupgrade", "xhttp", "splithttp", "grpc")) {
                 tcpMasks += buildJsonObject {
                     put("type", "fragment")
                     putJsonObject("settings") {
@@ -1249,7 +1271,14 @@ object XrayConfig {
                 "xhttp", "splithttp" -> putJsonObject("xhttpSettings") {
                     put("path", p.path.ifEmpty { "/" })
                     put("host", p.host.ifEmpty { p.sni.ifEmpty { p.addr } })
-                    put("mode", p.xhttpMode.ifEmpty { "auto" })
+                    // 1.0.16 (audit M2): the mode was emitted
+                    // verbatim — a typo like "packet" killed the
+                    // whole XHTTP settings (checker allowlist:
+                    // auto, packet-up, stream-up, stream-one).
+                    // Anything else falls back to "auto".
+                    put("mode", p.xhttpMode.ifEmpty { "auto" }.lowercase().takeIf {
+                        it in setOf("auto", "packet-up", "stream-up", "stream-one")
+                    } ?: "auto")
                     p.xhttpExtra.takeIf { it.isNotBlank() }?.let { raw ->
                         (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject)
                             ?.let { extra ->
@@ -1357,10 +1386,14 @@ object XrayConfig {
                                 }
                             }
                     }
-                    if (p.id.isNotEmpty() || p.masqueWarpPublicKey.isNotEmpty()) {
+                    // 1.0.16 (audit M6): the old OR-guard emitted
+                    // warp with an empty privateKey when only the
+                    // public key was set. A private key is required
+                    // — no warp block without one, no empty publicKey.
+                    if (p.id.isNotEmpty()) {
                         putJsonObject("warp") {
                             put("privateKey", p.id)
-                            put("publicKey", p.masqueWarpPublicKey)
+                            if (p.masqueWarpPublicKey.isNotEmpty()) put("publicKey", p.masqueWarpPublicKey)
                             putJsonArray("address") {
                                 masqueLocalAddresses(p, settings).forEach { add(JsonPrimitive(it)) }
                             }
@@ -1437,6 +1470,13 @@ object XrayConfig {
         dialerProxy: String? = null,
         settings: XraySettings = XraySettings(),
     ): JsonObject? {
+        // 1.0.16 (audit W1): the 1.0.9 validator only guarded Auto —
+        // a single/chain profile carrying a value the core rejects
+        // (bad UUID, VMess security, empty Hy2 auth / Reality key /
+        // WG key, bad SS method) built a config that failed at core
+        // start. Refuse the build here so every path reports it
+        // instead; buildAutoSelect already skips such members.
+        coreRejectReason(p)?.let { return null }
         // Rust: the checker rejects plaintext VLESS/Trojan to a public
         // server (IP or public-suffix domain — see
         // isPlaintextServerExempt). Refuse the build so the caller
@@ -1706,10 +1746,20 @@ object XrayConfig {
                         put("mtu", if (RUST_CORE) it.coerceIn(1280, 1420) else it)
                     }
                     if (p.wgReserved.isNotEmpty()) {
-                        putJsonArray("reserved") {
-                            p.wgReserved.split(",")
-                                .mapNotNull { it.trim().toIntOrNull() }
-                                .forEach { add(JsonPrimitive(it)) }
+                        // 1.0.16 (audit M7): WireGuard expects
+                        // exactly 3 reserved bytes in 0..255 — an
+                        // out-of-range or short list was emitted
+                        // verbatim and risked a core reject. Drop
+                        // the key (with a log line) instead.
+                        val reserved = p.wgReserved.split(",")
+                            .mapNotNull { it.trim().toIntOrNull() }
+                            .filter { it in 0..255 }
+                        if (reserved.size == 3) {
+                            putJsonArray("reserved") {
+                                reserved.forEach { add(JsonPrimitive(it)) }
+                            }
+                        } else {
+                            AppLog.w("XrayConfig", "WireGuard reserved must be 3 bytes 0..255, dropping: ${p.wgReserved}")
                         }
                     }
                     // 1.0.8 (PattNG WireguardFmt): remote DNS — bare
@@ -1892,17 +1942,44 @@ object XrayConfig {
 
     private val VMESS_AEAD_SECURITIES = setOf("auto", "aes-128-gcm", "chacha20-poly1305")
 
+    // Shadowsocks methods the rust core accepts (checker error text,
+    // verified 1.0.16): the 2022-blake3 set, the two AES-GCMs and the
+    // two ChaCha variants — plus Xray's chacha20-ietf alias.
+    private val SS_METHODS = setOf(
+        "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+        "2022-blake3-chacha20-poly1305", "aes-128-gcm", "aes-256-gcm",
+        "chacha20-poly1305", "xchacha20-poly1305", "chacha20-ietf-poly1305",
+    )
+
     private fun coreRejectReason(p: Parsed): String? = when (p.proto) {
         "vless", "vmess" -> when {
             !isValidUuid(p.id) -> "invalid UUID"
             p.proto == "vmess" && p.vmessSecurity.ifEmpty { "auto" }.lowercase() !in VMESS_AEAD_SECURITIES ->
                 "unsupported VMess security '${p.vmessSecurity}'"
+            // 1.0.16 (audit B5): a REALITY link without pbk emits
+            // "publicKey": "" and the core rejects the outbound.
+            p.tls == "reality" && p.realityPublicKey.isEmpty() -> "empty Reality public key"
+            // 1.0.16 (audit B3): belt-and-braces with the parse gate.
+            p.proto == "vmess" && p.port !in 1..65535 -> "invalid VMess port ${p.port}"
             else -> null
         }
+        // 1.0.16 (audit B5): same Reality check for Trojan.
+        "trojan" -> if (p.tls == "reality" && p.realityPublicKey.isEmpty()) "empty Reality public key" else null
         // The core requires Hysteria auth (checker: "Hysteria
         // requires authentication"); a Hy2 link with no password
         // can never connect through it.
         "hysteria2" -> if (p.id.isEmpty()) "empty Hysteria auth" else null
+        // 1.0.16 (audit B4/W7): an empty WG address array or peer
+        // key, and any SS method outside the core's list, are
+        // rejected at outbound build.
+        "wg" -> when {
+            p.wgPublicKey.isEmpty() -> "empty WireGuard public key"
+            p.wgAddress.split(",").none { it.isNotBlank() } -> "empty WireGuard address"
+            else -> null
+        }
+        "ss" -> if (p.id.substringBefore(":").lowercase() !in SS_METHODS) {
+            "unsupported Shadowsocks method '${p.id.substringBefore(":")}'"
+        } else null
         else -> null
     }
 
@@ -2291,6 +2368,13 @@ object XrayConfig {
         // Null for single / chain / Aether configs.
         balancer: JsonObject? = null,
     ): String? {
+        // 1.0.16 (audit W8): with TUN off, the local proxy off and no
+        // Aether extra inbounds, the config would carry an empty
+        // "inbounds" array — the core starts with nothing listening
+        // and the connect "succeeds" with zero traffic. Refuse the
+        // build; the service forces the local proxy on for real
+        // connects, so only a dead combination reaches here.
+        if (!settings.tunMode && !settings.localProxyEnabled && extraInbounds.isEmpty()) return null
         val json = buildJsonObject {
             val logLevel = settings.coreLogLevel.takeIf {
                 it in setOf("debug", "info", "warning", "error", "none")
@@ -2532,6 +2616,15 @@ object XrayConfig {
                     if (settings.routeOnly && settings.routingMode != "global") {
                         add(buildJsonObject {
                             put("type", "field")
+                            // 1.0.16 (audit B1): a rule with no
+                            // condition is refused by the rust checker
+                            // ("no effective fields") — the same
+                            // network match-everything condition as
+                            // the balancer catch-all below.
+                            putJsonArray("network") {
+                                add(JsonPrimitive("tcp"))
+                                add(JsonPrimitive("udp"))
+                            }
                             put("outboundTag", "direct")
                         })
                     }
