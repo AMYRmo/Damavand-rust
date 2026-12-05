@@ -1,5 +1,6 @@
 package com.amyrmo.damavand.lite
 
+import android.os.SystemClock
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -28,6 +29,14 @@ import java.net.Socket
  * The 5 s timeout is kept (not ZedSecure's 2.5 s): his network has
  * shown live pings over 4 s, and a shorter timeout would drop
  * slow-but-alive servers from the list.
+ *
+ * 1.0.17 (audit W21, Amir: "پینگ ها رو واقعی کن"): DNS resolution
+ * used to run INSIDE the measured time — the timer started before
+ * resolveTarget, so a slow mobile DNS lookup (seconds on his
+ * network) inflated the number and the row showed DNS + TCP, not
+ * the server's latency. The address is resolved BEFORE the timer
+ * now, and the clock is elapsedRealtime (immune to wall-clock
+ * jumps) instead of currentTimeMillis.
  */
 object PingTester {
 
@@ -43,13 +52,14 @@ object PingTester {
 
     fun ping(profile: Profile, preferIpv6: Boolean = false): Long {
         val parsed = XrayConfig.parse(profile.link) ?: return -1
-        val t0 = System.currentTimeMillis()
+        // 1.0.17 (W21): resolve BEFORE the timer — see the class doc.
+        val target = runCatching { resolveTarget(parsed.addr, preferIpv6) }.getOrNull() ?: return -1
+        val t0 = SystemClock.elapsedRealtime()
         return try {
-            val target = resolveTarget(parsed.addr, preferIpv6)
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(target, parsed.port), TIMEOUT_MS)
             }
-            System.currentTimeMillis() - t0
+            SystemClock.elapsedRealtime() - t0
         } catch (_: Exception) {
             -1
         }
