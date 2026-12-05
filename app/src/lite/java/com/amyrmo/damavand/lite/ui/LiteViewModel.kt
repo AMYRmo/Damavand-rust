@@ -55,6 +55,7 @@ import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -598,6 +599,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     // stopped. Set on the main thread (all entry points run there).
     private var testJob: Job? = null
 
+    // The running real-ping sweep (testAllRealPing), if any. It drives
+    // the process-wide XrayController — every profile it tests starts
+    // a core (which stops the running one) and stops it afterwards —
+    // so it must be finished before the VPN service starts its own
+    // core, or the sweep kills the freshly connected tunnel.
+    private var realPingJob: Job? = null
+
     /** Cancel a running test-all / real-test-all (3.2.18, #62). */
     fun cancelTestAll() {
         testJob?.cancel()
@@ -883,6 +891,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // a second tap in the same frame already sees it.
         _connection.update { it.copy(state = ConnState.CONNECTING, detail = "") }
         viewModelScope.launch {
+            // Stop a real-ping sweep first (and wait for its finally,
+            // which stops its test core): otherwise its next profile
+            // restarts XrayController and its finally stops it —
+            // tearing down the core the service just connected with.
+            realPingJob?.takeIf { it.isActive }?.cancelAndJoin()
             val kill = settings.killSwitchNow()
             val testUrl = settings.testUrlNow()
             val intent = Intent(context, LiteVpnService::class.java).apply {
@@ -1329,6 +1342,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        realPingJob = testJob
     }
 
     /** One real tunnel test: fetch the test URL through this profile. */
