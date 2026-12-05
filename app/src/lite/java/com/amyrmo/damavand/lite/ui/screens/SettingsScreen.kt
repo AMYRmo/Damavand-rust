@@ -991,7 +991,7 @@ fun SettingsScreen(
         val (titleRes, descRes, initial, onSave) = when (field) {
             "dns" -> Quadruple(
                 R.string.dns_title, R.string.dns_desc, dnsServers,
-                { v: String -> vm.setDnsServers(v) }
+                { v: String -> vm.setDnsServers(v); true }
             )
             "socks_port" -> Quadruple(
                 R.string.socks_port_title, R.string.socks_port_desc, socksPort,
@@ -1000,26 +1000,28 @@ fun SettingsScreen(
                     // listener must not share a port — refuse and say why.
                     if (v.toIntOrNull() != null && v.toIntOrNull() == aetherListenPort.toIntOrNull()) {
                         AppNotificationManager.show(context.getString(R.string.aether_port_clash))
+                        false
                     } else {
                         vm.setSocksPort(v)
+                        true
                     }
                 }
             )
             "socks_user" -> Quadruple(
                 R.string.socks_user_title, R.string.socks_user_desc, socksUser,
-                { v: String -> vm.setSocksUser(v) }
+                { v: String -> vm.setSocksUser(v); true }
             )
             "socks_pass" -> Quadruple(
                 R.string.socks_pass_title, R.string.socks_pass_desc, socksPass,
-                { v: String -> vm.setSocksPass(v) }
+                { v: String -> vm.setSocksPass(v); true }
             )
             "mtu" -> Quadruple(
                 R.string.mtu_title, R.string.mtu_desc, mtu,
-                { v: String -> vm.setMtu(v) }
+                { v: String -> vm.setMtu(v); true }
             )
             "iface_addr" -> Quadruple(
                 R.string.iface_addr_title, R.string.iface_addr_desc, ifaceAddr,
-                { v: String -> vm.setIfaceAddr(v) }
+                { v: String -> vm.setIfaceAddr(v); true }
             )
             "aether_listen_port" -> Quadruple(
                 R.string.aether_listen_port_title, R.string.aether_listen_port_desc, aetherListenPort,
@@ -1028,38 +1030,40 @@ fun SettingsScreen(
                     // inbound must not share a port — refuse and say why.
                     if (v.toIntOrNull() != null && v.toIntOrNull() == socksPort.toIntOrNull()) {
                         AppNotificationManager.show(context.getString(R.string.aether_port_clash))
+                        false
                     } else {
                         vm.setAetherListenPort(v)
+                        true
                     }
                 }
             )
             "domestic_dns" -> Quadruple(
                 R.string.domestic_dns_title, R.string.domestic_dns_desc, domesticDns,
-                { v: String -> vm.setDomesticDns(v) }
+                { v: String -> vm.setDomesticDns(v); true }
             )
             "dns_hosts" -> Quadruple(
                 R.string.dns_hosts_title, R.string.dns_hosts_desc, dnsHosts,
-                { v: String -> vm.setDnsHosts(v) }
+                { v: String -> vm.setDnsHosts(v); true }
             )
             "mux_concurrency" -> Quadruple(
                 R.string.mux_concurrency_title, R.string.mux_concurrency_desc, muxConcurrency,
-                { v: String -> vm.setMuxConcurrency(v) }
+                { v: String -> vm.setMuxConcurrency(v); true }
             )
             "mux_xudp_concurrency" -> Quadruple(
                 R.string.mux_xudp_concurrency_title, R.string.mux_xudp_concurrency_desc, muxXudpConcurrency,
-                { v: String -> vm.setMuxXudpConcurrency(v) }
+                { v: String -> vm.setMuxXudpConcurrency(v); true }
             )
             "real_ping_concurrency" -> Quadruple(
                 R.string.real_ping_concurrency_title, R.string.real_ping_concurrency_desc, realPingConcurrency,
-                { v: String -> vm.setRealPingConcurrency(v) }
+                { v: String -> vm.setRealPingConcurrency(v); true }
             )
             "ip_api_url" -> Quadruple(
                 R.string.ip_api_url_title, R.string.ip_api_url_desc, ipApiUrl,
-                { v: String -> vm.setIpApiUrl(v) }
+                { v: String -> vm.setIpApiUrl(v); true }
             )
             "hev_rw_timeout" -> Quadruple(
                 R.string.hev_rw_timeout_title, R.string.hev_rw_timeout_desc, hevRwTimeout,
-                { v: String -> vm.setHevRwTimeout(v) }
+                { v: String -> vm.setHevRwTimeout(v); true }
             )
             "auto_probe_url" -> Quadruple(
                 R.string.auto_probe_url_title, R.string.auto_probe_url_desc,
@@ -1068,11 +1072,11 @@ fun SettingsScreen(
                 // looked empty. Show the effective URL; saving stores
                 // it as an explicit override (same behaviour).
                 autoProbeUrl.ifBlank { AutoSelect.DEFAULT_PROBE_URL },
-                { v: String -> vm.setAutoProbeUrl(v) }
+                { v: String -> vm.setAutoProbeUrl(v); true }
             )
             else -> Quadruple(
                 R.string.test_url_title, R.string.test_url_desc, testUrl,
-                { v: String -> vm.setTestUrl(v) }
+                { v: String -> vm.setTestUrl(v); true }
             )
         }
         // Numeric fields: the ranges SettingsStore clamps to, so an
@@ -1091,10 +1095,32 @@ fun SettingsScreen(
             descRes = descRes,
             initial = initial,
             numericRange = numericRange,
+            // 1.0.16 (audit UI-27): blank is a legitimate stored state
+            // for the auth/DNS/hosts/probe-URL fields (and the HEV
+            // timeout, which falls back to 300/60) — without this the
+            // Save button stayed greyed out and they could never be
+            // cleared.
+            allowBlank = field in setOf(
+                "socks_user", "socks_pass", "domestic_dns", "dns_hosts",
+                "auto_probe_url", "hev_rw_timeout",
+            ),
+            // 1.0.16 (audit UI-30): the HEV timeout takes "N" or
+            // "N,M" with each part in 1..86400 (HevTunCore
+            // .parseRwTimeout) — an arbitrary string saved fine while
+            // the core silently ran 300/60.
+            customValid = if (field == "hev_rw_timeout") {
+                { v ->
+                    v.isBlank() || v.split(',').map { it.trim() }.filter { it.isNotEmpty() }.let { parts ->
+                        parts.size in 1..2 && parts.all { p -> p.toIntOrNull()?.let { it in 1..86400 } == true }
+                    }
+                }
+            } else null,
             onDismiss = { editField = null },
+            // 1.0.16 (audit UI-28): a refused save (port clash) used
+            // to close the dialog anyway — stay open when it returns
+            // false, so the user can fix the value in place.
             onSave = { v ->
-                onSave(v)
-                editField = null
+                if (onSave(v)) editField = null
             }
         )
     }
@@ -1137,7 +1163,9 @@ private data class Quadruple(
     val titleRes: Int,
     val descRes: Int,
     val initial: String,
-    val onSave: (String) -> Unit
+    // 1.0.16 (audit UI-28): the save reports whether it took — a
+    // refused save (port clash) keeps the dialog open.
+    val onSave: (String) -> Boolean
 )
 
 @Composable
@@ -1146,12 +1174,17 @@ private fun TextEditDialog(
     descRes: Int,
     initial: String,
     numericRange: IntRange? = null,
+    allowBlank: Boolean = false,
+    customValid: ((String) -> Boolean)? = null,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
     var value by remember { mutableStateOf(initial) }
-    val valid = value.isNotBlank() &&
-        (numericRange == null || value.trim().toIntOrNull()?.let { it in numericRange } == true)
+    // 1.0.16 (audit UI-27/UI-30): see the call site — blank is allowed
+    // for the clearable fields, and hev_rw_timeout has its own shape.
+    val valid = (allowBlank || value.isNotBlank()) &&
+        (numericRange == null || value.trim().toIntOrNull()?.let { it in numericRange } == true) &&
+        (customValid?.invoke(value) ?: true)
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -1588,7 +1621,11 @@ private fun SwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            // 1.0.16 (audit UI-39): only the Switch itself toggled —
+            // tapping the row's title/description did nothing, unlike
+            // every other settings row.
+            .clickable(enabled = enabled) { onCheckedChange(!checked) },
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -1660,7 +1697,10 @@ private fun AccentPaletteRow(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             for (palette in AccentPalettes.all) {
-                val selected = palette.id == selectedId
+                // 1.0.16 (audit UI-29): on a fresh install the stored
+                // id is "" while the app is visibly Damavand Red — no
+                // dot showed selected. "" means the damavand palette.
+                val selected = palette.id == selectedId || (selectedId.isEmpty() && palette.id == "damavand")
                 Box(
                     modifier = Modifier
                         .size(36.dp)
