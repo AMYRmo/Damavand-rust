@@ -646,7 +646,7 @@ internal fun GrpcXhttpFields(ctx: EditorCtx) {
             selected = f("mode").ifEmpty { "gun" },
             onSelect = { setF("mode", it) }
         )
-    } else if (f("net") == "xhttp") {
+    } else if (f("net") == "xhttp" || f("net") == "splithttp") {
         ManualCycleRow(
             labelRes = R.string.manual_xhttp_mode,
             options = listOf("auto", "packet-up", "stream-up", "stream-one"),
