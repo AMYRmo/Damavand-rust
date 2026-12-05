@@ -50,6 +50,8 @@ import com.amyrmo.damavand.lite.Subscription
 import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.XrayController
 import com.amyrmo.damavand.lite.ui.screens.SortMode
+import com.amyrmo.damavand.lite.ui.theme.AccentPalettes
+import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -742,6 +744,22 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // 1.0.7 (D-1): keep the root-mode cache warm (see isRootModeNow).
         viewModelScope.launch {
             settings.rootMode.collect { rootModeCache = it }
+        }
+        // 1.0.11: apply the accent palette HERE, the moment the stored
+        // pick changes — not only from MainActivity's SideEffect. The
+        // pick itself is saved (the ✓ in Settings proves the flow
+        // emits), but on 1.0.10 the colour never reached the screens:
+        // both home interfaces — and even Settings' own accent-coloured
+        // values — stayed Damavand Red after picking mint, then blue.
+        // Collecting the flow in the ViewModel applies the palette the
+        // instant it is tapped, on every screen, with no composition
+        // timing in between; the SideEffect in MainActivity stays as
+        // a second, idempotent application.
+        viewModelScope.launch {
+            settings.accentPalette.collect {
+                LiteColors.applyPalette(AccentPalettes.byId(it))
+                AppLog.i("LiteViewModel", "Accent palette applied: $it")
+            }
         }
         // 1.0.7 (U-11): six disk reads ran on the main thread at
         // launch (one JSON file each) — a launch freeze. Load them
