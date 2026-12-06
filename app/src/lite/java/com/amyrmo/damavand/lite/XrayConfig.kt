@@ -2027,17 +2027,14 @@ object XrayConfig {
     }
 
     /**
-     * Auto-select config (3.2.8, Damavand/ZedSecure-faithful) — a port
-     * of Damavand's XrayJsonBuilder.buildAutoSelect/autoSelectGroup,
-     * re-shaped for xray-rust: one outbound per member link (tags
-     * proxy@0..N) + one routing balancer group, tag "proxy", strategy
-     * leastPing, with a catch-all rule sending unmatched traffic to
-     * the group. There is no "autoselect" protocol in xray-rust — the
-     * ZedSecure policy (probe every 30 s, sweep every 10 min, switch
-     * only when clearly faster or on failure) runs app-side in
-     * AutoSelect.kt and pins the winner with
-     * setOutboundSelectorOverride; [tuning] and [initialTag] are
-     * consumed by that loop, not by this config. Routing rules keep
+     * Auto-select config (DMcore, Damavand/ZedSecure-faithful) — a port
+     * of Damavand's XrayJsonBuilder.buildAutoSelect/autoSelectGroup:
+     * one outbound per member link (tags proxy@0..N) plus the group
+     * outbound itself, tag "proxy", protocol "autoselect", first in
+     * the list so unmatched traffic falls through to it. The policy
+     * (probe every 30 s, sweep every 10 min, switch only when clearly
+     * faster or on failure) runs inside DMcore; [tuning] and
+     * [initialTag] go into the group settings. Routing rules keep
      * pointing at "proxy" and never learn a group exists. Returns null
      * when fewer than two members survive (the caller falls back to a
      * direct connect) or when a member link does not parse.
@@ -2080,19 +2077,30 @@ object XrayConfig {
         if (members.size < 2) return null
         val tags = members.map { it.first }
         val memberOutbounds = members.map { it.second }
-        // Rust variant: no "autoselect" protocol exists in xray-rust —
-        // the group is a routing balancer (leastPing fallback) and the
-        // ZedSecure policy runs app-side (AutoSelect.kt), pinning the
-        // winner with setOutboundSelectorOverride. The tuning values
-        // (probe URL, intervals, switch margin) are consumed by that
-        // loop, not the config; the remembered pick (initialTag) is
-        // applied by the loop as the first override after start.
-        val balancer = buildJsonObject {
+        // DMcore: the group is an "autoselect" outbound and the policy
+        // (probe schedule, scoring, switch hysteresis) runs inside the
+        // core, exactly like ZedSecure's Go core. The app only reads
+        // the status JSON and pins (AutoSelect.kt). The group outbound
+        // comes first so unmatched traffic falls through to it.
+        val group = buildJsonObject {
             put("tag", "proxy")
-            putJsonArray("selector") { tags.forEach { add(JsonPrimitive(it)) } }
-            putJsonObject("strategy") { put("type", "leastPing") }
+            put("protocol", "autoselect")
+            putJsonObject("settings") {
+                putJsonArray("outbounds") { tags.forEach { add(JsonPrimitive(it)) } }
+                val probe = tuning.probeUrl.ifBlank { AutoSelect.DEFAULT_PROBE_URL }
+                put("probeURL", probe)
+                if (probe != "https://cp.cloudflare.com/generate_204") {
+                    put("fallbackProbeURL", "https://cp.cloudflare.com/generate_204")
+                }
+                put("probeTimeout", "${tuning.probeTimeoutSec.coerceIn(2, 20)}s")
+                put("activeInterval", "${tuning.activeIntervalSec.coerceIn(10, 600)}s")
+                put("sweepInterval", "${tuning.sweepIntervalMin.coerceIn(1, 120)}m")
+                put("switchRatio", tuning.switchMarginPercent.coerceIn(5, 90) / 100.0)
+                put("retry", tuning.retry)
+                if (initialTag != null && initialTag in tags) put("initial", initialTag)
+            }
         }
-        return assemble(memberOutbounds, socksPort, geoAvailable, settings, balancer = balancer)
+        return assemble(listOf(group) + memberOutbounds, socksPort, geoAvailable, settings)
     }
 
     /**
