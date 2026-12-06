@@ -878,7 +878,7 @@ fun SettingsScreen(
                 titleRes = R.string.about_core,
                 desc = null,
                 // 1.0.5: the variant runs the Rust core, not Go Xray.
-                trailing = if (XrayConfig.RUST_CORE) "Xray-rust" else "Xray"
+                trailing = if (XrayConfig.RUST_CORE) "DMcore" else "Xray"
             )
             GroupDivider()
             val context = LocalContext.current
