@@ -886,9 +886,6 @@ class LiteVpnService : VpnService() {
                 winner = chosen
             }
             if (winner == null) {
-                // 1.0.18: try every profile, not just the 10 fastest
-                // (see tryFallback — the 2026-12-05 log showed all 10
-                // failing the same way while other members worked).
                 winner = tryFallback(chosen.toSet(), testUrl, gen)
                 if (!sessionLive(gen)) return
             }
@@ -906,17 +903,13 @@ class LiteVpnService : VpnService() {
     }
 
     /**
-     * 1.0.18 (log 2026-12-05 19:17): the old fallback stopped after
-     * the 10 fastest-pinged profiles — and on this network all 10
-     * failed the tunnel test the same way (the operator kills TLS
-     * to Cloudflare IPs while plain TCP connects), so the connect
-     * ended with "Server did not respond" while working members
-     * existed further down the list (Auto proves it: its sessions
-     * carry traffic on other members). Try EVERY non-Aether profile
-     * now, ping-ranked with never-tested last — realTest still vets
-     * each one before it wins. Returns the winner link, or null when
-     * nothing won or the session died (the caller re-checks
-     * sessionLive before showing an error).
+     * Fallback after the chosen server fails its tunnel test: try
+     * the 10 fastest-pinged other profiles, ping-ranked with
+     * never-tested last — realTest still vets each one before it
+     * wins. Returns the winner link, or null when nothing won or
+     * the session died (the caller re-checks sessionLive before
+     * showing an error). (Trying every profile was built as 1.0.18
+     * and rejected by Amir on 2026-12-05 — do not re-add it.)
      */
     private fun tryFallback(exclude: Set<String>, testUrl: String, gen: Int): List<String>? {
         // 1.0.16 (audit W10): untested profiles are included, sorted
@@ -924,6 +917,7 @@ class LiteVpnService : VpnService() {
         val fallback = ProfileRepository(applicationContext).loadProfiles()
             .filter { !it.isAether && it.link !in exclude }
             .sortedBy { if (it.lastPingMs > 0) it.lastPingMs else Long.MAX_VALUE }
+            .take(10)
             .map { it.link }
         for ((index, candidate) in fallback.withIndex()) {
             if (!sessionLive(gen)) return null
@@ -1836,32 +1830,15 @@ class LiteVpnService : VpnService() {
                         // HTTPS fetch through the tunnel, so its ms must
                         // never become the displayed ping — it only fills
                         // in when the profile has no tested ping yet.
-                        // Rust variant (Auto): a probe with no outbound tag
-                    // goes through the core's DEFAULT outbound — in an
-                    // Auto config that is the first member (proxy@N),
-                    // not the group, and selector overrides are
-                    // bypassed. Probe the member the loop selected, so
-                    // the verdict below (and noteTunnelProbe) is about
-                    // the server actually carrying the traffic.
-                    val autoTag = if (autoMode && autoSessionActive) {
-                        AutoSelect.session.value?.status?.selected?.takeIf { it.isNotEmpty() }
-                    } else {
-                        null
-                    }
-                    val probe = if (autoTag != null) {
-                        XrayController.probeOutbound(currentTestUrl, 5_000, autoTag)
+                        // DMcore (Auto): probe through the group outbound
+                    // itself, so the verdict is about the tunnel as
+                    // users see it — the core fails over inside the
+                    // probe dial if the selected member is dead.
+                    val probe = if (autoMode && autoSessionActive) {
+                        XrayController.probeOutbound(currentTestUrl, 5_000, "proxy")
                     } else {
                         XrayController.measureDelay(currentTestUrl)
                     }
-                        // Rust variant (Auto): feed the tunnel probe into
-                        // the policy loop as real-traffic evidence — a
-                        // failed probe counts as a hard failure of the
-                        // selected member (the fork's recordOutcome), so
-                        // the loop suspects it after 2 failures and
-                        // fails over before the 3-strike drop below.
-                        if (autoMode && autoSessionActive) {
-                            try { AutoSelect.noteTunnelProbe(probe >= 0) } catch (_: Exception) {}
-                        }
                         if (probe >= 0) {
                             probePingMs = probe
                             if (profilePingMs <= 0) pingMs = probe
