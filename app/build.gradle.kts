@@ -53,10 +53,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     // Keep the unused core .so files (fetched by tools/get-cores.sh so the
     // CI verify step passes) OUT of the APK: the rust variant ships only
     // the xray-rust core (libxray_ffi + libxray_mobile_jni, from
@@ -102,6 +98,12 @@ android {
         }
     }
 }
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.09.00"))
