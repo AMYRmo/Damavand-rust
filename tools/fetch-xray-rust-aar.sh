@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Damavand-rust: fetch the prebuilt xray-rust Android library (AAR) for
-# the pinned stock version and verify it against the release SHA256SUMS.
+# Damavand-rust: fetch the prebuilt DMcore Android library (AAR) for
+# the pinned version and verify it against the release SHA256SUMS.
 # Same pattern as tools/get-cores.sh: download + checksum, never trust
 # an unverified binary. CI runs this; local builds can run it too.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-AAR_VERSION="0.10.1"
-AAR_NAME="xray-rust-mobile-${AAR_VERSION}.aar"
+AAR_VERSION="0.10.1-dmcore.1"
+AAR_NAME="dmcore-mobile-${AAR_VERSION}.aar"
 OUT="$ROOT/app/libs/$AAR_NAME"
-BASE="https://github.com/aimalygin/xray-rust-mobile/releases/download/v${AAR_VERSION}"
+BASE="https://github.com/AMYRmo/DMcore/releases/download/dmcore-v${AAR_VERSION}"
 
 mkdir -p "$ROOT/app/libs"
 TMP="$(mktemp -d)"
