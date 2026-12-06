@@ -11,7 +11,7 @@ import org.xrayrust.mobile.XrayTunInterface
 import java.io.File
 
 /**
- * Thin wrapper over xray-rust (xray-rust-mobile-0.10.1.aar): start/stop
+ * Thin wrapper over DMcore (dmcore-mobile-0.10.1-dmcore.1.aar): start/stop
  * one Xray core. Replaces the Go libv2ray controller (1.0.12 and older).
  *
  * Differences from the Go controller that callers should know:
@@ -118,7 +118,7 @@ object XrayController {
             lastUp = 0L
             true
         } catch (e: Exception) {
-            AppLog.e(TAG, "xray-rust start failed", e)
+            AppLog.e(TAG, "DMcore start failed", e)
             lastError = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
             stopQuietly()
             false
@@ -174,11 +174,24 @@ object XrayController {
         runCatching { core?.probeOutboundUrl(url, timeoutMs = 5_000)?.delayMs ?: -1L }
             .getOrDefault(-1L)
 
-    // ---- Auto-select (rust variant): app-side policy drives the core ----
-    // The Go core's proxy/autoselect outbound does not exist in
-    // xray-rust, so AutoSelect.kt implements the ZedSecure policy here
-    // by reading health/selection snapshots and pinning the winner with
-    // setOutboundSelectorOverride. No core restart on a switch.
+    // ---- Auto-select (DMcore): the policy lives inside the core ----
+    // DMcore carries the autoselect outbound (the ZedSecure policy,
+    // ported to Rust); the app only reads its status JSON, pins a
+    // member, and reports network changes. No core restart on a switch.
+
+    /** Raw autoselect status JSON (array of groups), null when unavailable. */
+    fun autoselectStatusJson(): String? =
+        runCatching { core?.autoselectStatusJson() }.getOrNull()
+
+    /** Pin a group to one member; "" returns to automatic selection. */
+    fun autoselectPin(groupTag: String, memberTag: String): Boolean =
+        runCatching { core?.autoselectPin(groupTag, memberTag) ?: false }
+            .getOrDefault(false)
+
+    /** Tell every autoselect group the network changed. */
+    fun autoselectNetworkChanged() {
+        runCatching { core?.autoselectNetworkChanged() }
+    }
 
     fun outboundHealthSnapshot(): XrayOutboundHealthSnapshot? =
         runCatching { core?.outboundHealthSnapshot() }.getOrNull()
