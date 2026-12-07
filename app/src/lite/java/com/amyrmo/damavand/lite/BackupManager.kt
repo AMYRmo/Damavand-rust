@@ -23,21 +23,19 @@ object BackupManager {
     // export. Callers already run on IO.
     suspend fun exportJson(context: Context): String {
         val filesDir = context.filesDir
+        // 1.0.20: an unparseable live file used to be silently
+        // replaced with an empty array/object, so the export
+        // "succeeded" with a backup that WIPES all data on restore.
+        // Fail the export instead — a missing file is still empty.
         fun read(name: String): JSONArray {
-            return try {
-                val f = File(filesDir, name)
-                if (!f.exists()) JSONArray() else JSONArray(f.readText())
-            } catch (_: Exception) {
-                JSONArray()
-            }
+            val f = File(filesDir, name)
+            if (!f.exists()) return JSONArray()
+            return JSONArray(f.readText())
         }
         fun readObj(name: String): JSONObject {
-            return try {
-                val f = File(filesDir, name)
-                if (!f.exists()) JSONObject() else JSONObject(f.readText())
-            } catch (_: Exception) {
-                JSONObject()
-            }
+            val f = File(filesDir, name)
+            if (!f.exists()) return JSONObject()
+            return JSONObject(f.readText())
         }
         val settings = JSONObject()
         // 1.0.7 (D-1): a DataStore failure must not kill the whole
@@ -45,93 +43,93 @@ object BackupManager {
         // stay out of the bundle.
         runCatching {
             val store = SettingsStore(context)
-            settings.put("kill_switch", store.killSwitchNow())
-            settings.put("auto_connect", store.autoConnectNow())
-            settings.put("battery_saver", store.batterySaverNow())
-            settings.put("sub_auto_update", store.subAutoUpdateNow())
-            settings.put("test_url", store.testUrlNow())
-            settings.put("dns_servers", store.dnsServersNow())
+            runCatching { settings.put("kill_switch", store.killSwitchNow()) }
+            runCatching { settings.put("auto_connect", store.autoConnectNow()) }
+            runCatching { settings.put("battery_saver", store.batterySaverNow()) }
+            runCatching { settings.put("sub_auto_update", store.subAutoUpdateNow()) }
+            runCatching { settings.put("test_url", store.testUrlNow()) }
+            runCatching { settings.put("dns_servers", store.dnsServersNow()) }
             // 3.2.0: every new setting, so a restore is complete.
-            settings.put("socks_port", store.socksPort.first())
-            settings.put("socks_user", store.socksUser.first())
-            settings.put("socks_pass", store.socksPass.first())
-            settings.put("socks_udp", store.socksUdp.first())
-            settings.put("socks_share_lan", store.socksShareLan.first())
-            settings.put("socks_dynamic_port", store.socksDynamicPort.first())
-            settings.put("mtu", store.mtu.first())
-            settings.put("iface_addr", store.ifaceAddr.first())
-            settings.put("http_proxy", store.httpProxy.first())
-            settings.put("fake_dns", store.fakeDns.first())
-            settings.put("local_dns", store.localDns.first())
-            settings.put("route_only", store.routeOnly.first())
-            settings.put("core_loglevel", store.coreLogLevel.first())
-            settings.put("domain_strategy", store.domainStrategy.first())
-            settings.put("mux_concurrency", store.muxConcurrency.first())
-            settings.put("mux_xudp_concurrency", store.muxXudpConcurrency.first())
-            settings.put("mux_xudp_quic", store.muxXudpQuic.first())
-            settings.put("domestic_dns", store.domesticDns.first())
-            settings.put("dns_hosts", store.dnsHosts.first())
-            settings.put("real_ping_concurrency", store.realPingConcurrency.first())
-            settings.put("ip_api_url", store.ipApiUrl.first())
-            settings.put("proxy_only", store.proxyOnly.first())
-            settings.put("show_speed_notif", store.showSpeedNotif.first())
-            settings.put("confirm_delete", store.confirmDelete.first())
-            settings.put("show_all_groups", store.showAllGroups.first())
-            settings.put("language", store.language.first())
-            settings.put("auto_start_boot", store.autoStartBoot.first())
-            settings.put("sub_auto_test", store.subAutoTest.first())
-            settings.put("sub_auto_sort", store.subAutoSort.first())
-            settings.put("sub_auto_remove_invalid", store.subAutoRemoveInvalid.first())
-            settings.put("hev_loglevel", store.hevLogLevel.first())
-            settings.put("hev_rw_timeout", store.hevRwTimeout.first())
+            runCatching { settings.put("socks_port", store.socksPort.first()) }
+            runCatching { settings.put("socks_user", store.socksUser.first()) }
+            runCatching { settings.put("socks_pass", store.socksPass.first()) }
+            runCatching { settings.put("socks_udp", store.socksUdp.first()) }
+            runCatching { settings.put("socks_share_lan", store.socksShareLan.first()) }
+            runCatching { settings.put("socks_dynamic_port", store.socksDynamicPort.first()) }
+            runCatching { settings.put("mtu", store.mtu.first()) }
+            runCatching { settings.put("iface_addr", store.ifaceAddr.first()) }
+            runCatching { settings.put("http_proxy", store.httpProxy.first()) }
+            runCatching { settings.put("fake_dns", store.fakeDns.first()) }
+            runCatching { settings.put("local_dns", store.localDns.first()) }
+            runCatching { settings.put("route_only", store.routeOnly.first()) }
+            runCatching { settings.put("core_loglevel", store.coreLogLevel.first()) }
+            runCatching { settings.put("domain_strategy", store.domainStrategy.first()) }
+            runCatching { settings.put("mux_concurrency", store.muxConcurrency.first()) }
+            runCatching { settings.put("mux_xudp_concurrency", store.muxXudpConcurrency.first()) }
+            runCatching { settings.put("mux_xudp_quic", store.muxXudpQuic.first()) }
+            runCatching { settings.put("domestic_dns", store.domesticDns.first()) }
+            runCatching { settings.put("dns_hosts", store.dnsHosts.first()) }
+            runCatching { settings.put("real_ping_concurrency", store.realPingConcurrency.first()) }
+            runCatching { settings.put("ip_api_url", store.ipApiUrl.first()) }
+            runCatching { settings.put("proxy_only", store.proxyOnly.first()) }
+            runCatching { settings.put("show_speed_notif", store.showSpeedNotif.first()) }
+            runCatching { settings.put("confirm_delete", store.confirmDelete.first()) }
+            runCatching { settings.put("show_all_groups", store.showAllGroups.first()) }
+            runCatching { settings.put("language", store.language.first()) }
+            runCatching { settings.put("auto_start_boot", store.autoStartBoot.first()) }
+            runCatching { settings.put("sub_auto_test", store.subAutoTest.first()) }
+            runCatching { settings.put("sub_auto_sort", store.subAutoSort.first()) }
+            runCatching { settings.put("sub_auto_remove_invalid", store.subAutoRemoveInvalid.first()) }
+            runCatching { settings.put("hev_loglevel", store.hevLogLevel.first()) }
+            runCatching { settings.put("hev_rw_timeout", store.hevRwTimeout.first()) }
             // 3.2.7: the theme + the balancer groups were missing —
             // a restore used to lose both.
-            settings.put("theme_mode", store.themeMode.first())
+            runCatching { settings.put("theme_mode", store.themeMode.first()) }
             // 1.0.1.18 (#87): the home design was the only setting
             // missing from backups — a restore silently reset Portal
             // back to Damavand.
-            settings.put("home_design", store.homeDesign.first())
-            settings.put("balancer_groups", JSONArray(store.balancerGroups.first().toList()))
-            settings.put("double_column", store.doubleColumn.first())
+            runCatching { settings.put("home_design", store.homeDesign.first()) }
+            runCatching { settings.put("balancer_groups", JSONArray(store.balancerGroups.first().toList())) }
+            runCatching { settings.put("double_column", store.doubleColumn.first()) }
             // 3.2.8: the Auto group + tuning were missing too.
-            store.selectedGroup.first()?.let { settings.put("selected_group", it) }
-            settings.put("auto_probe_url", store.autoProbeUrl.first())
-            settings.put("auto_check_seconds", store.autoCheckSeconds.first())
-            settings.put("auto_sweep_minutes", store.autoSweepMinutes.first())
-            settings.put("auto_switch_margin", store.autoSwitchMargin.first())
-            settings.put("auto_retry", store.autoRetry.first())
+            runCatching { store.selectedGroup.first()?.let { settings.put("selected_group", it) } }
+            runCatching { settings.put("auto_probe_url", store.autoProbeUrl.first()) }
+            runCatching { settings.put("auto_check_seconds", store.autoCheckSeconds.first()) }
+            runCatching { settings.put("auto_sweep_minutes", store.autoSweepMinutes.first()) }
+            runCatching { settings.put("auto_switch_margin", store.autoSwitchMargin.first()) }
+            runCatching { settings.put("auto_retry", store.autoRetry.first()) }
             // 3.2.9: dynamic color, local proxy, HEV tun.
-            settings.put("dynamic_color", store.dynamicColor.first())
+            runCatching { settings.put("dynamic_color", store.dynamicColor.first()) }
             // 1.0.16 (audit DATA-3): the palette, the ads toggle and
             // the subscription interval were missing — a restore reset
             // the palette to red, re-enabled ads blocking and reset
             // the interval to 12 h.
-            settings.put("accent_palette", store.accentPalette.first())
-            settings.put("block_ads", store.blockAds.first())
-            settings.put("sub_update_interval", store.subUpdateIntervalHours.first())
-            settings.put("local_proxy", store.localProxy.first())
-            settings.put("use_hev_tun", store.useHev.first())
-            settings.put("root_mode", store.rootMode.first())
-            settings.put("root_lan_share", store.rootLanShare.first())
+            runCatching { settings.put("accent_palette", store.accentPalette.first()) }
+            runCatching { settings.put("block_ads", store.blockAds.first()) }
+            runCatching { settings.put("sub_update_interval", store.subUpdateIntervalHours.first()) }
+            runCatching { settings.put("local_proxy", store.localProxy.first()) }
+            runCatching { settings.put("use_hev_tun", store.useHev.first()) }
+            runCatching { settings.put("root_mode", store.rootMode.first()) }
+            runCatching { settings.put("root_lan_share", store.rootLanShare.first()) }
             // 1.0.1.2 (#87): the selected profile, Auto picks, the
             // connection toggles and the Aether/IPv6/asset settings
             // were missing — a restore silently changed what the app
             // connects with and which profile boot/tile picks.
-            store.selectedProfileId.first()?.let { settings.put("selected_profile_id", it) }
-            store.lastWinnerLink.first()?.let { settings.put("last_winner_link", it) }
-            settings.put("auto_last_pick", store.autoLastPickRawNow())
-            settings.put("mux", store.mux.first())
-            settings.put("sniffing", store.sniffing.first())
-            settings.put("fragment", store.fragment.first())
-            settings.put("routing_mode", store.routingMode.first())
-            settings.put("perapp_mode", RoutingStore(context).loadPerApp().mode)
-            settings.put("ipv6_enabled", store.ipv6Enabled.first())
-            settings.put("prefer_ipv6", store.preferIpv6.first())
-            settings.put("aether_listen_port", store.aetherListenPort.first())
-            settings.put("aether_keys_settings", store.aetherKeysSettings.first())
-            settings.put("asset_geoip_url", store.assetGeoipUrl.first())
-            settings.put("asset_geosite_url", store.assetGeositeUrl.first())
-            settings.put("asset_psiphon_url", store.assetPsiphonUrl.first())
+            runCatching { store.selectedProfileId.first()?.let { settings.put("selected_profile_id", it) } }
+            runCatching { store.lastWinnerLink.first()?.let { settings.put("last_winner_link", it) } }
+            runCatching { settings.put("auto_last_pick", store.autoLastPickRawNow()) }
+            runCatching { settings.put("mux", store.mux.first()) }
+            runCatching { settings.put("sniffing", store.sniffing.first()) }
+            runCatching { settings.put("fragment", store.fragment.first()) }
+            runCatching { settings.put("routing_mode", store.routingMode.first()) }
+            runCatching { settings.put("perapp_mode", RoutingStore(context).loadPerApp().mode) }
+            runCatching { settings.put("ipv6_enabled", store.ipv6Enabled.first()) }
+            runCatching { settings.put("prefer_ipv6", store.preferIpv6.first()) }
+            runCatching { settings.put("aether_listen_port", store.aetherListenPort.first()) }
+            runCatching { settings.put("aether_keys_settings", store.aetherKeysSettings.first()) }
+            runCatching { settings.put("asset_geoip_url", store.assetGeoipUrl.first()) }
+            runCatching { settings.put("asset_geosite_url", store.assetGeositeUrl.first()) }
+            runCatching { settings.put("asset_psiphon_url", store.assetPsiphonUrl.first()) }
         }
         // 1.0.4 (C-2): the file reads run under the process-wide lock,
         // or a concurrent refresh / ping save hands export a half-old,
@@ -304,12 +302,18 @@ object BackupManager {
                 // first, so a failure mid-swap rolls back to the previous
                 // generation instead of leaving mixed data (1.0.1.18, #88).
                 val swapped = mutableListOf<Pair<File, File>>()
+                // 1.0.20: files created fresh by the restore (no
+                // .bak) must be deleted on rollback too, or the
+                // restore leaves a mixed half-restored state.
+                val created = mutableListOf<File>()
                 try {
                     staged.forEach { (tmp, target) ->
                         val backup = if (target.exists()) File(filesDir, target.name + ".bak") else null
                         if (backup != null) {
                             if (!target.renameTo(backup)) throw java.io.IOException("backup failed for ${target.name}")
                             swapped += backup to target
+                        } else {
+                            created += target
                         }
                         if (!tmp.renameTo(target)) {
                             tmp.copyTo(target, overwrite = true)
@@ -324,6 +328,7 @@ object BackupManager {
                             backup.renameTo(target)
                         }
                     }
+                    created.forEach { target -> runCatching { target.delete() } }
                     staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
                     return false
                 }
@@ -333,6 +338,19 @@ object BackupManager {
             // outside it.
             bundle.optJSONObject("aether_files")?.let { obj ->
                 val dir = File(filesDir, "aether")
+                // 1.0.20: files in aether/ that the bundle does not
+                // contain are stale — deleted identities used to
+                // resurrect after a restore. Delete them (after the
+                // bundle was validated above).
+                val bundleKeys = HashSet<String>()
+                val bkeys = obj.keys()
+                while (bkeys.hasNext()) bundleKeys += bkeys.next()
+                if (dir.isDirectory) {
+                    dir.walkTopDown().filter { it.isFile }.forEach { f ->
+                        val rel = f.relativeTo(dir).path.replace(File.separatorChar, '/')
+                        if (rel !in bundleKeys) runCatching { f.delete() }
+                    }
+                }
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val rel = keys.next()
@@ -358,110 +376,114 @@ object BackupManager {
                     }
                 }
             }
+            // 1.0.20: one failing setter used to skip every later
+            // setting while the restore still reported success.
+            // Apply per key, collect failures, report them.
+            var settingsFailed = false
             if (settings != null) {
                 runCatching {
                     val store = SettingsStore(context)
-                    if (settings.has("kill_switch")) store.setKillSwitch(settings.getBoolean("kill_switch"))
-                    if (settings.has("auto_connect")) store.setAutoConnect(settings.getBoolean("auto_connect"))
-                    if (settings.has("battery_saver")) store.setBatterySaver(settings.getBoolean("battery_saver"))
-                    if (settings.has("sub_auto_update")) store.setSubAutoUpdate(settings.getBoolean("sub_auto_update"))
-                    if (settings.has("test_url")) store.setTestUrl(settings.getString("test_url"))
-                    if (settings.has("dns_servers")) store.setDnsServers(settings.getString("dns_servers"))
+                    suspend fun applySetting(block: suspend () -> Unit) {
+                        try { block() } catch (_: Exception) { settingsFailed = true }
+                    }
+                    if (settings.has("kill_switch")) applySetting { store.setKillSwitch(settings.getBoolean("kill_switch")) }
+                    if (settings.has("auto_connect")) applySetting { store.setAutoConnect(settings.getBoolean("auto_connect")) }
+                    if (settings.has("battery_saver")) applySetting { store.setBatterySaver(settings.getBoolean("battery_saver")) }
+                    if (settings.has("sub_auto_update")) applySetting { store.setSubAutoUpdate(settings.getBoolean("sub_auto_update")) }
+                    if (settings.has("test_url")) applySetting { store.setTestUrl(settings.getString("test_url")) }
+                    if (settings.has("dns_servers")) applySetting { store.setDnsServers(settings.getString("dns_servers")) }
                     // 3.2.0.
-                    if (settings.has("socks_port")) store.setSocksPort(settings.getString("socks_port"))
-                    if (settings.has("socks_user")) store.setSocksUser(settings.getString("socks_user"))
-                    if (settings.has("socks_pass")) store.setSocksPass(settings.getString("socks_pass"))
-                    if (settings.has("socks_udp")) store.setSocksUdp(settings.getBoolean("socks_udp"))
-                    if (settings.has("socks_share_lan")) store.setSocksShareLan(settings.getBoolean("socks_share_lan"))
-                    if (settings.has("socks_dynamic_port")) store.setSocksDynamicPort(settings.getBoolean("socks_dynamic_port"))
-                    if (settings.has("mtu")) store.setMtu(settings.getString("mtu"))
-                    if (settings.has("iface_addr")) store.setIfaceAddr(settings.getString("iface_addr"))
-                    if (settings.has("http_proxy")) store.setHttpProxy(settings.getBoolean("http_proxy"))
-                    if (settings.has("fake_dns")) store.setFakeDns(settings.getBoolean("fake_dns"))
-                    if (settings.has("local_dns")) store.setLocalDns(settings.getBoolean("local_dns"))
-                    if (settings.has("route_only")) store.setRouteOnly(settings.getBoolean("route_only"))
-                    if (settings.has("core_loglevel")) store.setCoreLogLevel(settings.getString("core_loglevel"))
-                    if (settings.has("domain_strategy")) store.setDomainStrategy(settings.getString("domain_strategy"))
-                    if (settings.has("mux_concurrency")) store.setMuxConcurrency(settings.getString("mux_concurrency"))
-                    if (settings.has("mux_xudp_concurrency")) store.setMuxXudpConcurrency(settings.getString("mux_xudp_concurrency"))
-                    if (settings.has("mux_xudp_quic")) store.setMuxXudpQuic(settings.getBoolean("mux_xudp_quic"))
-                    if (settings.has("domestic_dns")) store.setDomesticDns(settings.getString("domestic_dns"))
-                    if (settings.has("dns_hosts")) store.setDnsHosts(settings.getString("dns_hosts"))
-                    if (settings.has("real_ping_concurrency")) store.setRealPingConcurrency(settings.getString("real_ping_concurrency"))
-                    if (settings.has("ip_api_url")) store.setIpApiUrl(settings.getString("ip_api_url"))
-                    if (settings.has("proxy_only")) store.setProxyOnly(settings.getBoolean("proxy_only"))
-                    if (settings.has("show_speed_notif")) store.setShowSpeedNotif(settings.getBoolean("show_speed_notif"))
-                    if (settings.has("confirm_delete")) store.setConfirmDelete(settings.getBoolean("confirm_delete"))
-                    if (settings.has("show_all_groups")) store.setShowAllGroups(settings.getBoolean("show_all_groups"))
-                    if (settings.has("language")) store.setLanguage(settings.getString("language") ?: "auto")
-                    if (settings.has("auto_start_boot")) store.setAutoStartBoot(settings.getBoolean("auto_start_boot"))
-                    if (settings.has("sub_auto_test")) store.setSubAutoTest(settings.getBoolean("sub_auto_test"))
-                    if (settings.has("sub_auto_sort")) store.setSubAutoSort(settings.getBoolean("sub_auto_sort"))
-                    if (settings.has("sub_auto_remove_invalid")) store.setSubAutoRemoveInvalid(settings.getBoolean("sub_auto_remove_invalid"))
-                    if (settings.has("hev_loglevel")) store.setHevLogLevel(settings.getString("hev_loglevel"))
-                    if (settings.has("hev_rw_timeout")) store.setHevRwTimeout(settings.getString("hev_rw_timeout"))
+                    if (settings.has("socks_port")) applySetting { store.setSocksPort(settings.getString("socks_port")) }
+                    if (settings.has("socks_user")) applySetting { store.setSocksUser(settings.getString("socks_user")) }
+                    if (settings.has("socks_pass")) applySetting { store.setSocksPass(settings.getString("socks_pass")) }
+                    if (settings.has("socks_udp")) applySetting { store.setSocksUdp(settings.getBoolean("socks_udp")) }
+                    if (settings.has("socks_share_lan")) applySetting { store.setSocksShareLan(settings.getBoolean("socks_share_lan")) }
+                    if (settings.has("socks_dynamic_port")) applySetting { store.setSocksDynamicPort(settings.getBoolean("socks_dynamic_port")) }
+                    if (settings.has("mtu")) applySetting { store.setMtu(settings.getString("mtu")) }
+                    if (settings.has("iface_addr")) applySetting { store.setIfaceAddr(settings.getString("iface_addr")) }
+                    if (settings.has("http_proxy")) applySetting { store.setHttpProxy(settings.getBoolean("http_proxy")) }
+                    if (settings.has("fake_dns")) applySetting { store.setFakeDns(settings.getBoolean("fake_dns")) }
+                    if (settings.has("local_dns")) applySetting { store.setLocalDns(settings.getBoolean("local_dns")) }
+                    if (settings.has("route_only")) applySetting { store.setRouteOnly(settings.getBoolean("route_only")) }
+                    if (settings.has("core_loglevel")) applySetting { store.setCoreLogLevel(settings.getString("core_loglevel")) }
+                    if (settings.has("domain_strategy")) applySetting { store.setDomainStrategy(settings.getString("domain_strategy")) }
+                    if (settings.has("mux_concurrency")) applySetting { store.setMuxConcurrency(settings.getString("mux_concurrency")) }
+                    if (settings.has("mux_xudp_concurrency")) applySetting { store.setMuxXudpConcurrency(settings.getString("mux_xudp_concurrency")) }
+                    if (settings.has("mux_xudp_quic")) applySetting { store.setMuxXudpQuic(settings.getBoolean("mux_xudp_quic")) }
+                    if (settings.has("domestic_dns")) applySetting { store.setDomesticDns(settings.getString("domestic_dns")) }
+                    if (settings.has("dns_hosts")) applySetting { store.setDnsHosts(settings.getString("dns_hosts")) }
+                    if (settings.has("real_ping_concurrency")) applySetting { store.setRealPingConcurrency(settings.getString("real_ping_concurrency")) }
+                    if (settings.has("ip_api_url")) applySetting { store.setIpApiUrl(settings.getString("ip_api_url")) }
+                    if (settings.has("proxy_only")) applySetting { store.setProxyOnly(settings.getBoolean("proxy_only")) }
+                    if (settings.has("show_speed_notif")) applySetting { store.setShowSpeedNotif(settings.getBoolean("show_speed_notif")) }
+                    if (settings.has("confirm_delete")) applySetting { store.setConfirmDelete(settings.getBoolean("confirm_delete")) }
+                    if (settings.has("show_all_groups")) applySetting { store.setShowAllGroups(settings.getBoolean("show_all_groups")) }
+                    if (settings.has("language")) applySetting { store.setLanguage(settings.getString("language") ?: "auto") }
+                    if (settings.has("auto_start_boot")) applySetting { store.setAutoStartBoot(settings.getBoolean("auto_start_boot")) }
+                    if (settings.has("sub_auto_test")) applySetting { store.setSubAutoTest(settings.getBoolean("sub_auto_test")) }
+                    if (settings.has("sub_auto_sort")) applySetting { store.setSubAutoSort(settings.getBoolean("sub_auto_sort")) }
+                    if (settings.has("sub_auto_remove_invalid")) applySetting { store.setSubAutoRemoveInvalid(settings.getBoolean("sub_auto_remove_invalid")) }
+                    if (settings.has("hev_loglevel")) applySetting { store.setHevLogLevel(settings.getString("hev_loglevel")) }
+                    if (settings.has("hev_rw_timeout")) applySetting { store.setHevRwTimeout(settings.getString("hev_rw_timeout")) }
                     // 3.2.7.
-                    if (settings.has("theme_mode")) store.setThemeMode(settings.getString("theme_mode") ?: "system")
+                    if (settings.has("theme_mode")) applySetting { store.setThemeMode(settings.getString("theme_mode") ?: "system") }
                     // 1.0.1.18 (#87): only damavand/portal are valid.
-                    if (settings.has("home_design")) {
+                    if (settings.has("home_design")) applySetting {
                         settings.optString("home_design").takeIf {
                             it == HOME_DESIGN_DAMAVAND || it == HOME_DESIGN_PORTAL
                         }?.let { store.setHomeDesign(it) }
                     }
-                    if (settings.has("balancer_groups")) {
+                    if (settings.has("balancer_groups")) applySetting {
                         val arr = settings.optJSONArray("balancer_groups")
                         val keys = (0 until (arr?.length() ?: 0))
                             .mapNotNull { arr?.optString(it) }.toSet()
                         store.setBalancerGroups(keys)
                     }
-                    if (settings.has("double_column")) store.setDoubleColumn(settings.getBoolean("double_column"))
+                    if (settings.has("double_column")) applySetting { store.setDoubleColumn(settings.getBoolean("double_column")) }
                     // 3.2.8 (Auto).
-                    if (settings.has("selected_group")) store.setSelectedGroup(settings.optString("selected_group").takeIf { it.isNotEmpty() })
-                    if (settings.has("auto_probe_url")) store.setAutoProbeUrl(settings.getString("auto_probe_url"))
-                    if (settings.has("auto_check_seconds")) store.setAutoCheckSeconds(settings.getString("auto_check_seconds"))
-                    if (settings.has("auto_sweep_minutes")) store.setAutoSweepMinutes(settings.getString("auto_sweep_minutes"))
-                    if (settings.has("auto_switch_margin")) store.setAutoSwitchMargin(settings.getString("auto_switch_margin"))
-                    if (settings.has("auto_retry")) store.setAutoRetry(settings.getBoolean("auto_retry"))
+                    if (settings.has("selected_group")) applySetting { store.setSelectedGroup(settings.optString("selected_group").takeIf { it.isNotEmpty() }) }
+                    if (settings.has("auto_probe_url")) applySetting { store.setAutoProbeUrl(settings.getString("auto_probe_url")) }
+                    if (settings.has("auto_check_seconds")) applySetting { store.setAutoCheckSeconds(settings.getString("auto_check_seconds")) }
+                    if (settings.has("auto_sweep_minutes")) applySetting { store.setAutoSweepMinutes(settings.getString("auto_sweep_minutes")) }
+                    if (settings.has("auto_switch_margin")) applySetting { store.setAutoSwitchMargin(settings.getString("auto_switch_margin")) }
+                    if (settings.has("auto_retry")) applySetting { store.setAutoRetry(settings.getBoolean("auto_retry")) }
                     // 3.2.9.
-                    if (settings.has("dynamic_color")) store.setDynamicColor(settings.getBoolean("dynamic_color"))
+                    if (settings.has("dynamic_color")) applySetting { store.setDynamicColor(settings.getBoolean("dynamic_color")) }
                     // 1.0.16 (audit DATA-3): the palette, the ads
                     // toggle and the subscription interval.
-                    if (settings.has("accent_palette")) store.setAccentPalette(settings.optString("accent_palette") ?: "")
-                    if (settings.has("block_ads")) store.setBlockAds(settings.getBoolean("block_ads"))
-                    if (settings.has("sub_update_interval")) store.setSubUpdateIntervalHours(settings.optInt("sub_update_interval", 12))
-                    if (settings.has("local_proxy")) store.setLocalProxy(settings.getBoolean("local_proxy"))
-                    if (settings.has("use_hev_tun")) store.setUseHev(settings.getBoolean("use_hev_tun"))
-                    if (settings.has("root_mode")) store.setRootMode(settings.getBoolean("root_mode"))
-                    if (settings.has("root_lan_share")) store.setRootLanShare(settings.getBoolean("root_lan_share"))
+                    if (settings.has("accent_palette")) applySetting { store.setAccentPalette(settings.optString("accent_palette") ?: "") }
+                    if (settings.has("block_ads")) applySetting { store.setBlockAds(settings.getBoolean("block_ads")) }
+                    if (settings.has("sub_update_interval")) applySetting { store.setSubUpdateIntervalHours(settings.optInt("sub_update_interval", 12)) }
+                    if (settings.has("local_proxy")) applySetting { store.setLocalProxy(settings.getBoolean("local_proxy")) }
+                    if (settings.has("use_hev_tun")) applySetting { store.setUseHev(settings.getBoolean("use_hev_tun")) }
+                    if (settings.has("root_mode")) applySetting { store.setRootMode(settings.getBoolean("root_mode")) }
+                    if (settings.has("root_lan_share")) applySetting { store.setRootLanShare(settings.getBoolean("root_lan_share")) }
                     // 1.0.1.2 (#87).
-                    if (settings.has("selected_profile_id")) store.setSelectedProfileId(settings.optString("selected_profile_id").takeIf { it.isNotEmpty() })
-                    if (settings.has("last_winner_link")) store.setLastWinnerLink(settings.optString("last_winner_link").takeIf { it.isNotEmpty() })
-                    if (settings.has("auto_last_pick")) {
-                        try {
-                            val picks = JSONObject(settings.optString("auto_last_pick") ?: "{}")
-                            val keys = picks.keys()
-                            while (keys.hasNext()) {
-                                val id = keys.next()
-                                store.setAutoLastPick(id, picks.optString(id))
-                            }
-                        } catch (_: Exception) {
+                    if (settings.has("selected_profile_id")) applySetting { store.setSelectedProfileId(settings.optString("selected_profile_id").takeIf { it.isNotEmpty() }) }
+                    if (settings.has("last_winner_link")) applySetting { store.setLastWinnerLink(settings.optString("last_winner_link").takeIf { it.isNotEmpty() }) }
+                    if (settings.has("auto_last_pick")) applySetting {
+                        val picks = JSONObject(settings.optString("auto_last_pick") ?: "{}")
+                        val keys = picks.keys()
+                        while (keys.hasNext()) {
+                            val id = keys.next()
+                            store.setAutoLastPick(id, picks.optString(id))
                         }
                     }
-                    if (settings.has("mux")) store.setMux(settings.getBoolean("mux"))
-                    if (settings.has("sniffing")) store.setSniffing(settings.getBoolean("sniffing"))
-                    if (settings.has("fragment")) store.setFragment(settings.getBoolean("fragment"))
-                    if (settings.has("routing_mode")) store.setRoutingMode(settings.getString("routing_mode") ?: "bypass_lan")
-                    if (settings.has("perapp_mode")) RoutingStore(context).setPerAppMode(settings.getString("perapp_mode") ?: "bypass")
-                    if (settings.has("ipv6_enabled")) store.setIpv6Enabled(settings.getBoolean("ipv6_enabled"))
-                    if (settings.has("prefer_ipv6")) store.setPreferIpv6(settings.getBoolean("prefer_ipv6"))
-                    if (settings.has("aether_listen_port")) store.setAetherListenPort(settings.getString("aether_listen_port"))
-                    if (settings.has("aether_keys_settings")) store.setAetherKeysSettings(settings.getString("aether_keys_settings"))
-                    if (settings.has("asset_geoip_url")) store.setAssetGeoipUrl(settings.getString("asset_geoip_url"))
-                    if (settings.has("asset_geosite_url")) store.setAssetGeositeUrl(settings.getString("asset_geosite_url"))
-                    if (settings.has("asset_psiphon_url")) store.setAssetPsiphonUrl(settings.getString("asset_psiphon_url"))
+                    if (settings.has("mux")) applySetting { store.setMux(settings.getBoolean("mux")) }
+                    if (settings.has("sniffing")) applySetting { store.setSniffing(settings.getBoolean("sniffing")) }
+                    if (settings.has("fragment")) applySetting { store.setFragment(settings.getBoolean("fragment")) }
+                    if (settings.has("routing_mode")) applySetting { store.setRoutingMode(settings.getString("routing_mode") ?: "bypass_lan") }
+                    if (settings.has("perapp_mode")) applySetting { RoutingStore(context).setPerAppMode(settings.getString("perapp_mode") ?: "bypass") }
+                    if (settings.has("ipv6_enabled")) applySetting { store.setIpv6Enabled(settings.getBoolean("ipv6_enabled")) }
+                    if (settings.has("prefer_ipv6")) applySetting { store.setPreferIpv6(settings.getBoolean("prefer_ipv6")) }
+                    if (settings.has("aether_listen_port")) applySetting { store.setAetherListenPort(settings.getString("aether_listen_port")) }
+                    if (settings.has("aether_keys_settings")) applySetting { store.setAetherKeysSettings(settings.getString("aether_keys_settings")) }
+                    if (settings.has("asset_geoip_url")) applySetting { store.setAssetGeoipUrl(settings.getString("asset_geoip_url")) }
+                    if (settings.has("asset_geosite_url")) applySetting { store.setAssetGeositeUrl(settings.getString("asset_geosite_url")) }
+                    if (settings.has("asset_psiphon_url")) applySetting { store.setAssetPsiphonUrl(settings.getString("asset_psiphon_url")) }
                 }
             }
-            true
+            !settingsFailed
         } catch (_: Exception) {
             false
         }
