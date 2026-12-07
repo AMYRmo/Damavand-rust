@@ -21,9 +21,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -31,6 +33,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +54,7 @@ import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ShareLineIcon
 import com.amyrmo.damavand.lite.ui.components.TrashLineIcon
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
+import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 
 /**
@@ -62,13 +66,19 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val lines by vm.logLines.collectAsState()
     val coreLines by vm.coreLogLines.collectAsState()
     val context = LocalContext.current
-    var filter by remember { mutableStateOf("") }
-    var showCore by remember { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    var showCore by rememberSaveable { mutableStateOf(false) }
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    // Load the core log when the core tab is opened.
+    // Load the core log when the core tab is opened — and keep it
+    // fresh while the tab is open (1.0.20, audit): it used to be a
+    // one-time snapshot, so new core lines never appeared.
     LaunchedEffect(showCore) {
-        if (showCore) vm.refreshCoreLog()
+        while (showCore) {
+            vm.refreshCoreLog()
+            kotlinx.coroutines.delay(5_000)
+        }
     }
 
     val sourceLines = if (showCore) coreLines else lines
@@ -110,9 +120,7 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     .border(1.dp, LiteColors.hairline, CircleShape)
                     .clickable(
                         role = Role.Button,
-                        onClick = {
-                            if (showCore) vm.clearCoreLog() else vm.clearLogs()
-                        }
+                        onClick = { showClearConfirm = true }
                     )
                     .semantics { contentDescription = clearLabel },
                 contentAlignment = Alignment.Center
@@ -128,9 +136,25 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     .clickable(
                         role = Role.Button,
                         onClick = {
+                            // 1.0.20 (audit): the share used to send
+                            // the FILTERED lines with no indication —
+                            // the receiver could not tell lines were
+                            // missing. A header line says so.
+                            val q = filter.trim()
+                            val body = if (q.isEmpty()) {
+                                shown.joinToString("\n")
+                            } else {
+                                val header = context.getString(
+                                    R.string.logs_share_filtered,
+                                    q,
+                                    LiteFormat.toPersian(shown.size.toString()),
+                                    LiteFormat.toPersian(sourceLines.size.toString())
+                                )
+                                "$header\n${shown.joinToString("\n")}"
+                            }
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, shown.joinToString("\n"))
+                                putExtra(Intent.EXTRA_TEXT, body)
                             }
                             context.startActivity(Intent.createChooser(intent, "Damavand Lite"))
                         }
@@ -214,6 +238,59 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
             }
         }
     }
+
+    // 1.0.20 (audit): clearing had no confirmation — one stray tap
+    // wiped the log.
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.logs_clear_title),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.logs_clear_body),
+                    fontSize = 14.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (showCore) vm.clearCoreLog() else vm.clearLogs()
+                        showClearConfirm = false
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.server_delete_confirm),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = LiteColors.error,
+                        fontFamily = Vazirmatn
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(
+                        text = stringResource(R.string.sub_import_cancel),
+                        fontSize = 14.sp,
+                        color = LiteColors.textSecondary,
+                        fontFamily = Vazirmatn
+                    )
+                }
+            },
+            containerColor = LiteColors.surface,
+            shape = RoundedCornerShape(20.dp)
+        )
+    }
 }
 
 /** A pill for the log-source switch (3.2.0). */
@@ -235,7 +312,7 @@ private fun LogSourceChip(labelRes: Int, selected: Boolean, onClick: () -> Unit)
             text = stringResource(labelRes),
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
-            color = if (selected) Color.White else LiteColors.text,
+            color = if (selected) LiteColors.onAccent else LiteColors.text,
             fontFamily = Vazirmatn
         )
     }
