@@ -223,6 +223,20 @@ class ProfileRepository(private val context: Context) {
         }
     }
 
+    /**
+     * 1.0.20: Profile ids are 32-bit link hashCodes, so two different
+     * links can share one id and merge downstream (selection, chains,
+     * refresh dedupe). Never hand out a colliding id: when the hash
+     * id is already taken by a different link, suffix it.
+     */
+    private fun freshIdFor(link: String, existing: List<Profile>): String {
+        val base = Profile.idFor(link)
+        if (existing.none { it.id == base && it.link != link }) return base
+        var n = 2
+        while (existing.any { it.id == "$base-$n" }) n++
+        return "$base-$n"
+    }
+
     /** A copy of [profile] with a fresh id and a localized «copy» suffix in its name. */
     fun duplicateProfile(profile: Profile): Profile {
         synchronized(fileLock) {
@@ -259,6 +273,7 @@ class ProfileRepository(private val context: Context) {
                 it
             }
         }.trim()
+        var renamed: Pair<String, String>? = null
         synchronized(fileLock) {
             val existing = loadProfiles()
             // 1.0.16 (audit DATA-10): editing a link to one that
@@ -266,9 +281,16 @@ class ProfileRepository(private val context: Context) {
             // refresh dedupe then kept only one, pings sorted
             // inconsistently). Refuse the edit instead.
             if (existing.any { it.id != id && it.link == newLink.trim() }) return false
+            // 1.0.20: the id IS the link hash — keeping the old id
+            // after a link edit orphaned the profile from chains,
+            // the selection and Auto's last pick on the next refresh
+            // (which recreates it under the new id). Rewrite the id
+            // and every reference to it in the same locked write.
+            val newId = freshIdFor(newLink.trim(), existing)
             val profiles = existing.map {
                 if (it.id == id) {
                     it.copy(
+                        id = newId,
                         link = newLink.trim(),
                         proto = parsed.proto,
                         address = parsed.addr,
@@ -280,6 +302,47 @@ class ProfileRepository(private val context: Context) {
                 } else it
             }
             saveProfiles(profiles)
+            if (newId != id) {
+                saveChains(loadChains().map { chain ->
+                    chain.copy(memberIds = chain.memberIds.map { if (it == id) newId else it })
+                })
+                renamed = id to newId
+            }
+        }
+        // Selection + Auto last-pick live in DataStore; rewrite them
+        // too — AFTER the file lock is released, so a slow DataStore
+        // write never blocks profile file access (and a runBlocking
+        // DataStore edit never runs while the lock is held).
+        renamed?.let { (oldId, newId) ->
+            kotlinx.coroutines.runBlocking {
+                try {
+                    val store = SettingsStore(context)
+                    if (store.selectedProfileIdNow() == oldId) {
+                        store.setSelectedProfileId(newId)
+                    }
+                    val raw = store.autoLastPickRawNow()
+                    val picks = try { org.json.JSONObject(raw) } catch (_: Exception) { null }
+                    if (picks != null) {
+                        var changedPick = false
+                        val keys = picks.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            if (picks.optString(k) == oldId) {
+                                picks.put(k, newId)
+                                changedPick = true
+                            }
+                        }
+                        if (changedPick) {
+                            val keys2 = picks.keys()
+                            while (keys2.hasNext()) {
+                                val k = keys2.next()
+                                store.setAutoLastPick(k, picks.optString(k))
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
         }
         return true
     }
@@ -460,12 +523,24 @@ class ProfileRepository(private val context: Context) {
             }
             var changed = false
             val seenUrls = HashSet<String>()
+            // 1.0.20: dedupe by NORMALIZED url (github blob vs raw
+            // are the same subscription) and re-point the dropped
+            // row's profiles at the surviving row — the old code
+            // dropped the row and orphaned its profiles (never
+            // refreshed, never cleaned).
+            val droppedIds = mutableMapOf<String, String>()
             val migrated = raw.mapNotNull { sub ->
+                val normUrl = normalizeSubUrl(sub.url)
+                if (normUrl != sub.url) changed = true
+                val key = normUrl
                 // Two rows with the same URL cannot be told apart —
-                // keep the first, drop the rest (their profiles link
-                // by URL, so nothing is lost).
-                if (!seenUrls.add(sub.url)) {
+                // keep the first, drop the rest.
+                if (!seenUrls.add(key)) {
                     changed = true
+                    val survivor = raw.firstOrNull { normalizeSubUrl(it.url) == key }?.id ?: ""
+                    if (sub.id.isNotBlank() && survivor.isNotBlank()) {
+                        droppedIds[sub.id] = survivor
+                    }
                     return@mapNotNull null
                 }
                 var s = sub
@@ -488,9 +563,24 @@ class ProfileRepository(private val context: Context) {
                     )
                     changed = true
                 }
-                s
+                s.copy(url = normalizeSubUrl(s.url))
             }
             if (changed) saveSubscriptions(migrated)
+            if (droppedIds.isNotEmpty() && profilesFile.exists()) {
+                try {
+                    val profiles = json.decodeFromString<List<Profile>>(profilesFile.readText())
+                    var profilesChanged = false
+                    val repointed = profiles.map { pr ->
+                        val target = droppedIds[pr.subscriptionId]
+                        if (target != null) {
+                            profilesChanged = true
+                            pr.copy(subscriptionId = target)
+                        } else pr
+                    }
+                    if (profilesChanged) saveProfiles(repointed)
+                } catch (_: Exception) {
+                }
+            }
             migrated
         } catch (_: Exception) {
             // 1.0.4 (C-4): see loadProfiles — preserve the corrupt bytes.
@@ -562,18 +652,43 @@ class ProfileRepository(private val context: Context) {
     ): Boolean {
         val trimmedUrl = url.trim()
         var presetChanged = false
+        var urlMigrated: Pair<String, String>? = null
         synchronized(fileLock) {
             val subs = loadSubscriptions()
             val old = subs.firstOrNull { it.id == id } ?: return false
             presetChanged = old.preset != preset
-            val newUrl = trimmedUrl.ifBlank { old.url }
+            // 1.0.20: store the normalized URL (github blob vs raw
+            // are one subscription) and refuse a URL another row
+            // already has — the old code stored the raw URL and let
+            // two rows share one (normalized) subscription.
+            val newUrl = normalizeSubUrl(trimmedUrl.ifBlank { old.url })
+            val finalUrl = if (subs.any { it.id != id && normalizeSubUrl(it.url) == newUrl }) old.url else newUrl
             saveSubscriptions(subs.map {
                 if (it.id == id) it.copy(
                     name = name.trim(),
-                    url = newUrl,
+                    url = finalUrl,
                     preset = preset,
                 ) else it
             })
+            // 1.0.20: balancer-group keys were subscription URLs and
+            // were orphaned by a URL edit — migrate this row's key to
+            // the subscription id (one-time; nothing reads the set yet).
+            // Recorded here, applied AFTER the file lock is released,
+            // so a slow DataStore write never blocks profile access.
+            if (finalUrl != old.url) urlMigrated = old.url to id
+        }
+        urlMigrated?.let { (oldUrl, subId) ->
+            kotlinx.coroutines.runBlocking {
+                try {
+                    val store = SettingsStore(context)
+                    val keys = store.balancerGroupsNow()
+                    val migratedKeys = keys.map { k ->
+                        if (k == oldUrl || k == normalizeSubUrl(oldUrl)) subId else k
+                    }.toSet()
+                    if (migratedKeys != keys) store.setBalancerGroups(migratedKeys)
+                } catch (_: Exception) {
+                }
+            }
         }
         return presetChanged
     }
@@ -665,8 +780,19 @@ class ProfileRepository(private val context: Context) {
                     // and a renamed server duplicated (old link + new
                     // link side by side). Other subscriptions stay.
                     // A surviving link keeps its last ping result.
-                    val kept = existing.filter { it.subscriptionId != id }
-                    val keptLinks = kept.map { it.link }.toHashSet()
+                    // 1.0.20: a user-duplicated profile (same link,
+                    // same sub, id != idFor(link)) used to be deleted
+                    // by the replace merge — keep it. Its link is NOT
+                    // a kept link for dedupe, or the canonical fresh
+                    // copy would be filtered out too.
+                    val freshLinks = fresh.map { it.link }.toSet()
+                    val kept = existing.filter {
+                        it.subscriptionId != id ||
+                            (it.link in freshLinks && it.id != Profile.idFor(it.link))
+                    }
+                    val keptLinks = kept.filter {
+                        it.subscriptionId != id || it.id == Profile.idFor(it.link)
+                    }.map { it.link }.toHashSet()
                     val byLink = existing.associateBy { it.link }
                     // 1.0.1.18 (H4): the same link served by two
                     // subscriptions shares one id — keep only this sub's
@@ -686,10 +812,18 @@ class ProfileRepository(private val context: Context) {
                             userRenamed = old.userRenamed,
                         )
                     }
-                    saveProfiles(kept + freshWithPing)
+                    // 1.0.20: a fresh id colliding with a kept
+                    // profile's id (different link) would merge the
+                    // two downstream — give the fresh one a free id.
+                    val freshFixed = freshWithPing.map { fp ->
+                        if (kept.any { it.id == fp.id && it.link != fp.link }) {
+                            fp.copy(id = freshIdFor(fp.link, kept + freshWithPing))
+                        } else fp
+                    }
+                    saveProfiles(kept + freshFixed)
                     // Prune chains whose members vanished with the
                     // removed servers (same rule as removeSubscription).
-                    val alive = (kept + freshWithPing).map { it.id }.toSet()
+                    val alive = (kept + freshFixed).map { it.id }.toSet()
                     val pruned = loadChains().mapNotNull { chain ->
                         val members = chain.memberIds.filter { it in alive }
                         if (members.size < 2) null else chain.copy(memberIds = members)
@@ -701,7 +835,7 @@ class ProfileRepository(private val context: Context) {
                             val updated = if (info != null) it.withMeta(info) else it
                             updated.copy(
                                 lastUpdated = System.currentTimeMillis(),
-                                serverCount = freshWithPing.size,
+                                serverCount = freshFixed.size,
                             )
                         } else it
                     })
@@ -709,7 +843,7 @@ class ProfileRepository(private val context: Context) {
                     // (post-dedupe, post-deleted-filter), not the
                     // pre-dedupe fetch — the UI showed more "added"
                     // than was really saved.
-                    FetchResult.Ok(freshWithPing, fetched.skippedUnsupported, info)
+                    FetchResult.Ok(freshFixed, fetched.skippedUnsupported, info)
                 }
             }
             else -> fetched
@@ -815,6 +949,7 @@ class ProfileRepository(private val context: Context) {
         val normalized = normalizeSubUrl(sub.url)
         val candidates = listOfNotNull(normalized, jsDelivrMirror(normalized)).distinct()
         var anyBody = false
+        var sawLinkLines = false
         var maxSkipped = 0
         var lastHttpStatus: Int? = null
         var firstMeta: SubUserInfo? = null
@@ -829,6 +964,7 @@ class ProfileRepository(private val context: Context) {
             // seen cannot yield different profiles — skip it.
             if (!seenBodies.add(body)) continue
             val text = decodeSubscriptionBody(body)
+            if (text.lines().any { "://" in it }) sawLinkLines = true
             val presetText = if (sub.preset.isEmpty) text else text.lines().joinToString("\n") { line ->
                 if ("://" in line) sub.preset.apply(line) else line
             }
@@ -848,7 +984,14 @@ class ProfileRepository(private val context: Context) {
                 return FetchResult.Ok(profiles, skippedHere, meta)
             }
         }
-        return if (anyBody) {
+        // 1.0.20: a body that fetched fine but holds no links at
+        // all is an EMPTIED panel — return Ok(empty) so the refresh
+        // replace path runs and the stale servers clear. A body whose
+        // links are all unsupported keeps NoUsableLinks (the old
+        // servers stay, the URL is probably wrong).
+        return if (anyBody && !sawLinkLines) {
+            FetchResult.Ok(emptyList(), 0, firstMeta)
+        } else if (anyBody) {
             FetchResult.NoUsableLinks(maxSkipped)
         } else if (lastHttpStatus != null) {
             FetchResult.HttpError(lastHttpStatus)
@@ -1010,7 +1153,9 @@ class ProfileRepository(private val context: Context) {
      * `profile-title` when the panel sends one, else the host.
      */
     fun addSubscription(url: String, name: String = ""): FetchResult {
-        val trimmed = url.trim()
+        // 1.0.20: store the normalized URL — github blob vs raw are
+        // the same subscription and used to create two rows.
+        val trimmed = normalizeSubUrl(url.trim())
         if (trimmed.isEmpty()) return FetchResult.NetworkError
         if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
             return addSingleLinks(trimmed)
@@ -1082,8 +1227,17 @@ class ProfileRepository(private val context: Context) {
                         // profiles are replaced, other subs untouched, a
                         // surviving link keeps its ping and user name.
                         val fresh = fetched.profiles.filter { !isDeletedLink(blocked, it.link) }
-                        val kept = existing.filter { it.subscriptionId != ownerId }
-                        val keptLinks = kept.map { it.link }.toHashSet()
+                        // 1.0.20: keep user duplicates (same rule as
+                        // refreshOne) and don't let their links block
+                        // the canonical fresh copy.
+                        val freshLinksRe = fresh.map { it.link }.toSet()
+                        val kept = existing.filter {
+                            it.subscriptionId != ownerId ||
+                                (it.link in freshLinksRe && it.id != Profile.idFor(it.link))
+                        }
+                        val keptLinks = kept.filter {
+                            it.subscriptionId != ownerId || it.id == Profile.idFor(it.link)
+                        }.map { it.link }.toHashSet()
                         val byLink = existing.associateBy { it.link }
                         val freshDeduped = fresh.distinctBy { it.link }
                             .filter { it.link !in keptLinks }
@@ -1213,14 +1367,24 @@ class ProfileRepository(private val context: Context) {
                 // 1.0.1.2 (#90): REPLACE this subscription's profiles
                 // instead of appending — removed/renamed servers on
                 // the panel used to linger and duplicate.
-                merged.removeAll { it.subscriptionId == sub.id }
+                // 1.0.20: keep user duplicates of links the panel
+                // still serves (same rule as refreshOne).
+                val freshLinksAll = result.profiles.map { it.link }.toSet()
+                merged.removeAll {
+                    it.subscriptionId == sub.id &&
+                        !(it.link in freshLinksAll && it.id != Profile.idFor(it.link))
+                }
                 mergedLinks.retainAll(merged.map { it.link }.toSet())
                 var stored = 0
                 for (p in result.profiles) {
                     if (isDeletedLink(blocked, p.link)) continue
                     // 1.0.1.18 (H4): skip a link another subscription
                     // already contributed — same id, duplicate key crash.
-                    if (p.link in mergedLinks) continue
+                    // 1.0.20: ...unless the only copy is a user
+                    // duplicate, which must not block the canonical one.
+                    if (p.link in mergedLinks &&
+                        merged.any { it.link == p.link && it.id == Profile.idFor(p.link) }
+                    ) continue
                     if (p.link !in existingLinks) added++
                     val old = byLink[p.link]
                     merged.add(
@@ -1240,11 +1404,18 @@ class ProfileRepository(private val context: Context) {
             // only on size/add count — a pure panel rename (same links,
             // same count) never landed before. Compared by id so the
             // refresh's order churn alone does not force a write.
-            val changed = merged.map { it.id to it }.toMap() !=
+            // 1.0.20: two different links sharing one hash id would
+            // merge downstream — suffix the later one's id.
+            val seenIds = HashSet<String>()
+            val mergedFixed = merged.map { pr ->
+                if (seenIds.add(pr.id)) pr
+                else pr.copy(id = freshIdFor(pr.link, merged))
+            }
+            val changed = mergedFixed.map { it.id to it }.toMap() !=
                 existing.map { it.id to it }.toMap()
-            if (changed) saveProfiles(merged)
+            if (changed) saveProfiles(mergedFixed)
             // Prune chains whose members vanished with removed servers.
-            val alive = merged.map { it.id }.toSet()
+            val alive = mergedFixed.map { it.id }.toSet()
             val pruned = loadChains().mapNotNull { chain ->
                 val members = chain.memberIds.filter { it in alive }
                 if (members.size < 2) null else chain.copy(memberIds = members)
