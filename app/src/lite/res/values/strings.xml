@@ -99,6 +99,7 @@
     <string name="stats_axis_60">۶۰ ثانیه پیش</string>
     <string name="stats_axis_30">۳۰ ثانیه پیش</string>
     <string name="stats_axis_now">اکنون</string>
+    <string name="stats_axis_ago">%1$s ثانیه پیش</string>
     <string name="stats_empty">برای دیدن نمودار زنده، از صفحه خانه متصل شوید</string>
     <string name="stats_best_ping">بهترین پینگ جلسه</string>
     <string name="stats_best_ping_sub">کمترین پینگ ثبت‌شده در این اتصال</string>
@@ -162,6 +163,7 @@
     <!-- Subscription import -->
     <string name="sub_import_title">افزودن سابسکریپشن</string>
     <string name="sub_import_hint">پیوند سابسکریپشن یا کانفیگ تکی را وارد کنید</string>
+    <string name="sub_import_hint_single">لینک کانفیگ تکی را وارد کنید</string>
     <string name="sub_import_fetching">در حال دریافت…</string>
     <string name="sub_import_add">افزودن</string>
     <string name="sub_import_cancel">لغو</string>
@@ -379,6 +381,7 @@
     <string name="manual_json">کانفیگ Xray (JSON کامل)</string>
     <string name="manual_json_hint">کانفیگ کامل Xray — باید یک outbound با برچسب «proxy» و یک inbound socks روی پورت SOCKS تنظیمات داشته باشد.</string>
     <string name="manual_invalid">فیلدهای لازم را کامل کنید</string>
+    <string name="manual_plaintext_warning">هشدار: بدون رمزنگاری — ترافیک این کانفیگ رمز نشده منتقل می‌شود و هر کسی در مسیر می‌تواند آن را بخواند</string>
     <string name="manual_added">کانفیگ اضافه شد</string>
     <string name="manual_add">افزودن</string>
     <string name="servers_group_all">همه</string>
@@ -527,6 +530,7 @@
     <string name="subs_preset_ciphers">Cipher suites (cs)</string>
     <string name="subs_preset_ech">پیکربندی ECH (ech)</string>
     <string name="subs_imported">سابسکریپشن «%1$s» اضافه شد — %2$d سرور</string>
+    <string name="subs_imported_single">%1$d سرور اضافه شد</string>
     <!-- 1.0.11 (ZedSecure, verbatim) -->
     <string name="servers_imported">%1$d سرور اضافه شد</string>
     <string name="subs_saved_unreachable">سابسکریپشن «%1$s» ذخیره شد، اما الان دانلود نشد. وقتی وصل شدید آن را به‌روز کنید.</string>
@@ -573,6 +577,7 @@
     <string name="routing_ruleset_url_hint">آدرس ruleset (JSON)</string>
     <string name="routing_ruleset_imported">%1$d قانون اضافه شد</string>
     <string name="routing_ruleset_imported_targets">%1$d قانون اضافه شد؛ %2$d قانون هدف سرور مشخص داشتند و از تونل می‌روند</string>
+    <string name="routing_ruleset_imported_unknown">%1$d هدف ناشناخته به proxy تغییر کرد</string>
     <string name="routing_ruleset_failed">ایمپورت ruleset ناموفق بود — آدرس یا اینترنت را بررسی کن</string>
     <string name="routing_ruleset_empty">در این ruleset قانون قابل‌استفاده‌ای نبود</string>
     <string name="routing_rule_locked">قفل‌شده</string>
@@ -587,6 +592,9 @@
     <string name="routing_rules_copied">%1$s قانون کپی شد</string>
     <string name="routing_rules_pasted">%1$s قانون اضافه شد</string>
     <string name="routing_rules_paste_failed">متن کلیپ‌بورد قانون معتبر نیست</string>
+    <string name="routing_rules_pasted_none">قانون جدیدی اضافه نشد — همه تکراری بودند</string>
+    <string name="routing_rule_duplicate">این قانون قبلاً اضافه شده است</string>
+    <string name="routing_rule_invalid">الگوی قانون معتبر نیست</string>
 
     <!-- 3.1.0 — PattNG: per-app proxy -->
     <string name="perapp_title">پروکسی برای برنامه‌ها</string>
@@ -646,6 +654,9 @@
     <string name="logs_empty">هنوز رویدادی ثبت نشده است</string>
     <string name="logs_clear">پاک کردن</string>
     <string name="logs_share">ارسال</string>
+    <string name="logs_share_filtered">گزارش فیلترشده با «%1$s» — %2$s از %3$s خط</string>
+    <string name="logs_clear_title">پاک کردن گزارش‌ها؟</string>
+    <string name="logs_clear_body">همه خط‌های این گزارش پاک می‌شوند. این کار قابل بازگشت نیست.</string>
     <string name="cd_back">بازگشت</string>
     <string name="cd_more_options">گزینه‌های بیشتر</string>
     <string name="cd_refresh">به‌روزرسانی</string>
@@ -845,6 +856,8 @@
     <string name="manual_fingerprint">فینگرپرینت</string>
     <string name="manual_fingerprint_default">پیش‌فرض (chrome)</string>
     <string name="manual_allow_insecure">اجازه به گواهی نامعتبر</string>
+    <string name="manual_allow_insecure_rust_note">در این نسخه نادیده گرفته می‌شود؛ برای اعتماد به گواهی از پین (pcs/vcn) استفاده کنید</string>
+    <string name="manual_ech_rust_note">در این نسخه ECH توسط هسته پشتیبانی نمی‌شود</string>
     <string name="manual_alpn">ALPN</string>
     <string name="manual_cipher_suites">Cipher suites</string>
     <string name="manual_reality_pbk">کلید عمومی Reality</string>
