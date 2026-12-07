@@ -43,11 +43,25 @@ internal fun Hysteria2Editor(ctx: EditorCtx) {
         value = f("sni"),
         onValueChange = { setF("sni", it) }
     )
-    ManualChipRow(
-        labelRes = R.string.manual_insecure,
-        options = listOf("0", "1"),
-        selected = f("insecure").ifEmpty { "0" },
-        onSelect = { setF("insecure", it) }
+    // 1.0.20: the insecure chip was a placebo — the parser stores
+    // it but no outbound ever emits it (cert trust for Hy2 is via
+    // pinning, pcs/vcn, below). Removed.
+    // 1.0.20: cp/esr/alpn ride the Hy2 tlsSettings — fields for them.
+    ManualCycleRow(
+        labelRes = R.string.manual_curve_preferences,
+        options = listOf("", "X25519MLKEM768", "X25519", "X25519MLKEM768,X25519"),
+        selected = f("cp"),
+        onSelect = { setF("cp", it) }
+    )
+    ManualSwitchRow(
+        labelRes = R.string.manual_enable_session_resumption,
+        checked = f("esr") == "1",
+        onChange = { setF("esr", if (it) "1" else "0") }
+    )
+    ManualField(
+        labelRes = R.string.manual_alpn,
+        value = f("alpn"),
+        onValueChange = { setF("alpn", it) }
     )
     // Obfs type (PattNG's shownHysteria2Obfs rule): the packet
     // sizes make it gecko whatever the stored obfs says, and no
@@ -133,16 +147,20 @@ internal fun Hysteria2Editor(ctx: EditorCtx) {
         expanded = ctx.showEch,
         onExpandedChange = ctx.onShowEch,
     ) {
-        ManualField(
-            labelRes = R.string.manual_ech,
-            value = f("ech"),
-            onValueChange = { setF("ech", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_ech_outbound,
-            value = f("echOutbound"),
-            onValueChange = { setF("echOutbound", it) }
-        )
+        // 1.0.20: ECH is dropped by this core — hide those two
+        // fields (pinning via vcn/pcs below still works).
+        if (!com.amyrmo.damavand.lite.XrayConfig.RUST_CORE) {
+            ManualField(
+                labelRes = R.string.manual_ech,
+                value = f("ech"),
+                onValueChange = { setF("ech", it) }
+            )
+            ManualField(
+                labelRes = R.string.manual_ech_outbound,
+                value = f("echOutbound"),
+                onValueChange = { setF("echOutbound", it) }
+            )
+        }
         ManualField(
             labelRes = R.string.manual_vcn,
             value = f("vcn"),
