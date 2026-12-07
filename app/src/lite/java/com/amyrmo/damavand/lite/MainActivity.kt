@@ -140,6 +140,10 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_PENDING_CONNECT, pendingConnect)
         outState.putBoolean(STATE_PENDING_FASTEST, pendingFastest)
+        // 1.0.20 (audit): the geo kind picked before the file picker
+        // opened was lost on rotation — the import then landed in
+        // the wrong geo slot.
+        outState.putString(STATE_PENDING_GEO_KIND, pendingGeoKind)
     }
 
     // 3.2.0 (PattNG): custom geo import file picker.
@@ -190,6 +194,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState != null) {
             pendingConnect = savedInstanceState.getBoolean(STATE_PENDING_CONNECT)
             pendingFastest = savedInstanceState.getBoolean(STATE_PENDING_FASTEST)
+            pendingGeoKind = savedInstanceState.getString(STATE_PENDING_GEO_KIND, "geoip")
         }
         // 2.0.0: if the first Compose frame throws, show a plain error
         // view instead of dying — and the crash handler in LiteApp has
@@ -291,7 +296,17 @@ class MainActivity : ComponentActivity() {
         // recreation cannot replay it, and autoConnectOnce() is
         // once-guarded in the ViewModel (which outlives recreations).
         when (consumeLiteAction(intent)) {
-            "connect" -> requestConnect()
+            "connect" -> {
+                // 1.0.20 (audit): a Tasker task naming a profile
+                // arrives here when the VPN permission was missing —
+                // select it first, or the app would connect the
+                // selected profile instead of the task's.
+                intent.getStringExtra("lite_profile_id")?.takeIf { it.isNotBlank() }?.let {
+                    vm.selectProfile(it)
+                }
+                intent.removeExtra("lite_profile_id")
+                requestConnect()
+            }
             "disconnect" -> vm.disconnect()
             else -> runCatching { vm.autoConnectOnce() }
         }
@@ -309,7 +324,15 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         // 3.2.0: shortcut / widget action while the app is already open.
         when (consumeLiteAction(intent)) {
-            "connect" -> requestConnect()
+            "connect" -> {
+                // 1.0.20 (audit): same named-profile carry-over as
+                // onCreate — a Tasker task must not lose its target.
+                intent.getStringExtra("lite_profile_id")?.takeIf { it.isNotBlank() }?.let {
+                    vm.selectProfile(it)
+                }
+                intent.removeExtra("lite_profile_id")
+                requestConnect()
+            }
             "disconnect" -> vm.disconnect()
         }
     }
@@ -351,6 +374,7 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val STATE_PENDING_CONNECT = "pending_connect"
         const val STATE_PENDING_FASTEST = "pending_fastest"
+        const val STATE_PENDING_GEO_KIND = "pending_geo_kind"
     }
 }
 
