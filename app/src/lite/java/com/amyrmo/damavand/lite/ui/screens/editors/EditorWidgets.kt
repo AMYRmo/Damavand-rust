@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.R
+import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
@@ -215,11 +216,24 @@ internal fun TlsFields(
     }
     if (security == "tls") {
         if (showAllowInsecure) {
-            ManualSwitchRow(
-                labelRes = R.string.manual_allow_insecure,
-                checked = f("allowInsecure") == "1",
-                onChange = { setF("allowInsecure", if (it) "1" else "0") }
-            )
+            // 1.0.20: allowInsecure is parsed and kept for the
+            // round-trip but NEVER emitted by this core — presenting
+            // it as a working switch lied to the user. Hide it and
+            // point at pinning (pcs/vcn) instead.
+            if (XrayConfig.RUST_CORE) {
+                Text(
+                    text = stringResource(R.string.manual_allow_insecure_rust_note),
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn
+                )
+            } else {
+                ManualSwitchRow(
+                    labelRes = R.string.manual_allow_insecure,
+                    checked = f("allowInsecure") == "1",
+                    onChange = { setF("allowInsecure", if (it) "1" else "0") }
+                )
+            }
         }
         if (showAlpn) {
             ManualField(
@@ -252,16 +266,27 @@ internal fun TlsFields(
         // 3.2.9 (PattNG, the rest): ECH config list + the outbound
         // the ECH query goes through (raw JSON), verify peer cert by
         // name, pinned CA SHA-256.
-        ManualField(
-            labelRes = R.string.manual_ech,
-            value = f("ech"),
-            onValueChange = { setF("ech", it) }
-        )
-        ManualField(
-            labelRes = R.string.manual_ech_outbound,
-            value = f("echOutbound"),
-            onValueChange = { setF("echOutbound", it) }
-        )
+        // 1.0.20: ECH is dropped by this core (RUST_CORE) — the
+        // fields were a placebo. Hide them with a note instead.
+        if (XrayConfig.RUST_CORE) {
+            Text(
+                text = stringResource(R.string.manual_ech_rust_note),
+                fontSize = 12.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn
+            )
+        } else {
+            ManualField(
+                labelRes = R.string.manual_ech,
+                value = f("ech"),
+                onValueChange = { setF("ech", it) }
+            )
+            ManualField(
+                labelRes = R.string.manual_ech_outbound,
+                value = f("echOutbound"),
+                onValueChange = { setF("echOutbound", it) }
+            )
+        }
         ManualField(
             labelRes = R.string.manual_vcn,
             value = f("vcn"),
@@ -556,7 +581,10 @@ internal fun FinalMaskFields(ctx: EditorCtx) {
             singleLine = false,
             minLines = 3
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             ManualChip(
                 label = "tlshello-0-len",
                 selected = ctx.f("finalmask") == FinalMaskPresets.TLSHELLO_0_LEN,
@@ -605,15 +633,18 @@ internal fun KcpFields(ctx: EditorCtx) {
         value = ctx.f("kcpSeed"),
         onValueChange = { ctx.setF("kcpSeed", it) }
     )
+    // 1.0.20: digits only — "abc" used to be written into the link
+    // and silently dropped at emission, leaving the user believing
+    // the value was set.
     ManualField(
         labelRes = R.string.manual_kcp_mtu,
         value = ctx.f("kcpMtu"),
-        onValueChange = { ctx.setF("kcpMtu", it) }
+        onValueChange = { ctx.setF("kcpMtu", it.filter { c -> c.isDigit() }) }
     )
     ManualField(
         labelRes = R.string.manual_kcp_tti,
         value = ctx.f("kcpTti"),
-        onValueChange = { ctx.setF("kcpTti", it) }
+        onValueChange = { ctx.setF("kcpTti", it.filter { c -> c.isDigit() }) }
     )
 }
 
