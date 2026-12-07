@@ -75,15 +75,34 @@ class TaskerActivity : ComponentActivity() {
         val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         LiteColors.applyDark(when (themeMode) { "light" -> false; "dark" -> true; else -> systemDark })
+        // 1.0.20 (audit): the edits lived in plain activity fields —
+        // a rotation recreated the activity and initSelection()
+        // overwrote them from the ORIGINAL intent bundle. Restore
+        // the user's edits instead when they exist.
+        if (savedInstanceState != null) {
+            switchState = savedInstanceState.getBoolean(KEY_SWITCH_STATE, false)
+            selectedPosition = savedInstanceState.getInt(KEY_SELECTED_POSITION, -1)
+        }
         items.add(TaskerItem(label = "Default", guid = TaskerLauncher.TASKER_DEFAULT_GUID))
         lifecycleScope.launch(Dispatchers.IO) {
             ProfileRepository(applicationContext).loadProfiles()
                 .forEach { items.add(TaskerItem(label = it.name, guid = it.id)) }
             withContext(Dispatchers.Main) {
-                initSelection()
+                if (savedInstanceState == null) initSelection()
                 setContent { TaskerScreen() }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_SWITCH_STATE, switchState)
+        outState.putInt(KEY_SELECTED_POSITION, selectedPosition)
+    }
+
+    companion object {
+        private const val KEY_SWITCH_STATE = "tasker_switch_state"
+        private const val KEY_SELECTED_POSITION = "tasker_selected_position"
     }
 
     private fun initSelection() {
