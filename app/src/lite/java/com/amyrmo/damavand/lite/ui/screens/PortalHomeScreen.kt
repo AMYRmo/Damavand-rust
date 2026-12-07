@@ -989,7 +989,9 @@ private fun PortalDoor(
     val ink by animateColorAsState(
         when {
             error -> LiteColors.text
-            connected -> Color.White
+            // 1.0.20 (audit): white ink on a near-white dynamic/light
+            // accent was invisible — onAccent follows the accent.
+            connected -> LiteColors.onAccent
             else -> LiteColors.text
         },
         tween(700),
