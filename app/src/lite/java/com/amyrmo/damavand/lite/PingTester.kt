@@ -42,12 +42,35 @@ object PingTester {
 
     private const val TIMEOUT_MS = 5000
 
+    /**
+     * 1.0.20 (audit): one shared daemon pool for DNS resolves — the
+     * first cut made a newSingleThreadExecutor per resolve and never
+     * shut it down, leaking a thread per ping. A cached pool gives a
+     * stuck lookup its own thread (a single shared thread would
+     * serialise every later resolve behind the stuck one) and reaps
+     * idle threads after 60 s; daemon threads never hold the process.
+     */
+    private val dnsExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+        Thread(r, "ping-dns").apply { isDaemon = true }
+    }
+
     // 3.2.11 (PattNG PREF_PREFER_IPV6): when the profile's address is a
     // hostname, pick the resolved address of the preferred family.
     private fun resolveTarget(host: String, preferIpv6: Boolean): InetAddress {
-        val all = runCatching { InetAddress.getAllByName(host) }.getOrNull()
-            ?: return InetAddress.getByName(host)
-        return all.firstOrNull { (it is Inet6Address) == preferIpv6 } ?: all.first()
+        // 1.0.20: getAllByName has no timeout — a stuck mobile DNS
+        // lookup used to hold a sweep semaphore permit for the
+        // system DNS timeout (tens of seconds) and stall the whole
+        // ping sweep. Resolve on a worker with a 5 s budget instead.
+        val future = dnsExecutor.submit<InetAddress> {
+            val all = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+                ?: return@submit InetAddress.getByName(host)
+            all.firstOrNull { (it is Inet6Address) == preferIpv6 } ?: all.first()
+        }
+        return try {
+            future.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            future.cancel(true)
+        }
     }
 
     fun ping(profile: Profile, preferIpv6: Boolean = false): Long {
