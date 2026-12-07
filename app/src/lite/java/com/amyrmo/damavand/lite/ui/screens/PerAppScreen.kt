@@ -27,12 +27,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +55,7 @@ import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -63,14 +66,34 @@ import kotlinx.coroutines.withContext
 fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val mode by vm.perAppMode.collectAsState(initial = "bypass")
     val selected by vm.perAppPackages.collectAsState()
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<Triple<String, String, Boolean>>?>(null) }
     // 1.0.5 (ZedSecure): system apps are hidden by default.
-    var showSystem by remember { mutableStateOf(false) }
+    var showSystem by rememberSaveable { mutableStateOf(false) }
     // 1.0.6 (ZedSecure): per-app icons, loaded lazily per row and
     // cached — getApplicationIcon is a binder call, so it runs on
     // IO and only once per package.
     val iconCache = remember { mutableStateMapOf<String, Drawable?>() }
+    // 1.0.20 (audit): the list loaded once and never refreshed — an
+    // app installed/uninstalled while the screen was open (or since
+    // the last visit) never appeared/disappeared. Reload on resume.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                // 1.0.20 (audit): the reload used to launch from a
+                // bare CoroutineScope(Dispatchers.IO) — unstructured,
+                // uncancelled when the screen left composition. A
+                // remembered composition scope is cancelled with it.
+                scope.launch(Dispatchers.IO) {
+                    apps = vm.installedApps()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { vm.installedApps() }
@@ -236,10 +259,14 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
         // 1.0.5 (ZedSecure): selected count, bulk actions and the
         // show-system toggle.
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // 1.0.20 (audit): the count used to include packages that
+            // are no longer installed — they cannot be unchecked from
+            // this screen, so count only what is installed here.
+            val installedPkgs = apps.orEmpty().map { it.second }.toSet()
             Text(
                 text = stringResource(
                     R.string.perapp_selected_count,
-                    LiteFormat.toPersian(selected.size.toString())
+                    LiteFormat.toPersian(selected.count { it in installedPkgs }.toString())
                 ),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -251,8 +278,12 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 vm.setPerAppPackages(selected + filtered.map { it.second }.toSet())
             }
             Spacer(Modifier.width(12.dp))
+            // 1.0.20 (audit): "select none" used to clear EVERYTHING
+            // while "select all" only touched the visible (filtered)
+            // list — the two actions now share the visible scope.
             BulkAction(textRes = R.string.perapp_select_none) {
-                vm.setPerAppPackages(emptySet())
+                val visible = filtered.map { it.second }.toSet()
+                vm.setPerAppPackages(selected - visible)
             }
             Spacer(Modifier.width(12.dp))
             BulkAction(textRes = R.string.perapp_invert) {
