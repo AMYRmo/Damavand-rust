@@ -168,17 +168,21 @@ fun StatsScreen(vm: LiteViewModel, connection: ConnectionUiState, scrollState: S
                 }
             }
             Spacer(Modifier.height(8.dp))
-            // X-axis labels: 60s ago / 30s ago / now.
+            // X-axis labels (1.0.20, audit): the old "60s / 30s / now"
+            // lied until 60 samples existed — 5 samples do not span
+            // 60 seconds. The labels now span the samples present
+            // (one per second), so a fresh chart reads "4s ago".
             Row(modifier = Modifier.fillMaxWidth()) {
+                val span = (chart.size - 1).coerceAtLeast(0)
                 Text(
-                    text = stringResource(R.string.stats_axis_60),
+                    text = stringResource(R.string.stats_axis_ago, LiteFormat.toPersian(span.toString())),
                     fontSize = 11.sp,
                     color = LiteColors.textMuted,
                     fontFamily = Vazirmatn
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = stringResource(R.string.stats_axis_30),
+                    text = stringResource(R.string.stats_axis_ago, LiteFormat.toPersian((span / 2).toString())),
                     fontSize = 11.sp,
                     color = LiteColors.textMuted,
                     fontFamily = Vazirmatn
@@ -465,7 +469,7 @@ private fun StatsRangeChip(
             text = stringResource(labelRes),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (selected) Color.White else LiteColors.textSecondary,
+            color = if (selected) LiteColors.onAccent else LiteColors.textSecondary,
             fontFamily = Vazirmatn,
             maxLines = 1
         )
