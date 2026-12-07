@@ -96,61 +96,113 @@ class LiteTileService : TileService() {
     }
 
     private fun connect() {
-        // No VPN permission yet → the app owns that flow.
-        if (VpnService.prepare(this) != null) {
-            openApp()
-            return
-        }
-        // 1.0.7 (B-12/D-1): the DataStore reads ran in runBlocking on
-        // the tile's main thread; do them on a worker thread instead
-        // — a QS tap is a user interaction, so the foreground-service
-        // start from here stays allowed.
+        // 1.0.20 (audit): the tile ignored root mode — it opened the
+        // app whenever VpnService.prepare() was non-null, but root
+        // mode needs no VPN permission at all. Check the mode first
+        // (on the worker thread — DataStore reads stay off main).
         Thread({
             try {
                 val store = SettingsStore(applicationContext)
-                val repo = ProfileRepository(applicationContext)
-                val selectedId = runBlocking { store.selectedProfileIdNow() }
-                // 3.2.16 (#50): a selected chain/Auto entry now connects
-                // as itself instead of falling back to the fastest five.
-                // 1.0.7 (D-1): build is suspend — this is the worker
-                // thread, so runBlocking here is fine.
-                val intent = runBlocking { StartIntent.build(applicationContext, selectedId) }
-                    ?: run {
-                        val profiles = repo.loadProfiles()
-                        val (testUrl, killSwitch) = runBlocking {
-                            store.testUrlNow() to store.killSwitchNow()
-                        }
-                        val candidates = profiles.filter { !it.isAether && it.lastPingMs > 0 }
-                            .sortedBy { it.lastPingMs }.take(5).map { it.link }
-                        val first = profiles.firstOrNull()
-                        if (candidates.isEmpty() && first == null) {
-                            openApp()
-                            return@Thread
-                        }
-                        Intent(this, LiteVpnService::class.java).apply {
-                            action = LiteVpnService.ACTION_START
-                            if (candidates.isNotEmpty()) {
-                                putStringArrayListExtra(
-                                    LiteVpnService.EXTRA_CANDIDATES, ArrayList(candidates)
-                                )
-                            } else {
-                                first?.let {
-                                    putExtra(LiteVpnService.EXTRA_LINK, it.link)
-                                    if (it.isAether) putExtra(LiteVpnService.EXTRA_AETHER, true)
-                                }
-                            }
-                            putExtra(LiteVpnService.EXTRA_TEST_URL, testUrl)
-                            putExtra(LiteVpnService.EXTRA_KILL_SWITCH, killSwitch)
-                        }
-                    }
-                // QS tile taps are a user interaction, so starting the
-                // foreground service from here is allowed; if it ever
-                // fails, fall back to opening the app.
-                startForegroundService(intent)
+                if (runBlocking { store.rootModeNow() }) {
+                    connectInRootMode(store)
+                    return@Thread
+                }
+                // No VPN permission yet → the app owns that flow.
+                if (VpnService.prepare(this) != null) {
+                    openApp()
+                    return@Thread
+                }
+                connectNormal(store)
             } catch (_: Exception) {
                 openApp()
             }
         }, "lite-tile-connect").start()
+    }
+
+    private fun connectInRootMode(store: SettingsStore) {
+        // Root mode: no VpnService.prepare() needed — the service
+        // starts the tunnel through the root proxy instead.
+        val repo = ProfileRepository(applicationContext)
+        val selectedId = runBlocking { store.selectedProfileIdNow() }
+        val intent = runBlocking { StartIntent.build(applicationContext, selectedId) }
+            ?: run {
+                val profiles = repo.loadProfiles()
+                val first = profiles.firstOrNull()
+                if (first == null) {
+                    openApp()
+                    return
+                }
+                // 1.0.20 (audit): the fallback used to omit the
+                // test-url / kill-switch extras — the service then
+                // defaulted kill-switch to OFF, so a tile connect in
+                // root mode silently ignored the user's setting.
+                // Mirror connectNormal's fallback extras here.
+                val (testUrl, killSwitch) = runBlocking {
+                    store.testUrlNow() to store.killSwitchNow()
+                }
+                Intent(this, LiteVpnService::class.java).apply {
+                    action = LiteVpnService.ACTION_START
+                    putExtra(LiteVpnService.EXTRA_LINK, first.link)
+                    if (first.isAether) putExtra(LiteVpnService.EXTRA_AETHER, true)
+                    putExtra(LiteVpnService.EXTRA_TEST_URL, testUrl)
+                    putExtra(LiteVpnService.EXTRA_KILL_SWITCH, killSwitch)
+                }
+            }
+        try {
+            startForegroundService(intent)
+        } catch (_: Exception) {
+            openApp()
+        }
+    }
+
+    private fun connectNormal(store: SettingsStore) {
+        // 1.0.7 (B-12/D-1): the DataStore reads ran in runBlocking on
+        // the tile's main thread; do them on a worker thread instead
+        // — a QS tap is a user interaction, so the foreground-service
+        // start from here stays allowed.
+        try {
+            val repo = ProfileRepository(applicationContext)
+            val selectedId = runBlocking { store.selectedProfileIdNow() }
+            // 3.2.16 (#50): a selected chain/Auto entry now connects
+            // as itself instead of falling back to the fastest five.
+            // 1.0.7 (D-1): build is suspend — this is the worker
+            // thread, so runBlocking here is fine.
+            val intent = runBlocking { StartIntent.build(applicationContext, selectedId) }
+                ?: run {
+                    val profiles = repo.loadProfiles()
+                    val (testUrl, killSwitch) = runBlocking {
+                        store.testUrlNow() to store.killSwitchNow()
+                    }
+                    val candidates = profiles.filter { !it.isAether && it.lastPingMs > 0 }
+                        .sortedBy { it.lastPingMs }.take(5).map { it.link }
+                    val first = profiles.firstOrNull()
+                    if (candidates.isEmpty() && first == null) {
+                        openApp()
+                        return
+                    }
+                    Intent(this, LiteVpnService::class.java).apply {
+                        action = LiteVpnService.ACTION_START
+                        if (candidates.isNotEmpty()) {
+                            putStringArrayListExtra(
+                                LiteVpnService.EXTRA_CANDIDATES, ArrayList(candidates)
+                            )
+                        } else {
+                            first?.let {
+                                putExtra(LiteVpnService.EXTRA_LINK, it.link)
+                                if (it.isAether) putExtra(LiteVpnService.EXTRA_AETHER, true)
+                            }
+                        }
+                        putExtra(LiteVpnService.EXTRA_TEST_URL, testUrl)
+                        putExtra(LiteVpnService.EXTRA_KILL_SWITCH, killSwitch)
+                    }
+                }
+            // QS tile taps are a user interaction, so starting the
+            // foreground service from here is allowed; if it ever
+            // fails, fall back to opening the app.
+            startForegroundService(intent)
+        } catch (_: Exception) {
+            openApp()
+        }
     }
 
     private fun openApp() {
