@@ -62,6 +62,7 @@ import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.RoutingRule
 import com.amyrmo.damavand.lite.RulesetImporter
+import com.amyrmo.damavand.lite.isValidRoutingPattern
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
 import com.amyrmo.damavand.lite.ui.components.CopyLineIcon
@@ -102,14 +103,24 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     // fresh session key — rememberSaveable inside it would otherwise
     // restore the previous rule's fields.
     var addRuleSession by remember { mutableIntStateOf(0) }
-    var ruleToDelete by remember { mutableStateOf<RoutingRule?>(null) }
+    var ruleToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     // 1.0.6 (rule editor): the rule being edited, and the drag
     // reorder state — `order` mirrors the rule list locally while
     // a row is being dragged; the store move lands on drag stop.
-    var ruleToEdit by remember { mutableStateOf<RoutingRule?>(null) }
+    // 1.0.20 (audit): ids, not objects — the objects were remember()
+    // state and the dialog vanished on rotation.
+    var ruleToEditId by rememberSaveable { mutableStateOf<String?>(null) }
+    val ruleToDelete = ruleToDeleteId?.let { id -> rules.firstOrNull { it.id == id } }
+    val ruleToEditId = rule.idToEditId?.let { id -> rules.firstOrNull { it.id == id } }
     val listState = rememberLazyListState()
     var order by remember { mutableStateOf(rules) }
-    LaunchedEffect(rules) { order = rules }
+    // 1.0.20 (audit): same mid-drag snap-back as SubscriptionsScreen
+    // — resync only when the SET of ids changes, not on every emit.
+    LaunchedEffect(rules) {
+        if (rules.map { it.id }.toSet() != order.map { it.id }.toSet()) {
+            order = rules
+        }
+    }
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
         val f = order.indexOfFirst { it.id == from.key }
         val t = order.indexOfFirst { it.id == to.key }
@@ -257,6 +268,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val copiedFmt = stringResource(R.string.routing_rules_copied)
                         val pastedFmt = stringResource(R.string.routing_rules_pasted)
+                        val pastedNoneMsg = stringResource(R.string.routing_rules_pasted_none)
                         val pasteFailedMsg = stringResource(R.string.routing_rules_paste_failed)
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         ClipboardButton(
@@ -274,7 +286,13 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                             icon = { DownloadLineIcon(size = 16.dp, color = LiteColors.accent) },
                             labelRes = R.string.routing_rules_paste,
                             onClick = {
-                                val text = clipboard?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                // 1.0.20 (audit): getItemAt(0) on an
+                                // empty clipboard crashed — check the
+                                // item count first.
+                                val clip = clipboard?.primaryClip
+                                val text = if (clip != null && clip.itemCount > 0) {
+                                    clip.getItemAt(0)?.text?.toString().orEmpty()
+                                } else ""
                                 val parsed: List<RoutingRule>? = try {
                                     clipboardJson.decodeFromString<List<RoutingRule>>(text.trim())
                                 } catch (_: Exception) {
@@ -285,10 +303,16 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                                 if (parsed.isNullOrEmpty()) {
                                     AppNotificationManager.show(pasteFailedMsg)
                                 } else {
-                                    vm.importRules(parsed)
-                                    AppNotificationManager.show(
-                                        String.format(pastedFmt, LiteFormat.toPersian(parsed.size.toString()))
-                                    )
+                                    // 1.0.20 (audit): the toast used to
+                                    // claim every pasted rule landed —
+                                    // duplicates are dropped by the
+                                    // store, so report the real count.
+                                    vm.importRules(parsed) { added ->
+                                        AppNotificationManager.show(
+                                            if (added > 0) String.format(pastedFmt, LiteFormat.toPersian(added.toString()))
+                                            else pastedNoneMsg
+                                        )
+                                    }
                                 }
                             }
                         )
@@ -352,11 +376,11 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                                 if (rule.locked) {
                                     AppNotificationManager.show(lockedToast)
                                 } else {
-                                    ruleToEdit = rule
+                                    ruleToEditId = rule.id
                                 }
                             },
                             onToggleLock = { vm.setRoutingRuleLocked(rule, !rule.locked) },
-                            onDelete = { ruleToDelete = rule },
+                            onDelete = { ruleToDeleteId = rule.id },
                             onDragStopped = {
                                 val target = rules.getOrNull(
                                     order.indexOfFirst { it.id == rule.id }
@@ -380,6 +404,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
         key(addRuleSession) {
             RuleDialog(
                 rule = null,
+                existingPatterns = rules.map { it.pattern }.toSet(),
                 onDismiss = { showAddRule = false },
                 onSave = { name, pattern, action, _ ->
                     vm.addRoutingRule(name, pattern, action)
@@ -395,7 +420,8 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
         key(editing.id) {
             RuleDialog(
                 rule = editing,
-                onDismiss = { ruleToEdit = null },
+                existingPatterns = rules.filter { it.id != editing.id }.map { it.pattern }.toSet(),
+                onDismiss = { ruleToEditId = null },
                 onSave = { name, pattern, action, locked ->
                     vm.updateRoutingRule(
                         editing.copy(
@@ -405,7 +431,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                             locked = locked
                         )
                     )
-                    ruleToEdit = null
+                    ruleToEditId = null
                 }
             )
         }
@@ -416,6 +442,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
         // composition, so stringResource cannot be called there.
         val importedFmt = stringResource(R.string.routing_ruleset_imported)
         val importedTargetsFmt = stringResource(R.string.routing_ruleset_imported_targets)
+        val importedUnknownFmt = stringResource(R.string.routing_ruleset_imported_unknown)
         val failedMsg = stringResource(R.string.routing_ruleset_failed)
         val emptyMsg = stringResource(R.string.routing_ruleset_empty)
         RulesetImportDialog(
@@ -423,12 +450,18 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
             onImport = { url ->
                 vm.importRulesetFromUrl(url) { result ->
                     val msg = when (result) {
-                        is RulesetImporter.ImportResult.Imported ->
-                            if (result.profileTargets > 0) {
+                        is RulesetImporter.ImportResult.Imported -> {
+                            val base = if (result.profileTargets > 0) {
                                 String.format(importedTargetsFmt, result.added, result.profileTargets)
                             } else {
                                 String.format(importedFmt, result.added)
                             }
+                            // 1.0.20: tell the user when rules lost an
+                            // unknown target (remapped to proxy).
+                            if (result.unknownTargets > 0) {
+                                "$base — " + String.format(importedUnknownFmt, result.unknownTargets)
+                            } else base
+                        }
                         RulesetImporter.ImportResult.Failed -> failedMsg
                         RulesetImporter.ImportResult.Empty -> emptyMsg
                     }
@@ -441,7 +474,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val deleting = ruleToDelete
     if (deleting != null) {
         AlertDialog(
-            onDismissRequest = { ruleToDelete = null },
+            onDismissRequest = { ruleToDeleteId = null },
             title = {
                 Text(
                     text = stringResource(R.string.routing_delete_title),
@@ -463,7 +496,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 TextButton(
                     onClick = {
                         vm.deleteRoutingRule(deleting.id)
-                        ruleToDelete = null
+                        ruleToDeleteId = null
                     }
                 ) {
                     Text(
@@ -476,7 +509,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { ruleToDelete = null }) {
+                TextButton(onClick = { ruleToDeleteId = null }) {
                     Text(
                         text = stringResource(R.string.sub_import_cancel),
                         fontSize = 14.sp,
@@ -729,6 +762,7 @@ private fun ReorderableCollectionItemScope.RoutingRuleRow(
 @Composable
 private fun RuleDialog(
     rule: RoutingRule?,
+    existingPatterns: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onSave: (String, String, String, Boolean) -> Unit
 ) {
@@ -736,6 +770,15 @@ private fun RuleDialog(
     var pattern by rememberSaveable { mutableStateOf(rule?.pattern ?: "") }
     var action by rememberSaveable { mutableStateOf(rule?.action ?: "proxy") }
     var locked by rememberSaveable { mutableStateOf(rule?.locked ?: false) }
+    // 1.0.20 (audit): the dialog used to accept duplicates and
+    // invalid patterns — both silently saved a rule that matches
+    // nothing. Validate live and block the save.
+    val patternErrorRes = when {
+        pattern.isBlank() -> null
+        !isValidRoutingPattern(pattern) -> R.string.routing_rule_invalid
+        pattern.trim() in existingPatterns -> R.string.routing_rule_duplicate
+        else -> null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -800,6 +843,15 @@ private fun RuleDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(6.dp))
+                if (patternErrorRes != null) {
+                    Text(
+                        text = stringResource(patternErrorRes),
+                        fontSize = 12.sp,
+                        color = LiteColors.error,
+                        fontFamily = Vazirmatn
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 Text(
                     text = stringResource(R.string.routing_rule_pattern_examples),
                     fontSize = 12.sp,
@@ -879,7 +931,7 @@ private fun RuleDialog(
         confirmButton = {
             TextButton(
                 onClick = { onSave(name, pattern, action, locked) },
-                enabled = pattern.isNotBlank()
+                enabled = pattern.isNotBlank() && patternErrorRes == null
             ) {
                 Text(
                     text = stringResource(
