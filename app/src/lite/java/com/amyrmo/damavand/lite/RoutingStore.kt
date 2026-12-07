@@ -11,6 +11,33 @@ import java.io.File
  * files (3.1.0, PattNG). Same quiet pattern as ProfileRepository:
  * a read failure returns the default, a write failure is swallowed.
  */
+/**
+ * Whether a routing-rule pattern is usable (1.0.20, audit): a bare
+ * domain / IP, or one of the Xray rule prefixes with a non-empty
+ * value. Anything else (an unknown `foo:` prefix, whitespace, an
+ * uncompilable `regexp:`) never reaches the config — the dialog
+ * rejects it instead of saving a rule that matches nothing.
+ */
+fun isValidRoutingPattern(raw: String): Boolean {
+    val pattern = raw.trim()
+    if (pattern.isEmpty() || pattern.any { it.isWhitespace() }) return false
+    val colon = pattern.indexOf(':')
+    if (colon < 0) {
+        return pattern.all { it.isLetterOrDigit() || it in ".-" } && pattern.contains('.')
+            || pattern.all { it.isDigit() || it == '.' }
+    }
+    val prefix = pattern.substring(0, colon)
+    val rest = pattern.substring(colon + 1)
+    if (rest.isEmpty()) return false
+    if (prefix !in setOf(
+            "domain", "full", "domain-keyword", "domain-suffix",
+            "geosite", "geoip", "ip", "ext", "regexp", "port", "source"
+        )
+    ) return false
+    if (prefix == "regexp") return runCatching { Regex(rest); true }.getOrDefault(false)
+    return true
+}
+
 class RoutingStore(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -118,7 +145,10 @@ class RoutingStore(private val context: Context) {
             val to = list.indexOfFirst { it.id == toId }
             if (from < 0 || to < 0 || from == to) return
             val rule = list.removeAt(from)
-            list.add(to, rule)
+            // 1.0.20: after removeAt, indices above `from` shift down
+            // one — inserting at the original `to` landed a downward
+            // drag AFTER its target, contradicting the docstring.
+            list.add(if (from < to) to - 1 else to, rule)
             saveRouting(config.copy(rules = list))
         }
     }
@@ -234,6 +264,12 @@ class RoutingStore(private val context: Context) {
     }
 
     fun loadUsageDays(): Map<String, Map<String, Long>> {
+        // 1.0.20: the prune/migration save below used to run outside
+        // fileLock and could overwrite a just-recorded increment.
+        return synchronized(fileLock) { loadUsageDaysLocked() }
+    }
+
+    private fun loadUsageDaysLocked(): Map<String, Map<String, Long>> {
         return try {
             if (!usageFile.exists()) return emptyMap()
             val text = usageFile.readText()
