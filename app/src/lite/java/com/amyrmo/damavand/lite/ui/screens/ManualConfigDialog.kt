@@ -131,7 +131,11 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
     when (p.proto) {
         "vless", "vmess" -> {
             f["uuid"] = p.id
-            f["security"] = p.tls.ifEmpty { "tls" }
+            // 1.0.20: the parser returns "" for a link with no
+            // security param and the core treats that as plaintext
+            // — defaulting to "tls" here silently upgraded a
+            // plaintext profile to TLS on save.
+            f["security"] = p.tls.ifEmpty { "none" }
             f["net"] = p.net.ifEmpty { "tcp" }
             f["sni"] = p.sni
             f["path"] = p.path
@@ -170,11 +174,15 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["esr"] = if (p.enableSessionResumption) "1" else "0"
             f["tut"] = p.tcpUserTimeout.takeIf { it > 0 }?.toString() ?: ""
             if (p.proto == "vless") f["encryption"] = p.encryption
-            else f["vmessSecurity"] = p.vmessSecurity
+            // 1.0.20: a legacy scy=none/zero matches no menu item
+            // and the checker rejects it on save — normalize to auto.
+            else f["vmessSecurity"] = p.vmessSecurity.takeIf {
+                it in setOf("auto", "aes-128-gcm", "chacha20-poly1305")
+            } ?: "auto"
         }
         "trojan" -> {
             f["password"] = p.id
-            f["security"] = p.tls.ifEmpty { "tls" }
+            f["security"] = p.tls.ifEmpty { "none" }
             f["sni"] = p.sni
             // 1.0.8 (PattNG ServerTrojanActivity): the transport —
             // without it, editing a Trojan-WS/gRPC/XHTTP link
@@ -257,6 +265,11 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["password"] = p.id
             f["sni"] = p.sni
             f["insecure"] = p.hyInsecure
+            // 1.0.20: cp/esr/alpn were parsed and honoured by the
+            // outbound but never loaded — an edit dropped them.
+            f["cp"] = p.curvePreferences
+            f["esr"] = if (p.enableSessionResumption) "1" else "0"
+            f["alpn"] = p.alpn
             // 1.0.2: salamander obfs password — without it, editing
             // an imported obfs link would silently drop it on save.
             f["obfsPassword"] = p.obfsPassword
@@ -297,6 +310,7 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             f["pcs"] = p.pinnedCA256
             f["spx"] = p.spiderX
             f["pqv"] = p.mldsa65Verify
+            f["allowInsecure"] = if (p.allowInsecure) "1" else "0"
             f["finalmask"] = p.finalMaskJson
             f["tut"] = p.tcpUserTimeout.takeIf { it > 0 }?.toString() ?: ""
         }
@@ -333,8 +347,14 @@ private fun ManualConfigEditor(
     onSave: (String, String, (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var proto by remember { mutableStateOf(initialProto) }
-    val fields = remember {
+    // 1.0.20: the remembers were unkeyed — reusing this dialog for
+    // another profile kept server A's fields on screen for server B,
+    // and switching protocol chips kept incompatible keys (a VLESS
+    // Reality profile switched to Shadowsocks saved security=reality
+    // on an SS link). Key on the inputs and clear incompatible keys
+    // on a protocol change.
+    var proto by remember(initialProto) { mutableStateOf(initialProto) }
+    val fields = remember(initialProto, initialFields) {
         mutableStateMapOf<String, String>().apply { putAll(initialFields) }
     }
     var error by remember { mutableStateOf(false) }
@@ -471,7 +491,21 @@ private fun ManualConfigEditor(
                                     else -> p.replaceFirstChar { it.uppercase() }
                                 },
                                 selected = proto == p,
-                                onClick = { proto = p; error = false }
+                                // 1.0.20: switching protocol clears
+                                // proto-incompatible keys (security /
+                                // net / mode / flow / encryption), or
+                                // a VLESS Reality profile switched to
+                                // Shadowsocks saved security=reality.
+                                onClick = {
+                                    if (p != proto) {
+                                        for (k in listOf(
+                                            "security", "net", "mode", "flow",
+                                            "encryption", "vmessSecurity",
+                                        )) fields.remove(k)
+                                        proto = p
+                                    }
+                                    error = false
+                                }
                             )
                         }
                     }
@@ -534,6 +568,20 @@ private fun ManualConfigEditor(
                         "wg" -> WgEditor(ctx)
                         "masque" -> MasqueEditor(ctx)
                     }
+                }
+                // 1.0.20 (audit): a plaintext config used to save
+                // with no warning anywhere — say so, plainly, before
+                // the user saves it.
+                val isPlaintext = (proto in setOf("vless", "vmess", "trojan") && f("security") == "none") ||
+                    (proto == "ss" && (f("method").isEmpty() || f("method") == "none"))
+                if (isPlaintext) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.manual_plaintext_warning),
+                        fontSize = 12.sp,
+                        color = LiteColors.amber,
+                        fontFamily = Vazirmatn
+                    )
                 }
                 if (error) {
                     Spacer(Modifier.height(8.dp))
@@ -599,6 +647,63 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
     val rawAddr = f["addr"].orEmpty().trim().removePrefix("[").removeSuffix("]")
     val addr = if (':' in rawAddr) "[$rawAddr]" else rawAddr
     val port = f["port"].orEmpty().trim()
+    // 1.0.20: a non-numeric / out-of-range port used to pass into
+    // the link and only fail later at parse time.
+    if (port.isNotEmpty() && port.toIntOrNull() !in 1..65535) return null
+    // 1.0.20: invalid finalMask / MASQUE headers JSON was silently
+    // dropped at emission — the user believed the value was set.
+    // Reject it at save (the dialog shows its error state).
+    val fmJson = f["finalmask"].orEmpty().trim()
+    if (fmJson.isNotEmpty()) {
+        try { JSONObject(fmJson) } catch (_: Exception) { return null }
+    }
+    if (proto == "masque") {
+        val headersJson = f["headers"].orEmpty().trim()
+        if (headersJson.isNotEmpty()) {
+            try { JSONObject(headersJson) } catch (_: Exception) { return null }
+        }
+    }
+    // 1.0.20 (audit): Hysteria2 bandwidth / hopping used to be
+    // silently dropped when unparseable (a bare number, "abc",
+    // a reversed range) — the user thought the value was saved.
+    // These validate; buildManualLink returns null (error) on bad.
+    //
+    // A bare number in this field means Mbps: the field is labelled
+    // "(e.g. 100Mbps)" and loads as "N Mbps" from a link, but
+    // toMbpsInt() reads a bare number as bits/s — "100" would save
+    // as 1 Mbps. Normalise it before converting, in both places.
+    fun normalizeBandwidth(value: String): String {
+        val v = value.trim()
+        return if (v.matches(Regex("""\d+(\.\d+)?"""))) "$v Mbps" else v
+    }
+
+    fun isValidBandwidth(value: String): Boolean {
+        val v = normalizeBandwidth(value)
+        if (v.isEmpty()) return true
+        return Regex("""\d+(\.\d+)?\s*(Kbps|Mbps|Gbps|KBps|MBps|GBps|Kbit|Mbit|Gbit)?""", RegexOption.IGNORE_CASE)
+            .matches(v) && XrayConfig.Hy2Tuning.toMbpsInt(v) > 0
+    }
+
+    fun isValidHopPorts(value: String): Boolean {
+        val v = value.trim()
+        if (v.isEmpty()) return true
+        return v.split(',').all { part ->
+            val p = part.trim()
+            if ('-' in p) {
+                val (a, b) = p.split('-', limit = 2).map { it.toIntOrNull() ?: return false }
+                a in 1..65535 && b in 1..65535 && a <= b
+            } else {
+                (p.toIntOrNull() ?: return false) in 1..65535
+            }
+        }
+    }
+
+    fun isValidHopInterval(value: String): Boolean {
+        val v = value.trim()
+        if (v.isEmpty()) return true
+        return (v.toIntOrNull() ?: return false) > 0
+    }
+
     val frag = if (name.isEmpty()) "" else "#" + enc(name)
     fun query(vararg pairs: Pair<String, String>): String {
         val q = pairs.filter { it.second.isNotEmpty() }
@@ -693,7 +798,7 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                     "kcp" -> f["kcpSeed"].orEmpty()
                     else -> f["path"].orEmpty()
                 })
-                if (net == "xhttp") {
+                if (net == "xhttp" || net == "splithttp") {
                     if (f["mode"].orEmpty().isNotEmpty()) put("mode", f["mode"].orEmpty())
                     if (f["extra"].orEmpty().isNotEmpty()) put("extra", f["extra"].orEmpty())
                 }
@@ -703,6 +808,9 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 // 3.2.9: ECH + pinning + ML-DSA + spiderX ride too.
                 put("fp", f["fp"].orEmpty())
                 put("alpn", f["alpn"].orEmpty())
+                // 1.0.20: cs was shown in the editor but never written
+                // (unlike vless/trojan/ss).
+                put("cs", f["cs"].orEmpty())
                 put("ech", f["ech"].orEmpty())
                 put("echOutbound", f["echOutbound"].orEmpty())
                 put("vcn", f["vcn"].orEmpty())
@@ -826,6 +934,12 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
         "hysteria2" -> {
             val pass = f["password"].orEmpty().trim()
             if (pass.isEmpty() || addr.isEmpty() || port.isEmpty()) return null
+            // 1.0.20 (audit): unparseable bandwidth / hop values were
+            // silently dropped on save — reject them here instead.
+            if (!isValidBandwidth(f["brutalUp"].orEmpty())) return null
+            if (!isValidBandwidth(f["brutalDown"].orEmpty())) return null
+            if (!isValidHopPorts(f["hopPorts"].orEmpty())) return null
+            if (!isValidHopInterval(f["hopInterval"].orEmpty())) return null
             "hysteria2://${enc(pass)}@$addr:$port" + query(
                 "sni" to f["sni"].orEmpty(),
                 "insecure" to f["insecure"].orEmpty(),
@@ -848,6 +962,10 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "echOutbound" to f["echOutbound"].orEmpty(),
                 "vcn" to f["vcn"].orEmpty(),
                 "pcs" to f["pcs"].orEmpty(),
+                // 1.0.20: cp/esr/alpn ride the Hy2 tlsSettings too.
+                "cp" to f["cp"].orEmpty(),
+                "esr" to if (f["esr"] == "1") "1" else "",
+                "alpn" to f["alpn"].orEmpty(),
                 // 1.0.5: finalMask.
                 "finalmask" to f["finalmask"].orEmpty(),
                 // 1.0.8 (slice 5): port hopping rides `mport`
@@ -859,8 +977,8 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 // become 1 Mbps on save).
                 "mport" to f["hopPorts"].orEmpty(),
                 "hopinterval" to f["hopInterval"].orEmpty(),
-                "upmbps" to (XrayConfig.Hy2Tuning.toMbpsInt(f["brutalUp"].orEmpty()).takeIf { it > 0 }?.toString() ?: ""),
-                "downmbps" to (XrayConfig.Hy2Tuning.toMbpsInt(f["brutalDown"].orEmpty()).takeIf { it > 0 }?.toString() ?: ""),
+                "upmbps" to (XrayConfig.Hy2Tuning.toMbpsInt(normalizeBandwidth(f["brutalUp"].orEmpty())).takeIf { it > 0 }?.toString() ?: ""),
+                "downmbps" to (XrayConfig.Hy2Tuning.toMbpsInt(normalizeBandwidth(f["brutalDown"].orEmpty())).takeIf { it > 0 }?.toString() ?: ""),
             ) + frag
         }
         "wg" -> {
@@ -898,6 +1016,18 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "cp" to f["cp"].orEmpty(),
                 "esr" to if (f["esr"] == "1") "1" else "",
                 "tut" to f["tut"].orEmpty(),
+                // 1.0.20: fp/cs/ECH/pinning were editable but dropped
+                // on save — an h2 MASQUE link with a pinned CA
+                // silently unpinned itself.
+                "fp" to f["fp"].orEmpty(),
+                "cs" to f["cs"].orEmpty(),
+                "allowInsecure" to if (f["allowInsecure"] == "1") "1" else "",
+                "ech" to f["ech"].orEmpty(),
+                "echOutbound" to f["echOutbound"].orEmpty(),
+                "vcn" to f["vcn"].orEmpty(),
+                "pcs" to f["pcs"].orEmpty(),
+                "spx" to f["spx"].orEmpty(),
+                "pqv" to f["pqv"].orEmpty(),
                 "finalmask" to f["finalmask"].orEmpty(),
             ) + frag
         }
