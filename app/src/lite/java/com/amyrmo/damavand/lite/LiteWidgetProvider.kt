@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import androidx.compose.ui.graphics.toArgb
 
 /**
  * Home-screen widget (3.2.0, PattNG): status + speeds, connect /
@@ -46,11 +47,32 @@ class LiteWidgetProvider : AppWidgetProvider() {
         // 1.0.1.2 (#104): onUpdate arrives with no status (e.g. the
         // widget was just added while the VPN is connected) — fall back
         // to the persisted tile state instead of showing "Disconnected".
+        // 1.0.20 (audit): that fallback lied after a process kill —
+        // the prefs still said "connected" while the service was dead.
+        // Trust them only while the service is actually running.
         val tile = context.getSharedPreferences("lite_tile", Context.MODE_PRIVATE)
+        val serviceAlive = LiteVpnService.tunnelRunning
         val connected = state == LiteVpnService.STATE_CONNECTED ||
-            (state == null && tile.getBoolean("connected", false))
+            (state == null && serviceAlive && tile.getBoolean("connected", false))
         val connecting = state == LiteVpnService.STATE_CONNECTING ||
-            (state == null && tile.getBoolean("connecting", false))
+            (state == null && serviceAlive && tile.getBoolean("connecting", false))
+        // 1.0.20 (audit): the connect button was hardcoded Damavand
+        // Red — paint it with the picked palette accent instead. The
+        // id is mirrored into these prefs by LiteViewModel, so the
+        // widget reads it synchronously — no runBlocking DataStore
+        // read on the widget's main thread.
+        runCatching {
+            val paletteId = tile.getString("accent_palette", null)
+            val palette = paletteId?.let { com.amyrmo.damavand.lite.ui.theme.AccentPalettes.byId(it) }
+            val accent = palette?.accent ?: androidx.compose.ui.graphics.Color(0xFFE5322D)
+            val onAccent = palette?.onAccent ?: androidx.compose.ui.graphics.Color.White
+            views.setColorStateList(
+                R.id.widget_connect,
+                "setBackgroundTintList",
+                android.content.res.ColorStateList.valueOf(accent.toArgb())
+            )
+            views.setTextColor(R.id.widget_connect, onAccent.toArgb())
+        }
         views.setTextViewText(
             R.id.widget_status,
             when {
