@@ -200,9 +200,11 @@ object XrayController {
         runCatching { core?.outboundSelectionSnapshot() }.getOrNull()
 
     fun setOutboundSelectorOverride(groupTag: String, outboundTag: String): Boolean =
+        // 1.0.20: the old body returned true with no core running
+        // (the safe call skipped, no error) — a caller believed the
+        // override was applied when nothing was running.
         runCatching {
-            core?.setOutboundSelectorOverride(groupTag, outboundTag)
-            true
+            core?.let { it.setOutboundSelectorOverride(groupTag, outboundTag); true } ?: false
         }.getOrDefault(false)
 
     fun clearOutboundSelectorOverride(groupTag: String) {
