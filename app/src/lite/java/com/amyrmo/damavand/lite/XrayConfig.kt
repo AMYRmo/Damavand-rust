@@ -765,7 +765,9 @@ object XrayConfig {
             // 1.0.6 (PattNG P76, Hysteria2Fmt): a missing Hysteria2
             // port defaults to 443 instead of rejecting the link.
             val (addr, rawPort) = splitHostPort(hostPort)
-            val port = if (rawPort != 0) rawPort else if (proto == "hysteria2") 443 else 0
+            // 1.0.20: rawPort -1 is an invalid port — reject it (port
+            // 0 below); only a missing port (0) defaults Hy2 to 443.
+            val port = if (rawPort > 0) rawPort else if (rawPort == -1) 0 else if (proto == "hysteria2") 443 else 0
             if (addr.isEmpty() || port == 0) return null
             // 1.0.7 (C-10): an empty credential is a dead profile.
             // socks/http and masque are credential-less by design
@@ -903,23 +905,28 @@ object XrayConfig {
     }
 
     /**
-     * "host:port" or "[ipv6]:port" -> host (brackets removed) and port, 0
-     * when missing/invalid. A bracketed IPv6 literal used to be split at
-     * its first ':' ("[2001" / "db8::1]:443"), so every IPv6 link was
-     * rejected.
+     * "host:port" or "[ipv6]:port" -> host (brackets removed) and port:
+     * 0 when no port was given, -1 when a port was given but is
+     * invalid (non-numeric or out of 1..65535). A bracketed IPv6
+     * literal used to be split at its first ':' ("[2001" /
+     * "db8::1]:443"), so every IPv6 link was rejected.
+     * 1.0.20: the old code returned 0 for an invalid port too, so a
+     * Hysteria2 link with port 99999 silently dialled 443.
      */
     internal fun splitHostPort(hostPort: String): Pair<String, Int> {
         if (hostPort.startsWith("[")) {
             val end = hostPort.indexOf(']')
-            if (end < 0) return "" to 0
+            if (end < 0) return "" to -1
             val host = hostPort.substring(1, end)
             val rest = hostPort.substring(end + 1)
-            val port = if (rest.startsWith(":")) rest.substring(1).toIntOrNull() ?: 0 else 0
-            return host to (port.takeIf { it in 1..65535 } ?: 0)
+            if (!rest.startsWith(":")) return host to 0
+            val port = rest.substring(1).toIntOrNull() ?: return host to -1
+            return host to (port.takeIf { it in 1..65535 } ?: -1)
         }
+        if (":" !in hostPort) return hostPort to 0
         val host = hostPort.substringBefore(":")
-        val port = hostPort.substringAfter(":", "0").toIntOrNull() ?: 0
-        return host to (port.takeIf { it in 1..65535 } ?: 0)
+        val port = hostPort.substringAfter(":").toIntOrNull() ?: return host to -1
+        return host to (port.takeIf { it in 1..65535 } ?: -1)
     }
 
     /**
@@ -2071,10 +2078,15 @@ object XrayConfig {
             }
             "proxy@$i" to ob
         }
-        // 1.0.7 (C-14): the doc promises null when fewer than two
-        // members survive — a one-member "autoselect" group is a
-        // pointless probe/switch loop, so fall back to direct.
-        if (members.size < 2) return null
+        // 1.0.20: zero survivors still fails the connect, but ONE
+        // surviving member now emits a direct config through it — the
+        // old null made the whole connect fail (conn_config_failed)
+        // even though one good server remained, and the caller had no
+        // fallback for it.
+        if (members.isEmpty()) return null
+        if (members.size == 1) {
+            return assemble(listOf(members.first().second), socksPort, geoAvailable, settings)
+        }
         val tags = members.map { it.first }
         val memberOutbounds = members.map { it.second }
         // DMcore: the group is an "autoselect" outbound and the policy
@@ -2375,7 +2387,7 @@ object XrayConfig {
     }
 
     /** One custom rule → its Xray routing rule object. */
-    private fun customRuleJson(rule: RoutingRule, proxyBalancerTag: String? = null): JsonObject {
+    private fun customRuleJson(rule: RoutingRule): JsonObject {
         val pattern = rule.pattern.trim()
         val isIp = pattern.startsWith("geoip:") ||
             Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+(/\\d+)?$").matches(pattern)
@@ -2391,14 +2403,11 @@ object XrayConfig {
             } else {
                 putJsonArray("domain") { add(JsonPrimitive(pattern)) }
             }
-            // Rust variant (Auto): "proxy" is a routing BALANCER there,
-            // not an outbound — an outboundTag "proxy" fails the whole
-            // config ("routing policy references unknown outbound").
-            if (tag == "proxy" && proxyBalancerTag != null) {
-                put("balancerTag", proxyBalancerTag)
-            } else {
-                put("outboundTag", tag)
-            }
+            // 1.0.20: "proxy" is a real outbound here (the autoselect
+            // group in Auto mode, the single outbound otherwise) — the
+            // old balancerTag branch was dead code with a comment
+            // claiming the opposite.
+            put("outboundTag", tag)
         }
     }
 
@@ -2413,11 +2422,6 @@ object XrayConfig {
         // custom rules (the exit-node rule).
         extraInbounds: List<JsonObject> = emptyList(),
         extraRulesFirst: List<JsonObject> = emptyList(),
-        // Rust variant: the routing balancer group (Auto). The group
-        // itself is NOT an outbound — the members are, and the final
-        // catch-all rule below sends unmatched traffic to the group.
-        // Null for single / chain / Aether configs.
-        balancer: JsonObject? = null,
     ): String? {
         // 1.0.16 (audit W8): with TUN off, the local proxy off and no
         // Aether extra inbounds, the config would carry an empty
@@ -2549,13 +2553,11 @@ object XrayConfig {
                     it in setOf("AsIs", "IPIfNonMatch", "IPOnDemand")
                 } ?: "IPIfNonMatch"
                 put("domainStrategy", strategy)
-                // Rust variant (Auto): one selector group, tag "proxy",
-                // strategy leastPing — the fallback when the app-side
-                // policy has not pinned a member yet. The members are
-                // plain outbounds (proxy@N); the group itself is not.
-                if (balancer != null) {
-                    putJsonArray("balancers") { add(balancer) }
-                }
+                // DMcore (Auto): "proxy" is an autoselect OUTBOUND,
+                // not a balancer — there is no "balancers" array in
+                // this variant; custom rules use outboundTag "proxy"
+                // and unmatched traffic falls through to the first
+                // outbound (the group).
                 putJsonArray("rules") {
                     // 3.2.10 (Aether): the exit-node rule first — it
                     // wins over every rule below it.
@@ -2586,12 +2588,7 @@ object XrayConfig {
                             val rule = if (RUST_CORE) it.copy(
                                 pattern = p.replace("category-ads-all", "category-ads", ignoreCase = true)
                             ) else it
-                            add(
-                                customRuleJson(
-                                    rule,
-                                    balancer?.let { b -> (b["tag"] as? JsonPrimitive)?.content ?: "proxy" },
-                                )
-                            )
+                            add(customRuleJson(rule))
                         }
                     // Bypass modes (1.0.5, ZedSecure: Global |
                     // BypassLan | BypassIran | BypassLanAndIran).
@@ -2669,32 +2666,13 @@ object XrayConfig {
                             put("type", "field")
                             // 1.0.16 (audit B1): a rule with no
                             // condition is refused by the rust checker
-                            // ("no effective fields") — the same
-                            // network match-everything condition as
-                            // the balancer catch-all below.
+                            // ("no effective fields") — the network
+                            // match-everything condition.
                             putJsonArray("network") {
                                 add(JsonPrimitive("tcp"))
                                 add(JsonPrimitive("udp"))
                             }
                             put("outboundTag", "direct")
-                        })
-                    }
-                    // Rust variant (Auto): the catch-all sends every
-                    // remaining TCP/UDP flow to the balancer group. A
-                    // rule with no condition is refused by the rust
-                    // checker, so "network": "tcp,udp" is the
-                    // match-everything condition (proxies carry no
-                    // ICMP anyway). Without this rule the traffic
-                    // would fall through to the default node — the
-                    // FIRST outbound (proxy@0) — bypassing the group.
-                    if (balancer != null) {
-                        add(buildJsonObject {
-                            put("type", "field")
-                            putJsonArray("network") {
-                                add(JsonPrimitive("tcp"))
-                                add(JsonPrimitive("udp"))
-                            }
-                            put("balancerTag", (balancer["tag"] as? JsonPrimitive)?.content ?: "proxy")
                         })
                     }
                     // Anything else falls through to the first outbound
