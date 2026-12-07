@@ -68,7 +68,9 @@ object LiteFormat {
      *  isolate so the number never reorders inside Persian text. */
     fun formatVolume(bytes: Long): String {
         val text = when {
-            bytes <= 0 -> "0 B"
+            // 1.0.20 (audit): zero used to read Latin "0 B" in the
+            // Persian UI — run it through toPersian like every tier.
+            bytes <= 0 -> "${toPersian("0")} B"
             bytes < 1024 -> "${toPersian(bytes.toString())} B"
             else -> {
                 val kb = bytes / 1024.0
