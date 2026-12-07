@@ -30,7 +30,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,7 +55,9 @@ import com.amyrmo.damavand.lite.ui.components.CircleIconButton
 import com.amyrmo.damavand.lite.ui.components.InfoVector
 import com.amyrmo.damavand.lite.ui.components.PlayVector
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
+import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
+import kotlinx.coroutines.delay
 
 /**
  * Auto UI (3.2.8) — a Lite-styled port of Damavand's
@@ -81,6 +87,11 @@ fun AutoSelectCard(
     onConnect: () -> Unit,
     onDetails: () -> Unit,
     modifier: Modifier = Modifier,
+    // 1.0.20 (audit): the tunnel state — the card used to say
+    // "Not connected"/idle while a tunnel was up but the Auto
+    // status had not arrived yet, and its Play button restarted
+    // a live tunnel.
+    connected: Boolean = false,
 ) {
     val phase = live?.status?.phase
     Row(
@@ -123,8 +134,11 @@ fun AutoSelectCard(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
+            // 1.0.20 (audit): a live tunnel with no Auto status yet
+            // (status poll still in flight) is connected, not idle.
             val line = live?.let { autoSelectLiveLine(it, memberName) }
-                ?: phase?.let { phaseLabel(it) }
+                ?: if (connected) phaseLabel(AutoSelect.Phase.Ok)
+                else phase?.let { phaseLabel(it) }
                 ?: stringResource(R.string.auto_card_idle, memberCount.toString())
             Text(
                 text = line,
@@ -144,16 +158,20 @@ fun AutoSelectCard(
             )
             Spacer(Modifier.width(8.dp))
         }
-        CircleIconButton(
-            buttonSize = 32.dp,
-            glyphSize = 15.dp,
-            filled = false,
-            onClick = onConnect,
-            glyphColor = LiteColors.accent,
-            icon = PlayVector,
-            contentDescription = stringResource(R.string.server_menu_connect)
-        )
-        Spacer(Modifier.width(8.dp))
+        // 1.0.20 (audit): no Play button on a live tunnel — tapping
+        // it restarted the connection the user was already on.
+        if (!connected) {
+            CircleIconButton(
+                buttonSize = 32.dp,
+                glyphSize = 15.dp,
+                filled = false,
+                onClick = onConnect,
+                glyphColor = LiteColors.accent,
+                icon = PlayVector,
+                contentDescription = stringResource(R.string.server_menu_connect)
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         CircleIconButton(
             buttonSize = 32.dp,
             glyphSize = 15.dp,
@@ -179,6 +197,16 @@ fun AutoSelectSheet(
     val byId = members.associateBy { it.id }
     val memberName: (String) -> String? = { id -> byId[id]?.name }
     val status = live?.status
+    // 1.0.20 (audit): the "x minutes ago" labels never ticked — the
+    // sheet had no recomposition trigger. A 30 s ticker re-renders
+    // the event rows while the sheet is open.
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            nowMs = System.currentTimeMillis()
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -280,7 +308,7 @@ fun AutoSelectSheet(
                         fontFamily = Vazirmatn,
                     )
                     events.forEach { e ->
-                        EventRow(e, live) { tag ->
+                        EventRow(e, live, nowMs) { tag ->
                             live.memberProfiles[tag]?.let(memberName) ?: tag
                         }
                     }
@@ -341,7 +369,7 @@ fun AutoSelectSheet(
 }
 
 @Composable
-private fun EventRow(e: AutoSelect.Event, live: AutoSelect.Session, nameOf: (String) -> String) {
+private fun EventRow(e: AutoSelect.Event, live: AutoSelect.Session, nowMs: Long, nameOf: (String) -> String) {
     val to = nameOf(e.to)
     val from = e.from.takeIf { it.isNotBlank() }?.let(nameOf).orEmpty()
     val text = when (e.kind) {
@@ -371,7 +399,7 @@ private fun EventRow(e: AutoSelect.Event, live: AutoSelect.Session, nameOf: (Str
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            ago(e.atMs),
+            ago(e.atMs, nowMs),
             fontSize = 11.sp,
             color = LiteColors.textSecondary,
             fontFamily = Vazirmatn,
@@ -481,9 +509,13 @@ private fun StoredMemberRow(p: Profile) {
                     "${p.lastPingMs} ms",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = when {
-                        p.lastPingMs < 200 -> LiteColors.green
-                        p.lastPingMs < 500 -> LiteColors.amber
+                    // 1.0.20 (audit): the stored-row thresholds (200/500)
+                    // contradicted the shared LiteFormat.pingLevel
+                    // (150/300) — one server read green here and amber
+                    // on Home. One rule everywhere.
+                    color = when (LiteFormat.pingLevel(p.lastPingMs)) {
+                        0 -> LiteColors.green
+                        1 -> LiteColors.amber
                         else -> LiteColors.error
                     },
                     fontFamily = Vazirmatn,
@@ -511,7 +543,11 @@ private fun Chip(label: String, color: Color) {
             label,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (color == LiteColors.surface2) LiteColors.text else Color.White,
+            color = when {
+                color == LiteColors.surface2 -> LiteColors.text
+                color == LiteColors.accent -> LiteColors.onAccent
+                else -> Color.White
+            },
             fontFamily = Vazirmatn,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
@@ -545,14 +581,21 @@ private fun phaseColor(p: AutoSelect.Phase?): Color = when (p) {
     AutoSelect.Phase.Degraded -> LiteColors.amber
     AutoSelect.Phase.Down -> LiteColors.error
     AutoSelect.Phase.Ok -> LiteColors.green
-    else -> LiteColors.accent
+    AutoSelect.Phase.Starting -> LiteColors.accent
+    // 1.0.20 (audit): idle (and no status yet) used to paint the
+    // accent circle, so the bolt looked "on" while nothing ran.
+    else -> LiteColors.surface2
 }
 
 // Content on a phase circle (1.0.5): white on the saturated phase
 // colors, but onAccent on the accent fill — a near-white dynamic
-// accent made the white bolt invisible.
-private fun phaseContentColor(p: AutoSelect.Phase?): Color =
-    if (phaseColor(p) == LiteColors.accent) LiteColors.onAccent else Color.White
+// accent made the white bolt invisible. A muted bolt on the idle
+// surface2 fill (1.0.20).
+private fun phaseContentColor(p: AutoSelect.Phase?): Color = when (phaseColor(p)) {
+    LiteColors.accent -> LiteColors.onAccent
+    LiteColors.surface2 -> LiteColors.textSecondary
+    else -> Color.White
+}
 
 private fun healthRank(ordinal: Int): Int = when (AutoSelect.Health.entries[ordinal]) {
     AutoSelect.Health.Alive -> 0
@@ -562,8 +605,8 @@ private fun healthRank(ordinal: Int): Int = when (AutoSelect.Health.entries[ordi
 }
 
 @Composable
-private fun ago(atMs: Long): String {
-    val seconds = ((System.currentTimeMillis() - atMs) / 1000).coerceAtLeast(0)
+private fun ago(atMs: Long, nowMs: Long): String {
+    val seconds = ((nowMs - atMs) / 1000).coerceAtLeast(0)
     return when {
         seconds < 45 -> stringResource(R.string.auto_ago_now)
         seconds < 3600 -> stringResource(R.string.auto_ago_minutes, ((seconds + 30) / 60).toString())
