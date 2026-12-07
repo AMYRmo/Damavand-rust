@@ -106,7 +106,9 @@ private fun StatusPill(state: ConnState, onErrorPillClick: () -> Unit) {
             labelColor = LiteColors.textSecondary
         }
         ConnState.CONNECTING -> {
-            dotColor = LiteColors.amber
+            // 1.0.20: amber hardcoded here meant a picked palette /
+            // dynamic colour never showed while connecting.
+            dotColor = LiteColors.accent
             labelRes = R.string.status_connecting
             labelColor = LiteColors.textSecondary
         }
@@ -116,9 +118,11 @@ private fun StatusPill(state: ConnState, onErrorPillClick: () -> Unit) {
             labelColor = LiteColors.text
         }
         ConnState.ERROR -> {
-            dotColor = LiteColors.accent
+            // 1.0.20: the error dot used the accent, so with a
+            // non-red palette an error read as "connected".
+            dotColor = LiteColors.error
             labelRes = R.string.status_error
-            labelColor = LiteColors.text
+            labelColor = LiteColors.error
         }
     }
     Row(
