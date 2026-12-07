@@ -348,10 +348,14 @@ object AetherEngine {
      */
     private fun listenerIsOurs(session: Session): Boolean {
         session.listenerVerdict?.let { return it }
+        // 1.0.20 (audit): an INCONCLUSIVE verdict used to be cached
+        // as "ours" — a stale/foreign SOCKS listener answering the
+        // first poll was then trusted for the whole session. Only a
+        // definitive verdict is cached; inconclusive answers stay
+        // uncached so the next poll re-checks once the process exists.
+        val proc = session.process ?: return true
+        val owner = listenerPid(session.port) ?: return true
         val verdict = runCatching {
-            // No process yet — nothing of ours could be listening.
-            session.process ?: return@runCatching true
-            val owner = listenerPid(session.port) ?: return@runCatching true
             // The core is our direct child, so the listener's parent
             // must be this app. (Process.pid() is unusable from Kotlin
             // 2.0.20 — reproduced locally with the exact compiler,
@@ -413,6 +417,12 @@ object AetherEngine {
         // from the log. No secrets ride in the arguments (identities
         // reach the core through its environment, not its flags).
         AppLog.i(TAG, "AetherCore: starting: ${AetherCore.COMMAND_NAME} ${arguments.joinToString(" ")}")
+        // 1.0.20 (audit): finish any interrupted key renewal before
+        // the core reads its identity files — a core spawned between
+        // settle()'s per-file moves read a mixed old/new identity
+        // set for a two-hop tunnel. settle() is a no-op when nothing
+        // waits, and serialised with every other settle.
+        runCatching { AetherKeys.settle(context) }
         reapStale(context, AetherArgs.listenerAddressOf(arguments))
         val process = try {
             startProcess(context, arguments, exitKey = exitKey)
@@ -553,6 +563,14 @@ object AetherEngine {
             if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
         } catch (_: Exception) {
         }
+        // 1.0.20 (audit): the one-shot core's Psiphon/Tor children
+        // and its streams used to leak on timeout/cancel/match — the
+        // finally only destroyed the core itself. Reap this core's
+        // children and close all three streams.
+        runCatching { reapChildren(context, process.toHandle().pid()) }
+        runCatching { process.inputStream.close() }
+        runCatching { process.outputStream.close() }
+        runCatching { process.errorStream.close() }
         return if (matched) result.get() else null
     }
 
@@ -617,6 +635,13 @@ object AetherEngine {
             AppLog.e(TAG, "AetherCore: the core exited on its own with code $exitCode")
         }
         if (!release(target)) return
+        // 1.0.20 (audit): the chain end used to leak the Psiphon/Tor
+        // children — reapChildren() only ran from end(), and a later
+        // stop() is a no-op once watch() released the session, so the
+        // children kept their ports and drained battery. Scoped to
+        // this core's descendants, so a new session's children (a
+        // fresh start may already be up) are never touched.
+        runCatching { reapChildren(target.context, process.toHandle().pid()) }
         reapOrphans(target.context)
         target.onExit()
     }
@@ -655,8 +680,37 @@ object AetherEngine {
         } catch (_: Exception) {
         }
         reapOrphans(context)
-        reapChildren(context)
+        reapChildren(context, process.toHandle().pid())
         return !process.isAlive
+    }
+
+    /**
+     * Whether [pid] descends from [ancestorPid], walking the ppid
+     * chain in /proc. A dead ancestor still matches: the child's own
+     * ppid field keeps the ancestor's pid after it exits, so the
+     * walk finds it on the first hop.
+     */
+    private fun isDescendantOf(pid: Int, ancestorPid: Long): Boolean {
+        var current = pid
+        var hops = 0
+        while (hops++ < 64) {
+            val ppid = parentPid(current) ?: return false
+            if (ppid.toLong() == ancestorPid) return true
+            if (ppid <= 1) return false
+            current = ppid
+        }
+        return false
+    }
+
+    /**
+     * Kill [pid] only if its argv[0] is still [expectedArgv0] when
+     * re-read — the read-then-kill gap is a PID-reuse window, and a
+     * recycled pid must never be killed on a stale reading.
+     */
+    private fun killIfStill(pid: Int, expectedArgv0: String?) {
+        val argv = readNulSeparated(File("/proc/$pid/cmdline")) ?: return
+        if (argv.firstOrNull() != expectedArgv0) return
+        runCatching { android.os.Process.killProcess(pid) }
     }
 
     /**
@@ -666,8 +720,13 @@ object AetherEngine {
      * liblyrebird.so kept running, holding ports and draining battery.
      * They are killed here, on the lifecycle executor (serialised with
      * the next open(), so no live session's children are in scope).
+     *
+     * 1.0.20 (audit): the reap is scoped to descendants of [corePid]
+     * — the unscoped version killed a concurrent renewal one-shot's
+     * children too — and the cmdline is re-read immediately before
+     * each kill, so a recycled pid is never killed on a stale reading.
      */
-    private fun reapChildren(context: Context) {
+    private fun reapChildren(context: Context, corePid: Long) {
         val binaries = setOf(
             File(context.applicationInfo.nativeLibraryDir, PSIPHON_BINARY_NAME).absolutePath,
             File(context.applicationInfo.nativeLibraryDir, TRANSPORT_BINARY_NAME).absolutePath,
@@ -678,15 +737,24 @@ object AetherEngine {
             val pid = entry.name.toIntOrNull() ?: continue
             if (pid == android.os.Process.myPid()) continue
             val argv = readNulSeparated(File(entry, "cmdline")) ?: continue
-            if (argv.firstOrNull() !in binaries) continue
-            runCatching { android.os.Process.killProcess(pid) }
-            AppLog.w(TAG, "AetherCore: reaped child ${argv.firstOrNull()} pid $pid")
+            val argv0 = argv.firstOrNull()
+            if (argv0 !in binaries) continue
+            if (!isDescendantOf(pid, corePid)) continue
+            killIfStill(pid, argv0)
+            AppLog.w(TAG, "AetherCore: reaped child $argv0 pid $pid")
         }
     }
 
     /**
      * A core process is stale when its owner is known to be dead or it holds the address we are about to bind.
      * Runs before a start, so a core left behind by a crashed app cannot keep the listen port.
+     *
+     * 1.0.20 (audit): the bind-address match used to kill a LIVE
+     * delay-test / renewal one-shot core on the same port — those are
+     * short-lived, non-session cores (no SESSION_ENV), so the match
+     * only applies to session cores, whose owner being alive while
+     * the port is held means a previous end() failed to kill it.
+     * The cmdline is re-read before the kill (PID-reuse window).
      */
     private fun reapStale(context: Context, bindAddress: String?) {
         val binary = binary(context).absolutePath
@@ -700,10 +768,11 @@ object AetherEngine {
             val environ = readNulSeparated(File(entry, "environ"))
             val ownerAlive = environ?.firstOrNull { it.startsWith("$OWNER_ENV=") }
                 ?.substringAfter('=')?.toIntOrNull()?.let { File(procDir, it.toString()).isDirectory }
+            val sessionMarked = environ?.any { it.startsWith("$SESSION_ENV=") } == true
             val stale = ownerAlive == false ||
-                (bindAddress != null && AetherArgs.listenerAddressOf(argv) == bindAddress)
+                (sessionMarked && bindAddress != null && AetherArgs.listenerAddressOf(argv) == bindAddress)
             if (stale) {
-                runCatching { android.os.Process.killProcess(pid) }
+                killIfStill(pid, binary)
                 AppLog.w(TAG, "AetherCore: reaped stale core pid $pid")
             }
         }
