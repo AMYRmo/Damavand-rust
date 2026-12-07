@@ -567,6 +567,7 @@ internal object FinalMaskPresets {
  * verbatim as streamSettings.finalmask and replaces any generated
  * mask (fragment, KCP header/seed, salamander).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FinalMaskFields(ctx: EditorCtx) {
     ManualSection(
