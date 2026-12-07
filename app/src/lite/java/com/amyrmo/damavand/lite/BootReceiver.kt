@@ -21,7 +21,14 @@ import kotlinx.coroutines.runBlocking
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        // 1.0.20: on direct-boot devices only LOCKED_BOOT_COMPLETED
+        // fires before first unlock — BOOT_COMPLETED alone left
+        // auto-start waiting until unlock. QUICKBOOT_POWERON covers
+        // the fast-boot path on some devices.
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
+            intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED &&
+            intent.action != "android.intent.action.QUICKBOOT_POWERON"
+        ) return
         // 1.0.7 (B-12/D-1): no runBlocking on the receiver thread —
         // onReceive has a ~10 s ANR budget and the DataStore reads
         // below can block it. goAsync() + a worker thread instead.
