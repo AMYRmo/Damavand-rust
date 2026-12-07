@@ -56,8 +56,11 @@ object TaskerLauncher {
         val (rootMode, testUrl, killSwitch) =
             Triple(store.rootModeNow(), store.testUrlNow(), store.killSwitchNow())
         // No VPN permission yet → the app owns that flow (root mode needs none).
+        // 1.0.20 (audit): opening the app used to lose a NAMED profile
+        // — MainActivity connected the selected one instead. Carry the
+        // guid along so the app connects the task's profile.
         if (!rootMode && VpnService.prepare(context) != null) {
-            openApp(context)
+            openApp(context, guid)
             return false
         }
         val profiles = repo.loadProfiles()
@@ -123,10 +126,15 @@ object TaskerLauncher {
         }
     }
 
-    private fun openApp(context: Context) {
+    private fun openApp(context: Context, guid: String? = null) {
         try {
             val intent = Intent(context, MainActivity::class.java).apply {
                 putExtra("lite_action", "connect")
+                // 1.0.20 (audit): a Tasker task naming a profile keeps
+                // its target through the VPN-permission detour.
+                if (guid != null && guid != TASKER_DEFAULT_GUID) {
+                    putExtra("lite_profile_id", guid)
+                }
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             context.startActivity(intent)
