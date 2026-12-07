@@ -126,9 +126,16 @@ object AetherKeys {
      */
     fun arguments(settings: AetherKeysSettings): List<String> = buildList {
         addAll(listOf(REGISTER, settings.kind.register))
-        settings.enrollAddress.trim().takeIf { it.isNotEmpty() }?.let { addAll(listOf("--api-address", it)) }
-        settings.apiSni.trim().takeIf { it.isNotEmpty() }?.let { addAll(listOf("--api-sni", it)) }
-        settings.apiHost.trim().takeIf { it.isNotEmpty() }?.let { addAll(listOf("--api-host", it)) }
+        // 1.0.20 (audit): these values used to go to the core raw —
+        // one starting with '-' is parsed by the core's argument
+        // parser as ITS OWN option (e.g. --upstream … typed by hand)
+        // instead of as the value of --api-address/--ech-dns. The
+        // same guard AetherArgs.settingValue() applies everywhere
+        // else: drop leading-dash values, fall back to the defaults
+        // for the ECH pair.
+        AetherArgs.settingValue(settings.enrollAddress)?.let { addAll(listOf("--api-address", it)) }
+        AetherArgs.settingValue(settings.apiSni)?.let { addAll(listOf("--api-sni", it)) }
+        AetherArgs.settingValue(settings.apiHost)?.let { addAll(listOf("--api-host", it)) }
         if (settings.fragment) {
             add("--fragment")
             AetherRange.parse(settings.fragmentSize, AetherRange.FRAGMENT_SIZE)?.let { addAll(listOf("--fragment-size", it.toString())) }
@@ -136,8 +143,8 @@ object AetherKeys {
         }
         if (settings.ech) {
             addAll(listOf("--ech", "auto"))
-            addAll(listOf("--ech-dns", settings.echDns.trim().ifEmpty { AetherArgs.ECH_DNS }))
-            addAll(listOf("--ech-domain", settings.echDomain.trim().ifEmpty { AetherArgs.ECH_DOMAIN }))
+            addAll(listOf("--ech-dns", AetherArgs.settingValue(settings.echDns) ?: AetherArgs.ECH_DNS))
+            addAll(listOf("--ech-domain", AetherArgs.settingValue(settings.echDomain) ?: AetherArgs.ECH_DOMAIN))
         }
         addAll(settings.fingerprint.arguments)
     }
@@ -290,6 +297,15 @@ object AetherIdentityManager {
 
     /** One renewal at a time: they share [RENEWAL_DIR]. */
     private val renewal = Mutex()
+
+    /**
+     * 1.0.20 (audit): serialises settle() itself — status()/keys()
+     * call it outside the renewal mutex, so two settles could
+     * interleave moves and a core start could read a half-moved
+     * identity set. A core start now settles first (AetherEngine),
+     * and every settle holds this lock for the whole move loop.
+     */
+    private val settleLock = Any()
 
     fun workDir(context: Context): File = File(context.filesDir, WORK_DIR)
 
@@ -542,14 +558,16 @@ object AetherIdentityManager {
      * simply gone here. True when no renewal with ready keys waits any longer.
      */
     internal fun settle(workDir: File, renewalDir: File): Boolean {
-        if (!File(renewalDir, READY_MARK).isFile) return true
-        workDir.mkdirs()
-        for (name in KEY_FILES) {
-            val renewed = File(renewalDir, name)
-            if (renewed.isFile && !moveOver(renewed, File(workDir, name))) return false
+        synchronized(settleLock) {
+            if (!File(renewalDir, READY_MARK).isFile) return true
+            workDir.mkdirs()
+            for (name in KEY_FILES) {
+                val renewed = File(renewalDir, name)
+                if (renewed.isFile && !moveOver(renewed, File(workDir, name))) return false
+            }
+            // The mark goes with the folder, after every key: until then it tells that keys are left to move.
+            return renewalDir.deleteRecursively()
         }
-        // The mark goes with the folder, after every key: until then it tells that keys are left to move.
-        return renewalDir.deleteRecursively()
     }
 
     /**
