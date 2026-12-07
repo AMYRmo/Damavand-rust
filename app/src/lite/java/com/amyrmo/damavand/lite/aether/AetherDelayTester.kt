@@ -63,6 +63,12 @@ object AetherDelayTester {
         withContext(Dispatchers.IO) {
             val budget = if (needsSlowStart(core)) SLOW_TEST_BUDGET_MS else TEST_BUDGET_MS
             val deadline = System.currentTimeMillis() + budget
+            // 1.0.20 (audit): AetherEngine.start() stops any running
+            // session first — without this guard a delay test would
+            // kill the user's live tunnel to measure a ping. The
+            // check is inside the tunnels lock, immediately before
+            // the start, so no real connect can slip in between.
+            if (AetherEngine.isRunning) return@withContext -1L
             AetherEngine.start(context, core) {}
             // 1.0.7 (A-16): stop ONLY this test's session — a real
             // connect that replaced it meanwhile must not lose its
@@ -84,17 +90,29 @@ object AetherDelayTester {
                         InetSocketAddress(AetherArgs.LOOPBACK, core.port),
                     )
                     val conn = URL(testUrl).openConnection(proxy) as HttpURLConnection
-                    conn.connectTimeout = left
-                    conn.readTimeout = left
-                    conn.instanceFollowRedirects = false
-                    conn.connect()
-                    val code = conn.responseCode
-                    runCatching { conn.inputStream.use { it.read() } }
-                    conn.disconnect()
-                    code == 204 || code == 200
+                    try {
+                        conn.connectTimeout = left
+                        conn.readTimeout = left
+                        conn.instanceFollowRedirects = false
+                        conn.connect()
+                        val code = conn.responseCode
+                        runCatching { conn.inputStream.use { it.read() } }
+                        code == 204 || code == 200
+                    } finally {
+                        // 1.0.20 (audit): disconnect() used to run
+                        // only on the success path — an error in
+                        // connect()/responseCode leaked the socket
+                        // until GC/timeout.
+                        conn.disconnect()
+                    }
                 } catch (_: Exception) {
                     false
                 }
+                // 1.0.20 (audit): the token was only checked BEFORE
+                // the GET — a real connect replacing the session
+                // during it (same SOCKS port) scored the new core's
+                // milliseconds against the tested profile.
+                if (AetherEngine.currentSessionToken() !== token) return@withContext -1L
                 if (!ok) -1L else System.currentTimeMillis() - t0
             } finally {
                 AetherEngine.stopToken(token)
