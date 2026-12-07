@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Shortcut: start the VPN (3.2.11, PattNG ui/shortcut/ScStartActivity).
@@ -18,7 +20,11 @@ class ScStartActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 moveTaskToBack(true)
                 if (!TaskerLauncher.isRunning(this@ScStartActivity)) {
-                    TaskerLauncher.start(this@ScStartActivity, null)
+                    // 1.0.20 (audit): TaskerLauncher.start does
+                    // DataStore + disk reads — off the main thread.
+                    withContext(Dispatchers.IO) {
+                        TaskerLauncher.start(this@ScStartActivity, null)
+                    }
                 }
                 finish()
             }
