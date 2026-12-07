@@ -1706,7 +1706,10 @@ private fun AccentPaletteRow(
                         .size(36.dp)
                         .background(palette.accent, CircleShape)
                         .then(
-                            if (selected) Modifier.border(2.dp, Color.White, CircleShape)
+                            // 1.0.20 (audit): a white ring is invisible
+                            // on a light page — the theme text colour
+                            // reads as a ring in both themes.
+                            if (selected) Modifier.border(2.dp, LiteColors.text, CircleShape)
                             else Modifier.border(1.dp, LiteColors.hairlineStrong, CircleShape)
                         )
                         .clickable { onSelect(palette.id) },
