@@ -82,7 +82,13 @@ class UrlSchemeActivity : ComponentActivity() {
         if (uriString.isNullOrEmpty()) {
             return
         }
-        AppLog.i("UrlScheme", uriString)
+        // 1.0.20: never log the full URI — it holds config links
+        // (UUIDs/passwords) that land in logcat and the Logs tab.
+        // Scheme + host only.
+        runCatching {
+            val u = android.net.Uri.parse(uriString)
+            AppLog.i("UrlScheme", "${u.scheme}://${u.host ?: ""}")
+        }
 
         // getQueryParameter() has already decoded a deep link's url, and
         // shared text is not URL-encoded. Decoding again turned every '+'
@@ -95,7 +101,6 @@ class UrlSchemeActivity : ComponentActivity() {
             if (uri.fragment.isNullOrEmpty() && !fragment.isNullOrEmpty()) {
                 decodedUrl += "#${fragment}"
             }
-            AppLog.i("UrlScheme", decodedUrl)
             lifecycleScope.launch(Dispatchers.IO) {
                 val repo = ProfileRepository(applicationContext)
                 val ok = if (isSub) {
@@ -151,10 +156,14 @@ class UrlSchemeActivity : ComponentActivity() {
                 false
             } else {
                 val trimmed = text.trim()
+                // 1.0.20: a raw Xray JSON config holding "version"
+                // + a "profiles"/"subscriptions" key used to be
+                // misdetected as a backup and "successfully" import
+                // nothing — require real JSON arrays.
                 val isBackup = try {
                     val obj = org.json.JSONObject(trimmed)
                     obj.optInt("version", 0) >= 1 &&
-                        (obj.has("profiles") || obj.has("subscriptions"))
+                        (obj.optJSONArray("profiles") != null || obj.optJSONArray("subscriptions") != null)
                 } catch (_: Exception) {
                     false
                 }
