@@ -19,10 +19,6 @@ object LocaleHelper {
     @Volatile
     private var currentLanguage: String? = null
 
-    /** [localized]'s context, kept per language. */
-    @Volatile
-    private var localizedCache: Pair<String, Context>? = null
-
     fun resolveLanguage(stored: String): String {
         if (stored == "fa" || stored == "en") return stored
         // "auto" follows the PHONE language. Not Locale.getDefault():
@@ -53,16 +49,22 @@ object LocaleHelper {
     fun localized(base: Context): Context {
         val language = currentLanguage
             ?: resolveLanguage(storedLanguage(base)).also { currentLanguage = it }
-        localizedCache?.let { (lang, ctx) -> if (lang == language) return ctx }
+        // 1.0.20: the cached Context went stale after a font-scale /
+        // night-mode change (service/notification strings kept the old
+        // configuration) — build a fresh one each call; it is cheap.
         val app = base.applicationContext ?: base
         val config = Configuration(app.resources.configuration)
         config.setLocale(Locale(language))
-        return app.createConfigurationContext(config).also { localizedCache = language to it }
+        return app.createConfigurationContext(config)
     }
 
     /** The stored choice, for a process started without the Activity (boot, tile). */
     private fun storedLanguage(context: Context): String = try {
-        runBlocking { SettingsStore(context).languageNow() }
+        // 1.0.20: runBlocking on the main thread blocked the UI for
+        // a DataStore read — on main, fall back to "auto" (the
+        // Activity pre-warms currentLanguage off the main thread).
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) "auto"
+        else runBlocking { SettingsStore(context).languageNow() }
     } catch (_: Exception) {
         "auto"
     }
