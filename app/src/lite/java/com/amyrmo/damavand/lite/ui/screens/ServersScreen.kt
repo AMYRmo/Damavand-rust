@@ -80,6 +80,7 @@ import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.Subscription
 import com.amyrmo.damavand.lite.XrayConfig
+import com.amyrmo.damavand.lite.aether.AetherFmt
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.SubError
 import com.amyrmo.damavand.lite.ui.subscriptionUsageMath
@@ -166,9 +167,12 @@ fun ServersScreen(
     val subErrors by vm.subErrors.collectAsState()
     val context = LocalContext.current
 
-    var showAddSheet by remember { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var addInitialUrl by remember { mutableStateOf("") }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    // 1.0.20 (audit): whether the add dialog is in single-link mode
+    // ("Manual (config link)") or subscription mode.
+    var addDialogSingle by rememberSaveable { mutableStateOf(false) }
     // 1.0.7 (U-12): every opening of the add dialog gets a fresh
     // session key — rememberSaveable inside the dialog would
     // otherwise restore the previous opening's typed URL.
@@ -187,20 +191,43 @@ fun ServersScreen(
     val scope = rememberCoroutineScope()
     // 3.2.2: sub cards are a horizontal row — one group is
     // selected at a time and its servers show below.
-    var showAutoSheet by remember { mutableStateOf(false) }
+    // 1.0.20 (audit): sheet/dialog targets are rememberSaveable ids
+    // now — the objects were remember() state and every dialog
+    // vanished on rotation.
+    var showAutoSheet by rememberSaveable { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var menuProfile by remember { mutableStateOf<Profile?>(null) }
-    var menuChain by remember { mutableStateOf<Chain?>(null) }
+    // 1.0.20 (audit): the set went stale when profiles disappeared
+    // (deleted, or a refresh dropped them) — dead ids kept the
+    // multi-select bar and its actions alive for ghosts.
+    LaunchedEffect(profiles) {
+        val live = profiles.map { it.id }.toSet()
+        if (selectedIds.any { it !in live }) selectedIds = selectedIds.intersect(live)
+    }
+    var menuProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var menuChainId by rememberSaveable { mutableStateOf<String?>(null) }
     // 1.0.6 (PattNG P76): the chain being edited in the detail
     // dialog — stored as an id so the dialog always reads the
     // fresh chain from the list after each member change.
-    var editingChainId by remember { mutableStateOf<String?>(null) }
-    var editProfile by remember { mutableStateOf<Profile?>(null) }
-    var shareProfile by remember { mutableStateOf<Profile?>(null) }
-    var moveProfile by remember { mutableStateOf<Profile?>(null) }
-    var profileToDelete by remember { mutableStateOf<Profile?>(null) }
-    var profilesToDelete by remember { mutableStateOf<Set<String>?>(null) }
-    var chainToDelete by remember { mutableStateOf<Chain?>(null) }
+    var editingChainId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var shareProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var moveProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var profileToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    // 1.0.20 (audit): a List<String>? is not reliably Bundle-saveable
+    // under rememberSaveable (the auto-saver needs a Parcelable /
+    // Serializable value and a plain Kotlin List is neither) — a
+    // rotation while the multi-delete dialog is open could crash on
+    // save. Profile ids never contain a comma, so store them joined.
+    var profilesToDeleteIds by rememberSaveable { mutableStateOf<String?>(null) }
+    var chainToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val menuProfile = menuProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val menuChain = menuChainId?.let { id -> chains.firstOrNull { it.id == id } }
+    val editProfile = editProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val shareProfile = shareProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val moveProfile = moveProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val profileToDelete = profileToDeleteId?.let { id -> profiles.firstOrNull { it.id == id } }
+    val profilesToDelete = profilesToDeleteIds?.split(",")?.filter { it.isNotEmpty() }?.toSet()
+    val chainToDelete = chainToDeleteId?.let { id -> chains.firstOrNull { it.id == id } }
     val pickMode = chainPick.isNotEmpty()
     val multiMode = selectedIds.isNotEmpty()
     // Back leaves multi-select, chain pick or search first, instead of
@@ -311,12 +338,12 @@ fun ServersScreen(
     // 3.2.0 (PattNG): when delete confirmation is off, deletes run
     // immediately instead of showing the confirm dialog.
     fun requestDeleteProfile(p: Profile) {
-        if (confirmDelete) profileToDelete = p else vm.deleteProfile(p)
+        if (confirmDelete) profileToDeleteId = p.id else vm.deleteProfile(p)
     }
 
     fun requestDeleteProfiles(ids: Set<String>) {
         if (confirmDelete) {
-            profilesToDelete = ids
+            profilesToDeleteIds = ids.joinToString(",")
         } else {
             vm.deleteProfiles(ids)
             selectedIds = emptySet()
@@ -651,7 +678,7 @@ fun ServersScreen(
                     memberNames = names,
                     isSelected = selectedId == "chain:${chain.id}",
                     onSelect = { vm.selectChain(chain.id) },
-                    onMenu = { menuChain = chain }
+                    onMenu = { menuChainId = chain.id }
                 )
                 Spacer(Modifier.height(12.dp))
             }
@@ -843,7 +870,8 @@ fun ServersScreen(
                                 vm.selectAuto(autoId)
                                 onConnectRequest()
                             },
-                            onDetails = { showAutoSheet = true }
+                            onDetails = { showAutoSheet = true },
+                            connected = isConnected
                         )
                         Spacer(Modifier.height(12.dp))
                     }
@@ -877,7 +905,7 @@ fun ServersScreen(
                                             else selectedIds + profile.id
                                         },
                                         onPing = { vm.testOne(profile) },
-                                        onMenu = { menuProfile = profile }
+                                        onMenu = { menuProfileId = profile.id }
                                     )
                                 }
                                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -902,7 +930,7 @@ fun ServersScreen(
                                 else selectedIds + profile.id
                             },
                             onPing = { vm.testOne(profile) },
-                            onMenu = { menuProfile = profile }
+                            onMenu = { menuProfileId = profile.id }
                         )
                         Spacer(Modifier.height(12.dp))
                     }
@@ -997,6 +1025,14 @@ fun ServersScreen(
                             if (clip.contains("://")) {
                                 addInitialUrl = clip.trim()
                                 addDialogSession++
+                                // 1.0.20 (audit): the clipboard row
+                                // never reset addDialogSingle — after
+                                // opening "Manual (config link)" once,
+                                // a pasted subscription URL opened in
+                                // single-link mode (and vice versa).
+                                // An http(s) URL is a subscription; any
+                                // other scheme is a single config link.
+                                addDialogSingle = !clip.trim().lowercase().startsWith("http")
                                 showAddDialog = true
                             } else {
                                 AppNotificationManager.show(context.getString(R.string.add_clipboard_empty))
@@ -1010,6 +1046,7 @@ fun ServersScreen(
                             addInitialUrl = ""
                             addDialogSession++
                             showAddDialog = true
+                            addDialogSingle = true
                         }
                     )
                     AddSheetRow(
@@ -1019,6 +1056,7 @@ fun ServersScreen(
                             addInitialUrl = ""
                             addDialogSession++
                             showAddDialog = true
+                            addDialogSingle = false
                         }
                     )
                     // 3.2.0 (PattNG): QR scan import.
@@ -1078,6 +1116,7 @@ fun ServersScreen(
             AddSubscriptionDialog(
                 vm = vm,
                 initialUrl = addInitialUrl,
+                singleLink = addDialogSingle,
                 onDismiss = { showAddDialog = false }
             )
         }
@@ -1098,20 +1137,20 @@ fun ServersScreen(
     if (menuTarget != null) {
         ProfileMenu(
             profile = menuTarget,
-            onDismiss = { menuProfile = null },
-            onEdit = { editProfile = menuTarget; menuProfile = null },
-            onDuplicate = { vm.duplicateProfile(menuTarget); menuProfile = null },
-            onShare = { shareProfile = menuTarget; menuProfile = null },
-            onShareFull = { shareText(menuTarget.link); menuProfile = null },
-            onTest = { vm.testOne(menuTarget); menuProfile = null },
-            onMove = { moveProfile = menuTarget; menuProfile = null },
-            onDelete = { requestDeleteProfile(menuTarget); menuProfile = null }
+            onDismiss = { menuProfileId = null },
+            onEdit = { editProfileId = menuTarget.id; menuProfileId = null },
+            onDuplicate = { vm.duplicateProfile(menuTarget); menuProfileId = null },
+            onShare = { shareProfileId = menuTarget.id; menuProfileId = null },
+            onShareFull = { shareText(menuTarget.link); menuProfileId = null },
+            onTest = { vm.testOne(menuTarget); menuProfileId = null },
+            onMove = { moveProfileId = menuTarget.id; menuProfileId = null },
+            onDelete = { requestDeleteProfile(menuTarget); menuProfileId = null }
         )
     }
     val chainMenuTarget = menuChain
     if (chainMenuTarget != null) {
         AlertDialog(
-            onDismissRequest = { menuChain = null },
+            onDismissRequest = { menuChainId = null },
             title = {
                 Text(
                     text = chainMenuTarget.name,
@@ -1127,7 +1166,7 @@ fun ServersScreen(
                         labelRes = R.string.server_menu_connect,
                         onClick = {
                             vm.selectChain(chainMenuTarget.id)
-                            menuChain = null
+                            menuChainId = null
                             onConnectRequest()
                         }
                     )
@@ -1135,14 +1174,14 @@ fun ServersScreen(
                         labelRes = R.string.chain_edit_members,
                         onClick = {
                             editingChainId = chainMenuTarget.id
-                            menuChain = null
+                            menuChainId = null
                         }
                     )
                     AddSheetRow(
                         labelRes = R.string.server_menu_delete,
                         onClick = {
-                            menuChain = null
-                            if (confirmDelete) chainToDelete = chainMenuTarget
+                            menuChainId = null
+                            if (confirmDelete) chainToDeleteId = chainMenuTarget.id
                             else vm.deleteChain(chainMenuTarget.id)
                         }
                     )
@@ -1150,7 +1189,7 @@ fun ServersScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { menuChain = null }) {
+                TextButton(onClick = { menuChainId = null }) {
                     Text(
                         text = stringResource(R.string.sub_import_cancel),
                         fontSize = 14.sp,
@@ -1176,19 +1215,19 @@ fun ServersScreen(
             AetherEditDialog(
                 profile = editing,
                 vm = vm,
-                onDismiss = { editProfile = null }
+                onDismiss = { editProfileId = null }
             )
         } else {
         val parsed = XrayConfig.parse(editing.link)
         if (parsed != null && parsed.proto != "custom") {
             EditConfigDialog(
                 profile = editing,
-                onDismiss = { editProfile = null },
+                onDismiss = { editProfileId = null },
                 onSave = { name, link, onResult ->
                     vm.updateProfileLink(editing.id, link) { ok ->
                         if (ok) {
                             vm.renameProfile(editing.id, name)
-                            editProfile = null
+                            editProfileId = null
                         }
                         onResult(ok)
                     }
@@ -1197,12 +1236,12 @@ fun ServersScreen(
         } else {
             EditProfileDialog(
                 profile = editing,
-                onDismiss = { editProfile = null },
+                onDismiss = { editProfileId = null },
                 onSave = { name, link, onResult ->
                     vm.updateProfileLink(editing.id, link) { ok ->
                         if (ok) {
                             vm.renameProfile(editing.id, name)
-                            editProfile = null
+                            editProfileId = null
                         }
                         onResult(ok)
                     }
@@ -1217,7 +1256,7 @@ fun ServersScreen(
     if (sharing != null) {
         ShareProfileDialog(
             profile = sharing,
-            onDismiss = { shareProfile = null }
+            onDismiss = { shareProfileId = null }
         )
     }
 
@@ -1227,10 +1266,10 @@ fun ServersScreen(
         MoveProfileDialog(
             profile = moving,
             subscriptions = subscriptions,
-            onDismiss = { moveProfile = null },
+            onDismiss = { moveProfileId = null },
             onMove = { groupId ->
                 vm.moveProfile(moving.id, groupId)
-                moveProfile = null
+                moveProfileId = null
             }
         )
     }
@@ -1242,9 +1281,9 @@ fun ServersScreen(
             body = stringResource(R.string.server_delete_body, deletingProfile.name),
             onConfirm = {
                 vm.deleteProfile(deletingProfile)
-                profileToDelete = null
+                profileToDeleteId = null
             },
-            onDismiss = { profileToDelete = null }
+            onDismiss = { profileToDeleteId = null }
         )
     }
     val deletingMany = profilesToDelete
@@ -1254,10 +1293,10 @@ fun ServersScreen(
             body = stringResource(R.string.server_delete_multi_body, LiteFormat.toPersian(deletingMany.size.toString())),
             onConfirm = {
                 vm.deleteProfiles(deletingMany)
-                profilesToDelete = null
+                profilesToDeleteIds = null
                 selectedIds = emptySet()
             },
-            onDismiss = { profilesToDelete = null }
+            onDismiss = { profilesToDeleteIds = null }
         )
     }
     val deletingChain = chainToDelete
@@ -1267,9 +1306,9 @@ fun ServersScreen(
             body = stringResource(R.string.server_delete_body, deletingChain.name),
             onConfirm = {
                 vm.deleteChain(deletingChain.id)
-                chainToDelete = null
+                chainToDeleteId = null
             },
-            onDismiss = { chainToDelete = null }
+            onDismiss = { chainToDeleteId = null }
         )
     }
 
@@ -2385,7 +2424,16 @@ private fun EditProfileDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (!link.contains("://")) {
+                    // 1.0.20 (audit): "://" was the whole validation —
+                    // any junk with :// saved and only failed at
+                    // connect time. Parse it like the core does.
+                    // Aether profiles are aether:// links, which
+                    // XrayConfig.parse does not cover — AetherFmt
+                    // parses those, so editing one is not refused.
+                    val trimmed = link.trim()
+                    val valid = XrayConfig.parse(trimmed) != null ||
+                        AetherFmt.parse(trimmed) != null
+                    if (!valid) {
                         linkError = true
                         return@TextButton
                     }
@@ -2650,6 +2698,10 @@ private fun DeleteConfirmDialog(
 fun AddSubscriptionDialog(
     vm: LiteViewModel,
     initialUrl: String = "",
+    // 1.0.20 (audit): the add sheet's "Manual (config link)" and
+    // "Subscription (URL)" rows opened the same dialog — the manual
+    // row now says so in its title + hint.
+    singleLink: Boolean = false,
     onDismiss: () -> Unit
 ) {
     var url by rememberSaveable { mutableStateOf(initialUrl) }
@@ -2659,7 +2711,7 @@ fun AddSubscriptionDialog(
 
     LaunchedEffect(subImport) {
         when (val st = subImport) {
-            LiteViewModel.SubImportState.Added -> {
+            is LiteViewModel.SubImportState.Added -> {
                 vm.resetSubImport()
                 onDismiss()
             }
@@ -2686,7 +2738,7 @@ fun AddSubscriptionDialog(
         },
         title = {
             Text(
-                text = stringResource(R.string.sub_import_title),
+                text = stringResource(if (singleLink) R.string.add_manual else R.string.sub_import_title),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = LiteColors.text,
@@ -2700,7 +2752,7 @@ fun AddSubscriptionDialog(
                     onValueChange = { url = it },
                     placeholder = {
                         Text(
-                            text = stringResource(R.string.sub_import_hint),
+                            text = stringResource(if (singleLink) R.string.sub_import_hint_single else R.string.sub_import_hint),
                             fontSize = 14.sp,
                             color = LiteColors.textMuted,
                             fontFamily = Vazirmatn
