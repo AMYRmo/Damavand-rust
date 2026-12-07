@@ -68,6 +68,14 @@ object RootProxyManager {
      *   inbound requires auth whenever the user is non-empty (the password may be empty).
      */
     fun start(context: Context, socksPort: Int, socksUser: String, socksPass: String): Boolean {
+        // 1.0.20 (audit): serialize with stop/startClientSharing —
+        // see stop().
+        synchronized(this) {
+            return startLocked(context, socksPort, socksUser, socksPass)
+        }
+    }
+
+    private fun startLocked(context: Context, socksPort: Int, socksUser: String, socksPass: String): Boolean {
         teardown(context)
         val user = socksUser.ifEmpty { null }
         val script = buildTun2socksSetup(
@@ -90,6 +98,13 @@ object RootProxyManager {
      * (that keeps flowing through the VpnService). Requires root.
      */
     fun startClientSharing(context: Context): Boolean {
+        // 1.0.20 (audit): serialize with start/stop — see stop().
+        synchronized(this) {
+            return startClientSharingLocked(context)
+        }
+    }
+
+    private fun startClientSharingLocked(context: Context): Boolean {
         teardown(context)
         val script = buildTun2socksSetup(context, captureDeviceTraffic = false, forceLanShare = true)
             ?: return false
@@ -104,35 +119,25 @@ object RootProxyManager {
     }
 
     /** Remove all rules and stop helper processes. Safe to call repeatedly. */
+    // 1.0.20 (audit): start/stop used to race on the fixed script
+    // filenames — a stop writing teardown_rules.sh while a start's
+    // `su` was still reading it produced a torn half-setup script.
+    // Serialize the whole start/stop family on one lock.
+    @Synchronized
     fun stop(context: Context) {
         teardown(context)
         AppLog.i(TAG, "RootProxyManager: rules removed")
     }
 
     private fun teardown(context: Context) {
-        // 1.0.4 (A-13): validate the pidfiles BEFORE the root script
-        // kills by their contents — a stale pidfile from a crashed
-        // session could point at a reused PID, and the script would
-        // kill an unrelated process as root. An invalid entry is
-        // emptied, so the script's `kill $(cat ...)` has nothing to kill.
-        validatePidFile(context, "tun2socks.pid", RootConfig.TUN2SOCKS_BIN)
-        validatePidFile(context, "oomguard.pid", "oom_score_adj")
+        // 1.0.20 (audit): the old validatePidFile() ran in the APP
+        // process, where /proc/<root-pid>/cmdline is unreadable
+        // (0400 root + hidepid) — it always "failed" and blanked the
+        // pidfile, so teardown never killed tun2socks/oom-guard and
+        // every session leaked them. The check-and-kill now runs
+        // INSIDE the root teardown script (buildTeardown), where
+        // /proc is readable and the read + kill are adjacent.
         RootShell.runScript(context, "teardown_rules.sh", buildTeardown(context))
-    }
-
-    /**
-     * True when the pidfile holds a numeric PID whose /proc/<pid>/cmdline
-     * still contains [marker] — i.e. the PID is still the process we
-     * started, not a reused one. Anything else empties the pidfile.
-     */
-    private fun validatePidFile(context: Context, name: String, marker: String) {
-        val file = File(File(context.filesDir, RootConfig.RUNTIME_DIR), name)
-        val pid = runCatching { file.readText().trim() }.getOrNull() ?: return
-        val ok = pid.isNotEmpty() && pid.all { it.isDigit() } &&
-            runCatching {
-                File("/proc/$pid/cmdline").readBytes().toString(Charsets.UTF_8).contains(marker)
-            }.getOrDefault(false)
-        if (!ok) runCatching { file.writeText("") }
     }
 
     // --------------------------------------------------------------- TUN2SOCKS
@@ -669,13 +674,24 @@ object RootProxyManager {
             for (pref in listOf(5000, 5010, 5020, 5025, 5026, 5027, 5030, 5040, 5050, 6000)) {
                 appendLine("ip rule del pref $pref 2>/dev/null || true")
             }
-            // tun device down + helper process
+            // tun device down + helper process — the pidfile kill is
+            // validated INSIDE this root script (1.0.20, audit): the
             appendLine("ip link set dev $TUN down 2>/dev/null || true")
-            appendLine("[ -f '$pidFile' ] && kill \$(cat '$pidFile') 2>/dev/null || true")
-            appendLine("rm -f '$pidFile'")
+            // PID is only killed when /proc/<pid>/cmdline still
+            // contains our marker, so a reused PID is never killed
+            // as root. The read + kill are adjacent, in one shell.
+            appendLine("kill_checked() {")
+            appendLine("  pf=\"\$1\"; marker=\"\$2\"")
+            appendLine("  [ -f \"\$pf\" ] || return 0")
+            appendLine("  pid=\$(cat \"\$pf\" 2>/dev/null)")
+            appendLine("  case \"\$pid\" in ''|*[!0-9]*) ;; *)")
+            appendLine("    if tr '\\0' ' ' < \"/proc/\$pid/cmdline\" 2>/dev/null | grep -qF \"\$marker\"; then kill \"\$pid\" 2>/dev/null; fi ;;")
+            appendLine("  esac")
+            appendLine("  rm -f \"\$pf\"")
+            appendLine("}")
+            appendLine("kill_checked '$pidFile' '${RootConfig.TUN2SOCKS_BIN}'")
             // stop the OOM re-pin loop and restore the core process's LMK priority
-            appendLine("[ -f '$oomGuardPid' ] && kill \$(cat '$oomGuardPid') 2>/dev/null || true")
-            appendLine("rm -f '$oomGuardPid'")
+            appendLine("kill_checked '$oomGuardPid' 'oom_score_adj'")
             appendLine("echo 0 > /proc/$corePid/oom_score_adj 2>/dev/null || true")
         }
     }
