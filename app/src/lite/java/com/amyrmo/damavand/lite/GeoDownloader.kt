@@ -267,11 +267,16 @@ class GeoDownloader(private val context: Context) {
                     val bytes = HttpFetch.readBytesCapped(conn.inputStream, 64 * 1024 * 1024)
                         ?: return@Thread
                     // Throws unless the download is a valid, signed list.
-                    val text = com.amyrmo.damavand.lite.aether.PsiphonServerList.unpack(
+                    // 1.0.20: the unpacked TEXT used to be written into
+                    // the file the reader expects PACKED (deflate +
+                    // signed JSON) — after the weekly refresh every
+                    // Psiphon connect fell back to stale entries or
+                    // failed outright. Write the raw downloaded bytes.
+                    com.amyrmo.damavand.lite.aether.PsiphonServerList.unpack(
                         bytes, com.amyrmo.damavand.lite.aether.PsiphonServerList.SIGNING_KEY,
                     )
                     val tmp = File(context.cacheDir, "psiphon_servers.dat.refresh")
-                    tmp.writeText(text)
+                    tmp.writeBytes(bytes)
                     swapIn(tmp, copy)
                     // The bundled copy is older than this one; don't let
                     // bundledListGoesOver overwrite the fresh list next run.
@@ -537,6 +542,11 @@ class GeoDownloader(private val context: Context) {
         val digest = MessageDigest.getInstance("SHA-256")
         try {
             val total = conn.contentLengthLong
+            // 1.0.20: no size cap — a user-supplied URL (or a redirect
+            // to any https host) could fill storage, and the callers'
+            // unbounded readBytes() after it could OOM. Cap at 64 MB
+            // like importFile().
+            if (total > MAX_DOWNLOAD_BYTES) throw java.io.IOException("download too large")
             FileOutputStream(out).use { fos ->
                 conn.inputStream.use { input ->
                     val buf = ByteArray(32 * 1024)
@@ -547,6 +557,7 @@ class GeoDownloader(private val context: Context) {
                         fos.write(buf, 0, read)
                         digest.update(buf, 0, read)
                         done += read
+                        if (done > MAX_DOWNLOAD_BYTES) throw java.io.IOException("download too large")
                         if (total > 0) onProgress(((done * 100) / total).toInt().coerceIn(0, 100))
                     }
                 }
@@ -596,7 +607,10 @@ class GeoDownloader(private val context: Context) {
                 val text = conn.inputStream.use { HttpFetch.readTextCapped(it, 64 * 1024) }
                     ?: return null
                 // Format: "<sha256>  <filename>" (first token).
-                text.trim().split(Regex("\\s+")).firstOrNull()
+                // 1.0.20: an uppercase .sha256sum was treated as
+                // unfetchable (downgrading verification to the weaker
+                // protobuf check) — lowercase before validating.
+                text.trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
                     ?.takeIf { it.length == 64 && it.all { c -> c.isDigit() || c in 'a'..'f' } }
             } finally {
                 conn.disconnect()
@@ -608,6 +622,8 @@ class GeoDownloader(private val context: Context) {
 
     companion object {
         private const val TAG = "GeoDownloader"
+        // 1.0.20: download size cap (see downloadFrom).
+        private const val MAX_DOWNLOAD_BYTES = 64L * 1024 * 1024
 
         /** The URL each asset downloads from unless the user set another (3.2.11, PattNG UserAssetUrlActivity). */
         const val DEFAULT_GEOIP_URL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat"
