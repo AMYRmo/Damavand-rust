@@ -54,7 +54,7 @@ object RulesetImporter {
     )
 
     sealed interface ImportResult {
-        data class Imported(val added: Int, val profileTargets: Int) : ImportResult
+        data class Imported(val added: Int, val profileTargets: Int, val unknownTargets: Int = 0) : ImportResult
         data object Failed : ImportResult
         data object Empty : ImportResult
     }
@@ -77,9 +77,10 @@ object RulesetImporter {
     fun toRules(
         items: List<RulesetItem>,
         profileNames: Set<String>,
-    ): Pair<List<RoutingRule>, Int> {
+    ): Triple<List<RoutingRule>, Int, Int> {
         val out = ArrayList<RoutingRule>()
         var profileTargets = 0
+        var unknownTargets = 0
         for (item in items) {
             val entries = (item.domain.orEmpty() + item.ip.orEmpty())
                 .map { it.trim() }
@@ -93,7 +94,12 @@ object RulesetImporter {
                     // routing target here — it rides the proxy. A
                     // known profile name is counted so the UI can say
                     // how many rules lost their specific target.
+                    // 1.0.20: an UNKNOWN tag (typo, not built-in, not
+                    // a known profile) used to be remapped to proxy
+                    // silently — count it separately so the user is
+                    // told the target was dropped.
                     if (tag.isNotEmpty() && tag in profileNames) profileTargets++
+                    else if (tag.isNotEmpty()) unknownTargets++
                     "proxy"
                 }
             }
@@ -112,7 +118,7 @@ object RulesetImporter {
                 )
             }
         }
-        return out to profileTargets
+        return Triple(out, profileTargets, unknownTargets)
     }
 
     /**
@@ -143,10 +149,10 @@ object RulesetImporter {
             ?: return ImportResult.Failed
         val items = parse(body) ?: return ImportResult.Failed
         if (items.isEmpty()) return ImportResult.Empty
-        val (rules, profileTargets) = toRules(items, profileNames)
+        val (rules, profileTargets, unknownTargets) = toRules(items, profileNames)
         if (rules.isEmpty()) return ImportResult.Empty
         val added = store.addRules(rules)
-        return ImportResult.Imported(added, profileTargets)
+        return ImportResult.Imported(added, profileTargets, unknownTargets)
     }
 
     private fun fetchBody(
