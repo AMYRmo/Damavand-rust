@@ -111,7 +111,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     // state and the dialog vanished on rotation.
     var ruleToEditId by rememberSaveable { mutableStateOf<String?>(null) }
     val ruleToDelete = ruleToDeleteId?.let { id -> rules.firstOrNull { it.id == id } }
-    val ruleToEditId = rule.idToEditId?.let { id -> rules.firstOrNull { it.id == id } }
+    val ruleToEdit = ruleToEditId?.let { id -> rules.firstOrNull { it.id == id } }
     val listState = rememberLazyListState()
     var order by remember { mutableStateOf(rules) }
     // 1.0.20 (audit): same mid-drag snap-back as SubscriptionsScreen
