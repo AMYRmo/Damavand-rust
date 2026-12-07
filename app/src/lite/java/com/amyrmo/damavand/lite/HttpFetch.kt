@@ -51,7 +51,7 @@ object HttpFetch {
     fun readBytesCapped(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
         val buf = ByteArray(32 * 1024)
-        var total = 0
+        var total = 0L
         while (true) {
             val read = stream.read(buf)
             if (read == -1) break
@@ -104,6 +104,10 @@ object HttpFetch {
             is Outcome.Failed -> {}
         }
         // Attempt 2: each non-VPN network, bypassing the tunnel.
+        // 1.0.20: when the caller passed an explicit proxy (the local
+        // HTTP proxy for ruleset import), a direct attempt 2 defeated
+        // the proxy-only intent — skip it.
+        if (proxy != null) return lastStatus?.let { Outcome.HttpError(it) } ?: Outcome.Failed
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return lastStatus?.let { Outcome.HttpError(it) } ?: Outcome.Failed
         for (network in cm.allNetworks) {
