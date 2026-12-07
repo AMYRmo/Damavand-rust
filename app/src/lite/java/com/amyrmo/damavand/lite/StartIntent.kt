@@ -74,13 +74,28 @@ object StartIntent {
                 }
                 val members = profilesForGroup(profiles, resolvedKey)
                     .filter { !it.isAether && it.proto != "custom" }
-                if (members.isEmpty()) return null
-                if (members.size == 1) {
+                if (members.isEmpty()) {
+                    // 1.0.20: an Auto group holding only Aether
+                    // profiles used to do nothing at boot/tile, while
+                    // a single Aether profile connects fine — route
+                    // the lone Aether member through the Aether path.
+                    val aetherOnly = profilesForGroup(profiles, resolvedKey)
+                        .filter { it.isAether }
+                    if (aetherOnly.size == 1) {
+                        links = listOf(aetherOnly[0].link)
+                        aether = true
+                    } else {
+                        return null
+                    }
+                } else if (members.size == 1) {
                     links = listOf(members[0].link)
                 } else {
                     links = members.map { it.link }
                     autoSelect = true
-                    autoId = selectedId
+                    // 1.0.20: pass the RESOLVED (migrated) id — the
+                    // stored one may still be the pre-1.0.11 URL key,
+                    // and Auto picks/state keyed by it never matched.
+                    autoId = AutoSelectIds.ofGroup(resolvedKey)
                     displayName = context.getString(
                         R.string.auto_card_title,
                         groupLabel(context, repo, groupKey),
