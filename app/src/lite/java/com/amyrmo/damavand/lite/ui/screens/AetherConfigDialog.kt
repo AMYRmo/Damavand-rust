@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -729,6 +730,14 @@ private fun AetherConfigEditor(
                     singleLine = false,
                     minLines = 3,
                     supportingText = if (customCommand) stringResource(R.string.aether_command_custom) else null,
+                    // 1.0.20 (audit): seed the real state with the
+                    // built command on first focus, so the first
+                    // keystroke edits it instead of replacing it.
+                    onFocusChanged = { focused ->
+                        if (focused && command.isBlank() && builtCommand.isNotBlank()) {
+                            command = builtCommand
+                        }
+                    },
                 )
                 if (customCommand) {
                     TextButton(onClick = { command = "" }) {
@@ -1016,6 +1025,14 @@ private fun AetherKeysDialog(vm: LiteViewModel, profiles: List<Profile>, onDismi
                     minLines = 3,
                     supportingText = if (customCommand) stringResource(R.string.aether_command_custom) else null,
                     enabled = enabled,
+                    // 1.0.20 (audit): same first-keystroke loss as the
+                    // config dialog — seed the stored command with the
+                    // built one on first focus.
+                    onFocusChanged = { focused ->
+                        if (focused && settings.command.isBlank() && builtCommand.isNotBlank()) {
+                            vm.setAetherKeysCommand(builtCommand)
+                        }
+                    },
                 )
                 if (customCommand) {
                     TextButton(
@@ -1040,7 +1057,7 @@ private fun AetherKeysDialog(vm: LiteViewModel, profiles: List<Profile>, onDismi
                     onClick = { vm.cancelAetherKeysRenewal() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = LiteColors.accent,
-                        contentColor = Color.White,
+                        contentColor = LiteColors.onAccent,
                     ),
                 ) {
                     Text(
@@ -1055,7 +1072,7 @@ private fun AetherKeysDialog(vm: LiteViewModel, profiles: List<Profile>, onDismi
                     enabled = coreAvailable && !blocked,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = LiteColors.accent,
-                        contentColor = Color.White,
+                        contentColor = LiteColors.onAccent,
                     ),
                 ) {
                     Text(
@@ -1557,6 +1574,12 @@ private fun AetherField(
     supportingText: String? = null,
     enabled: Boolean = true,
     trailingIcon: @Composable (() -> Unit)? = null,
+    // 1.0.20 (audit): a field whose value is a DERIVED built command
+    // (command.ifBlank { builtCommand }) loses the whole built text
+    // on the first keystroke — the editing state starts empty while
+    // the display shows the built text. Seeding the real state on
+    // focus makes the first keystroke an edit of the built text.
+    onFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -1610,5 +1633,9 @@ private fun AetherField(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
+            .then(
+                if (onFocusChanged != null) Modifier.onFocusChanged { onFocusChanged(it.isFocused) }
+                else Modifier
+            )
     )
 }
