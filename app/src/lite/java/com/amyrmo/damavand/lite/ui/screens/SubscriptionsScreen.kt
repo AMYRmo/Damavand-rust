@@ -103,16 +103,29 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val profiles by vm.profiles.collectAsState()
     val updatingSubs by vm.updatingSubs.collectAsState()
     val subErrors by vm.subErrors.collectAsState()
-    var editSub by remember { mutableStateOf<Subscription?>(null) }
-    var deleteSub by remember { mutableStateOf<Subscription?>(null) }
-    var qrSub by remember { mutableStateOf<Subscription?>(null) }
+    // 1.0.20 (audit): dialog targets are ids, not objects — the
+    // objects were remember() state and vanished on rotation.
+    var editSubId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteSubId by rememberSaveable { mutableStateOf<String?>(null) }
+    var qrSubId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editSub = editSubId?.let { id -> subscriptions.firstOrNull { it.id == id } }
+    val deleteSub = deleteSubId?.let { id -> subscriptions.firstOrNull { it.id == id } }
+    val qrSub = qrSubId?.let { id -> subscriptions.firstOrNull { it.id == id } }
 
     // 1.0.11 (ZedSecure SubscriptionsSheet): the drag-reorder state —
     // `order` mirrors the subscription list locally while a row is
     // being dragged; the repo move lands on drag stop.
     val listState = rememberLazyListState()
     var order by remember { mutableStateOf(subscriptions) }
-    LaunchedEffect(subscriptions) { order = subscriptions }
+    // 1.0.20 (audit): the order used to reset to `subscriptions` on
+    // EVERY emission — a refresh mid-drag snapped the row back under
+    // the finger. Resync only when the SET of ids changes (an add /
+    // remove); a pure reorder during a drag is the drag itself.
+    LaunchedEffect(subscriptions) {
+        if (subscriptions.map { it.id }.toSet() != order.map { it.id }.toSet()) {
+            order = subscriptions
+        }
+    }
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
         val f = order.indexOfFirst { it.id == from.key }
         val t = order.indexOfFirst { it.id == to.key }
@@ -121,23 +134,26 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
 
     var addName by rememberSaveable { mutableStateOf("") }
     var addUrl by rememberSaveable { mutableStateOf("") }
-    var addedUrl by remember { mutableStateOf<String?>(null) }
     val subImport by vm.subImport.collectAsState()
     val adding = subImport == LiteViewModel.SubImportState.Adding
     LaunchedEffect(subImport) {
         when (val st = subImport) {
             is LiteViewModel.SubImportState.Added -> {
-                val url = addedUrl
-                addedUrl = null
                 vm.resetSubImport()
-                val sub = subscriptions.firstOrNull { it.url == url }
-                val count = sub?.let { s -> profiles.count { it.subscriptionId == s.id } } ?: 0
+                // 1.0.20 (audit): the name + count ride with the
+                // state now — the old code re-matched by raw URL
+                // and toasted the wrong sub with 0 servers. A pasted
+                // single link is not a subscription — say so.
                 AppNotificationManager.show(
-                    context.getString(
-                        R.string.subs_imported,
-                        sub?.let { it.title.ifBlank { it.displayName } }.orEmpty(),
-                        count
-                    )
+                    if (st.single) {
+                        context.getString(R.string.subs_imported_single, st.count)
+                    } else {
+                        context.getString(
+                            R.string.subs_imported,
+                            st.name,
+                            st.count
+                        )
+                    }
                 )
                 addName = ""
                 addUrl = ""
@@ -216,7 +232,6 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 enabled = addUrl.isNotBlank() && !adding,
                 adding = adding,
                 onClick = {
-                    addedUrl = addUrl.trim()
                     vm.addSubscription(addUrl.trim(), addName.trim())
                 }
             )
@@ -285,8 +300,10 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
         } else {
             items(order, key = { it.id }) { sub ->
                 ReorderableItem(reorderState, key = sub.id) { dragging ->
-                    val count = sub.serverCount.takeIf { it > 0 }
-                        ?: profiles.count { it.subscriptionId == sub.id }
+                    // 1.0.20 (audit): always the live profile count —
+                    // the cached serverCount went stale after a
+                    // prune/refresh and the row lied about it.
+                    val count = profiles.count { it.subscriptionId == sub.id }
                     SubscriptionRow(
                         sub = sub,
                         profileCount = count,
@@ -306,10 +323,10 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                         },
                         onAutoUpdate = { vm.setSubscriptionAutoUpdate(sub.id, it) },
                         onRefresh = { vm.updateSubscription(sub.id) },
-                        onQr = { qrSub = sub },
+                        onQr = { qrSubId = sub.id },
                         onShare = { shareText(sub.url) },
-                        onEdit = { editSub = sub },
-                        onDelete = { deleteSub = sub }
+                        onEdit = { editSubId = sub.id },
+                        onDelete = { deleteSubId = sub.id }
                     )
                     Spacer(Modifier.height(12.dp))
                 }
@@ -322,10 +339,10 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     if (editing != null) {
         EditSubscriptionDialog(
             sub = editing,
-            onDismiss = { editSub = null },
+            onDismiss = { editSubId = null },
             onSave = { name, url, preset ->
                 vm.editSubscription(editing.id, name, url, preset)
-                editSub = null
+                editSubId = null
             }
         )
     }
@@ -337,14 +354,14 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
         SubscriptionQrDialog(
             sub = qrTarget,
             onShare = { shareText(qrTarget.url) },
-            onDismiss = { qrSub = null }
+            onDismiss = { qrSubId = null }
         )
     }
 
     val deleting = deleteSub
     if (deleting != null) {
         AlertDialog(
-            onDismissRequest = { deleteSub = null },
+            onDismissRequest = { deleteSubId = null },
             title = {
                 Text(
                     text = stringResource(R.string.sub_delete_title),
@@ -366,7 +383,7 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 TextButton(
                     onClick = {
                         vm.deleteSubscription(deleting.id)
-                        deleteSub = null
+                        deleteSubId = null
                     }
                 ) {
                     Text(
@@ -379,7 +396,7 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteSub = null }) {
+                TextButton(onClick = { deleteSubId = null }) {
                     Text(
                         text = stringResource(R.string.sub_import_cancel),
                         fontSize = 14.sp,
@@ -463,7 +480,7 @@ private fun AddFetchButton(enabled: Boolean, adding: Boolean, onClick: () -> Uni
             text = stringResource(R.string.subs_add_and_fetch),
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
-            color = if (enabled) Color.White else LiteColors.textMuted,
+            color = if (enabled) LiteColors.onAccent else LiteColors.textMuted,
             fontFamily = Vazirmatn
         )
     }
@@ -969,7 +986,11 @@ private fun EditSubscriptionDialog(
             }
         },
         confirmButton = {
+            // 1.0.20 (audit): a blank URL used to save silently and
+            // do nothing — the save is disabled until the URL (or a
+            // group, which has none) is valid.
             TextButton(
+                enabled = sub.isGroup || url.isNotBlank(),
                 onClick = {
                     onSave(
                         name.trim(),
@@ -989,7 +1010,7 @@ private fun EditSubscriptionDialog(
                     text = stringResource(R.string.server_edit_save),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = LiteColors.text,
+                    color = if (sub.isGroup || url.isNotBlank()) LiteColors.text else LiteColors.textMuted,
                     fontFamily = Vazirmatn
                 )
             }
