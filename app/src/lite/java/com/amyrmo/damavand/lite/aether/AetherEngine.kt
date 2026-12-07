@@ -422,7 +422,7 @@ object AetherEngine {
         // settle()'s per-file moves read a mixed old/new identity
         // set for a two-hop tunnel. settle() is a no-op when nothing
         // waits, and serialised with every other settle.
-        runCatching { AetherKeys.settle(context) }
+        runCatching { AetherIdentityManager.settle(context) }
         reapStale(context, AetherArgs.listenerAddressOf(arguments))
         val process = try {
             startProcess(context, arguments, exitKey = exitKey)
@@ -567,7 +567,7 @@ object AetherEngine {
         // and its streams used to leak on timeout/cancel/match — the
         // finally only destroyed the core itself. Reap this core's
         // children and close all three streams.
-        runCatching { reapChildren(context, process.toHandle().pid()) }
+        runCatching { processPid(process)?.let { reapChildren(context, it) } }
         runCatching { process.inputStream.close() }
         runCatching { process.outputStream.close() }
         runCatching { process.errorStream.close() }
@@ -641,7 +641,7 @@ object AetherEngine {
         // children kept their ports and drained battery. Scoped to
         // this core's descendants, so a new session's children (a
         // fresh start may already be up) are never touched.
-        runCatching { reapChildren(target.context, process.toHandle().pid()) }
+        runCatching { processPid(process)?.let { reapChildren(target.context, it) } }
         reapOrphans(target.context)
         target.onExit()
     }
@@ -680,9 +680,21 @@ object AetherEngine {
         } catch (_: Exception) {
         }
         reapOrphans(context)
-        reapChildren(context, process.toHandle().pid())
+        processPid(process)?.let { reapChildren(context, it) }
         return !process.isAlive
     }
+
+    /**
+     * 1.0.20 (audit): Kotlin cannot resolve java.lang.Process.pid() /
+     * Process.toHandle() from this codebase (same class of failure as
+     * the 1.0.7 CI lesson — Process.pid() is unresolved from Kotlin),
+     * so the pid comes from reflection on the public pid() method,
+     * present on Android since API 26. Returns null when it cannot
+     * be read; callers then skip the scoped reap instead of guessing.
+     */
+    private fun processPid(process: Process): Long? = runCatching {
+        (process.javaClass.getMethod("pid").invoke(process) as? Number)?.toLong()
+    }.getOrNull()
 
     /**
      * Whether [pid] descends from [ancestorPid], walking the ppid
