@@ -29,7 +29,10 @@ internal fun TrojanEditor(ctx: EditorCtx) {
     ) {
         ManualChipRow(
             labelRes = R.string.manual_security,
-            options = listOf("tls", "reality"),
+            // 1.0.20: "none" was missing — a plaintext Trojan
+            // showed no selected chip and could never go back to
+            // plaintext once tls/reality was tapped.
+            options = listOf("none", "tls", "reality"),
             selected = f("security").ifEmpty { "tls" },
             onSelect = { setF("security", it) }
         )
@@ -78,17 +81,21 @@ internal fun TrojanEditor(ctx: EditorCtx) {
         // 1.0.6 (PattNG P76): TCP user timeout.
         TcpUserTimeoutField(ctx)
     }
-    // 3.2.7 (PattNG stream security).
-    ManualSection(
-        titleRes = R.string.manual_section_security,
-        expanded = ctx.showSecurity,
-        onExpandedChange = ctx.onShowSecurity,
-    ) {
-        TlsFields(
-            security = f("security").ifEmpty { "tls" },
-            f = f,
-            setF = setF
-        )
+    // 3.2.7 (PattNG stream security). 1.0.20: hidden when the
+    // security is "none", like Vless/Ss — the section used to render
+    // empty for a plaintext Trojan.
+    if (f("security").ifEmpty { "tls" } != "none") {
+        ManualSection(
+            titleRes = R.string.manual_section_security,
+            expanded = ctx.showSecurity,
+            onExpandedChange = ctx.onShowSecurity,
+        ) {
+            TlsFields(
+                security = f("security").ifEmpty { "tls" },
+                f = f,
+                setF = setF
+            )
+        }
     }
     FinalMaskFields(ctx)
 }
