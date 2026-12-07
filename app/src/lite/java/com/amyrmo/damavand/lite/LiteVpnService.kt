@@ -146,6 +146,11 @@ class LiteVpnService : VpnService() {
     // core start, establish) when the user disconnects can tell its
     // session is gone and must not bring the tunnel up afterwards.
     private val sessionGen = java.util.concurrent.atomic.AtomicInteger(0)
+    // 1.0.20: serialises a connect's entry (gate decision + session
+    // flags) with a stop's teardown, closing the HandoverGate race
+    // where a kill-switch reconnect could revive a tunnel after an
+    // intentional user stop.
+    private val lifecycleLock = Any()
 
     // 3.2.23: a connect already running — a second runConnect (a new
     // ACTION_START, or the kill-switch reconnect thread) must never
@@ -278,26 +283,68 @@ class LiteVpnService : VpnService() {
      */
     private val settingsLoadRunning = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    // 1.0.20: the in-flight settings load, so startTunnel can wait
+    // for it instead of posting the first "Connecting" notification
+    // with the default Damavand Red.
+    @Volatile private var settingsLoadLatch: java.util.concurrent.CountDownLatch? = null
+
+    /** Reads the notification theme + battery saver into the cache. Runs inside runBlocking. */
+    private suspend fun loadSettingsValues() {
+        val store = SettingsStore(applicationContext)
+        cachedNotifDynamic = store.dynamicColorNow()
+        cachedNotifThemeMode = store.themeModeNow()
+        // 1.0.11: the picked palette accent for the
+        // notification (unknown id → Damavand Red).
+        cachedNotifAccent = AccentPalettes.byId(store.accentPaletteNow())?.accent?.toArgb()
+            ?: 0xFFE5322D.toInt()
+        batterySaverOn = store.batterySaverNow()
+        notifThemeLoaded = true
+    }
+
     private fun refreshSettingsCache() {
         if (!settingsLoadRunning.compareAndSet(false, true)) return
+        val latch = java.util.concurrent.CountDownLatch(1)
+        settingsLoadLatch = latch
         Thread({
             try {
-                val store = SettingsStore(applicationContext)
-                kotlinx.coroutines.runBlocking {
-                    cachedNotifDynamic = store.dynamicColorNow()
-                    cachedNotifThemeMode = store.themeModeNow()
-                    // 1.0.11: the picked palette accent for the
-                    // notification (unknown id → Damavand Red).
-                    cachedNotifAccent = AccentPalettes.byId(store.accentPaletteNow())?.accent?.toArgb()
-                        ?: 0xFFE5322D.toInt()
-                    batterySaverOn = store.batterySaverNow()
-                }
-                notifThemeLoaded = true
+                kotlinx.coroutines.runBlocking { loadSettingsValues() }
+                // 1.0.20: a late load (or a palette change mid-connect)
+                // must repaint the live notification, or the first
+                // notification keeps the default colour until the
+                // poller refreshes it (~30 s, and only once connected).
+                try { if (running) updateNotification() } catch (_: Exception) {}
             } catch (_: Exception) {
             } finally {
+                settingsLoadLatch = null
+                latch.countDown()
                 settingsLoadRunning.set(false)
             }
         }, "lite-settings-load").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * 1.0.20 (reported bug): the first "Connecting" notification was
+     * built from the still-empty cache — Damavand Red — because the
+     * async load had not landed and the poller (which refreshes the
+     * theme) only runs once connected. Wait briefly for a load already
+     * in flight, or load inline with a short timeout, so the first
+     * notification already uses the picked palette / dynamic colour.
+     * The wait is capped (500 ms) so startForeground is never delayed
+     * into an ANR; a DataStore read is a small file read, normally <50 ms.
+     */
+    private fun ensureSettingsLoaded(timeoutMs: Long = 500) {
+        if (notifThemeLoaded) return
+        val latch = settingsLoadLatch
+        if (latch != null) {
+            try { latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+            if (notifThemeLoaded) return
+        }
+        try {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { loadSettingsValues() }
+            }
+        } catch (_: Exception) {
+        }
     }
 
     override fun onCreate() {
@@ -574,6 +621,11 @@ class LiteVpnService : VpnService() {
                 .putExtra("upSpeed", upSpeed)
                 .putExtra("totalDown", totalDown)
                 .putExtra("totalUp", totalUp)
+                // 1.0.20 (audit UI-33): the service owns the real
+                // connect instant — the UI's local sessionStartMs
+                // restarted the elapsed timer on every app launch
+                // while a tunnel was already up.
+                .putExtra("connectedAt", connectedAt)
                 .setPackage(packageName)
         )
     }
@@ -638,16 +690,33 @@ class LiteVpnService : VpnService() {
         autoSelect: Boolean = false,
         autoId: String? = null,
         aether: Boolean = false,
+        // 1.0.20: a kill-switch reconnect must refuse when the gate
+        // was closed after its claim; a user connect opens the gate.
+        fromReconnect: Boolean = false,
     ) {
         // 3.2.23: never overlap two connects (see the field comment).
         if (!connectInFlight.compareAndSet(false, true)) {
             broadcastLog("connect already in progress — ignoring")
             return
         }
-        // 3.2.27 (PattNG HandoverGate): a new session opens the gate
-        // for the reconnect of a dropped tunnel; stopTunnel closes it.
-        handoverGate.open()
-        running = true
+        // 1.0.20: gate decision + session flags are one atomic step
+        // under lifecycleLock (stopTunnel takes the same lock).
+        val gateOk = synchronized(lifecycleLock) {
+            if (fromReconnect && !handoverGate.isOpen) {
+                false
+            } else {
+                // 3.2.27 (PattNG HandoverGate): a new session opens
+                // the gate for the reconnect of a dropped tunnel;
+                // stopTunnel closes it.
+                handoverGate.open()
+                running = true
+                true
+            }
+        }
+        if (!gateOk) {
+            connectInFlight.set(false)
+            return
+        }
         connected = false
         intentionalStop = false
         autoMode = autoSelect
@@ -684,6 +753,9 @@ class LiteVpnService : VpnService() {
         // background for the next session; this session uses the
         // cached value. A toggle applies on the next connect.
         refreshSettingsCache()
+        // 1.0.20: palette must be loaded before the first
+        // notification is built (see ensureSettingsLoaded).
+        ensureSettingsLoaded()
         try {
             startForeground(NOTIF_ID, notification())
         } catch (e: Exception) {
@@ -1825,7 +1897,11 @@ class LiteVpnService : VpnService() {
                     }
                     // Battery Saver (issue #93): ticks are 10 s, so the
                     // probe runs every tick to keep its 10 s cadence.
-                    if (tick % 10 == 0 || batterySaver) {
+                    // 1.0.20: screen-off ticks are 10 s too, but the gate
+                    // above only ran the probe every 10th tick (~100 s) —
+                    // a dead tunnel then took ~5 min to drop instead of
+                    // ~30 s. Screen-off is a slow tick like Battery Saver.
+                    if (tick % 10 == 0 || batterySaver || !screenOn) {
                         // Health-check only (3.2.0): the probe is a full
                         // HTTPS fetch through the tunnel, so its ms must
                         // never become the displayed ping — it only fills
@@ -2008,6 +2084,10 @@ class LiteVpnService : VpnService() {
         connected = false
         lastDetail = getString(R.string.conn_dropped_reconnecting)
         broadcastStatus()
+        // 1.0.20: the poller is dead while disconnected, so without
+        // this the system notification keeps showing the last
+        // "Connected" speeds until the reconnect reposts it.
+        try { updateNotification() } catch (_: Exception) {}
         if (killSwitchOn) {
             // Kill switch: keep the tun established so traffic entering it
             // is dropped (hev/Xray are stopped, nothing reads the tun),
@@ -2033,7 +2113,7 @@ class LiteVpnService : VpnService() {
                             // 1.0.7 (B-10): re-check the gate inside
                             // the work — a stop that closed it after
                             // the claim must not revive the service.
-                            if (handoverGate.isOpen) startTunnel(currentLinks, currentCandidates, currentTestUrl, autoMode, autoId, aetherMode)
+                            startTunnel(currentLinks, currentCandidates, currentTestUrl, autoMode, autoId, aetherMode, fromReconnect = true)
                         },
                     )
                 } catch (_: Exception) {
@@ -2085,15 +2165,27 @@ class LiteVpnService : VpnService() {
         // passes this guard.)
         val caller = Thread.currentThread()
         if (caller !== worker && caller !== poller && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return
-        // 3.2.27 (PattNG HandoverGate): close the gate first — no new
-        // reconnect claims begin from here; one already claimed goes on.
-        handoverGate.close()
-        connectInFlight.set(false)
         // Per-server usage (3.1.0): attribute the session volume to
         // the exit profile (the last link) before tearing down.
         // 3.2.0: only the remainder not yet recorded live (see poller).
         recordUsageRemainder()
-        if (!running && tun == null) {
+        // 1.0.20: gate-close + session flags are atomic with a
+        // reconnect's entry (lifecycleLock): either the reconnect
+        // entered first (this stop then tears the new session down
+        // through the full path below) or this stop closed the gate
+        // first and the reconnect refuses.
+        val wasRunning: Boolean
+        synchronized(lifecycleLock) {
+            // 3.2.27 (PattNG HandoverGate): close the gate first — no
+            // new reconnect claims begin from here.
+            handoverGate.close()
+            connectInFlight.set(false)
+            wasRunning = running || tun != null
+            running = false
+            connected = false
+            sessionGen.incrementAndGet()
+        }
+        if (!wasRunning) {
             // 3.2.16 (#51): a stale tile tap (or a Tasker stop) lands
             // here with no tunnel up — still reset the persisted tile
             // state and broadcast, or the tile stays "connected"
@@ -2103,9 +2195,6 @@ class LiteVpnService : VpnService() {
             if (stopService) stopSelf()
             return
         }
-        running = false
-        connected = false
-        sessionGen.incrementAndGet()
         stopAutoSelectSession()
         // 3.2.10 (Aether): end the core process with the session.
         try { AetherEngine.stop() } catch (_: Exception) {}
@@ -2182,6 +2271,18 @@ class LiteVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        // 1.0.20: a service killed without stopTunnel left the poller
+        // running, the foreground notification posted and the tile
+        // "connected". Tear the session state down first (idempotent:
+        // after a clean stopTunnel these are already cleared).
+        running = false
+        connected = false
+        sessionGen.incrementAndGet()
+        try { worker?.interrupt() } catch (_: Exception) {}
+        try { poller?.interrupt() } catch (_: Exception) {}
+        try { locThread?.interrupt() } catch (_: Exception) {}
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        try { broadcastStatus() } catch (_: Exception) {}
         try { unregisterReceiver(queryReceiver) } catch (_: Exception) {}
         stopAutoSelectSession()
         // 3.2.27 (PattNG HandoverGate): no reconnect claims after
