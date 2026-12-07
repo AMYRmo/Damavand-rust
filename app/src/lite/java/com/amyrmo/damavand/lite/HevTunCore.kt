@@ -77,7 +77,21 @@ object HevTunCore {
      * [awaitStopped] before closing the fd (see stopTunnel).
      */
     fun stop(): Boolean = synchronized(this) {
-        if (!running) return true
+        if (!running) {
+            // 1.0.20: a stop already in flight must be joined, not
+            // reported as done — the old early return let callers
+            // close the tun fd under a still-running native reader.
+            val previous = stopping ?: return true
+            if (!previous.isAlive) {
+                stopping = null
+                return true
+            }
+            val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+            previous.join(if (onMain) STOP_JOIN_MS else STOP_JOIN_WORKER_MS)
+            val done = !previous.isAlive
+            if (done) stopping = null
+            return done
+        }
         running = false
         // 1.0.7 (B-5): start/stop are serialised on the object lock,
         // so two callers can no longer both see running==true and
