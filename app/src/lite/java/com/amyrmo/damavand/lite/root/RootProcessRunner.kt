@@ -12,7 +12,19 @@ internal object RootProcessRunner {
     data class Outcome(val code: Int, val output: String)
 
     fun run(command: List<String>, timeoutMillis: Long, outputLimit: Int = 65536): Outcome {
-        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        // 1.0.20 (audit): run `su` in its own session (setsid), so a
+        // timeout can kill the WHOLE root process group — the old code
+        // only destroyed the su client and orphaned the root shell,
+        // hev and the OOM-guard loop. If setsid is missing, fall back
+        // to the plain command (and never killpg — the child would
+        // share OUR process group then).
+        var inOwnSession = false
+        val process = try {
+            ProcessBuilder(listOf("setsid") + command).redirectErrorStream(true).start()
+                .also { inOwnSession = true }
+        } catch (_: Exception) {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        }
         val captured = ByteArrayOutputStream()
         val buffer = ByteArray(4096)
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
@@ -41,11 +53,35 @@ internal object RootProcessRunner {
             // the listener and the iptables rules the root proxy was
             // meant to clean up.
             if (code == -1 && process.isAlive) {
-                process.destroy()
-                if (!process.waitFor(2, TimeUnit.SECONDS)) {
-                    process.destroyForcibly()
+                var groupDead = false
+                if (inOwnSession) {
+                    // setsid made su the group leader: its pid IS the
+                    // pgid. SIGTERM the whole group first.
+                    val pid = runCatching { process.toHandle().pid() }.getOrNull()
+                    if (pid != null && pid > 0) {
+                        groupDead = runCatching {
+                            android.system.Os.killpg(
+                                pid.toInt(), android.system.OsConstants.SIGTERM
+                            )
+                            process.waitFor(2, TimeUnit.SECONDS)
+                        }.getOrDefault(false)
+                        if (!groupDead) {
+                            runCatching {
+                                android.system.Os.killpg(
+                                    pid.toInt(), android.system.OsConstants.SIGKILL
+                                )
+                            }
+                            groupDead = process.waitFor(2, TimeUnit.SECONDS)
+                        }
+                    }
+                }
+                if (!groupDead) {
+                    process.destroy()
                     if (!process.waitFor(2, TimeUnit.SECONDS)) {
-                        android.util.Log.w("RootProcessRunner", "process survived SIGKILL")
+                        process.destroyForcibly()
+                        if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                            android.util.Log.w("RootProcessRunner", "process survived SIGKILL")
+                        }
                     }
                 }
             }
