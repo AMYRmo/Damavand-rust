@@ -116,8 +116,11 @@ fun SummitHomeScreen(
     val profile = if (selectedChain != null) {
         chainMembers.lastOrNull()
     } else if (selectedAutoId != null) {
+        // 1.0.20: no first-member fallback — until the core reports
+        // a live pick, there is no exit to show; the old fallback
+        // rendered "Connected — <first member>" for a member that
+        // was never the exit.
         autoLive?.selectedProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
-            ?: autoMembers.firstOrNull()
     } else {
         // 1.0.4 (C-3): no fallback to the first profile — a stale
         // selection must show the empty card, not a server the user
@@ -127,6 +130,9 @@ fun SummitHomeScreen(
     val fastest = vm.fastestProfile
     var showAddSub by remember { mutableStateOf(false) }
     var showAutoSheet by remember { mutableStateOf(false) }
+    // 1.0.20: switching profiles hides the sheet but left the flag
+    // true, so picking any Auto again reopened it without a tap.
+    LaunchedEffect(selectedAutoId) { showAutoSheet = false }
 
     // One entrance on load: short fade + rise (≤ 8px), no stagger.
     var entered by remember { mutableStateOf(false) }
@@ -197,7 +203,8 @@ fun SummitHomeScreen(
                     vm.selectAuto(selectedAutoId)
                     onConnectRequest()
                 },
-                onDetails = { showAutoSheet = true }
+                onDetails = { showAutoSheet = true },
+                connected = connection.state == ConnState.CONNECTED
             )
         } else if (!hideServerCard) {
             ServerCard(
@@ -285,14 +292,16 @@ private fun SummitRing(
         ) == 0f
     }
 
-    // Connecting progress: timed 0 → 100% over ~1.7 s, ease-out.
+    // Connecting progress: timed 0 → 90% over ~1.7 s, ease-out.
+    // 1.0.20: it used to run to 100% ("Finishing connection") on
+    // every slow connect and freeze there; only CONNECTED is 100%.
     val progressAnim = remember { Animatable(0f) }
     LaunchedEffect(state) {
         if (state == ConnState.CONNECTING) {
             progressAnim.snapTo(0f)
-            if (reduceMotion) progressAnim.snapTo(1f)
+            if (reduceMotion) progressAnim.snapTo(0.9f)
             else progressAnim.animateTo(
-                1f,
+                0.9f,
                 animationSpec = tween(1700, easing = FastOutSlowInEasing)
             )
         } else {
@@ -333,14 +342,17 @@ private fun SummitRing(
                     style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
                 )
             }
-            // Track: full circle, white 7%.
+            // Track: full circle, 7% of the text colour (1.0.20:
+            // white 7% was invisible on the light background).
             drawCircle(
-                color = Color.White.copy(alpha = 0.07f),
+                color = LiteColors.text.copy(alpha = 0.07f),
                 radius = trackRadius,
                 center = Offset(cx, cy),
                 style = Stroke(width = 3.dp.toPx())
             )
-            // Progress arc: amber while connecting, red when connected.
+            // Progress arc: the palette accent in every state
+            // (1.0.20: connecting used to hardcode amber, so a picked
+            // palette / dynamic colour never showed until connected).
             val sweep = when (state) {
                 ConnState.CONNECTING -> connectProgress * 360f
                 ConnState.CONNECTED -> 360f
@@ -348,7 +360,7 @@ private fun SummitRing(
             }
             if (sweep > 0f) {
                 drawArc(
-                    color = if (state == ConnState.CONNECTING) LiteColors.amber else LiteColors.accent,
+                    color = LiteColors.accent,
                     startAngle = -90f,
                     sweepAngle = sweep,
                     useCenter = false,
@@ -509,7 +521,7 @@ private fun UnderRingCaption(connection: ConnectionUiState, profile: Profile?) {
         }
         ConnState.CONNECTING -> {
             title = stringResource(R.string.caption_connecting_title)
-            titleColor = LiteColors.text
+            titleColor = LiteColors.accent
             body = stringResource(R.string.caption_connecting_body)
         }
         ConnState.CONNECTED -> {
@@ -949,7 +961,13 @@ private fun FastestButton(
             }
             .alpha(if (enabled) 1f else 0.5f)
             .background(Color.Transparent, CircleShape)
-            .border(1.5.dp, LiteColors.hairlineStrong, CircleShape)
+            .border(
+                1.5.dp,
+                // 1.0.20: the live states read the accent, like the
+                // ring; idle keeps the hairline.
+                if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) LiteColors.accent else LiteColors.hairlineStrong,
+                CircleShape
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -967,13 +985,16 @@ private fun FastestButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            BoltIcon(size = 20.dp, color = LiteColors.text)
+            BoltIcon(
+                size = 20.dp,
+                color = if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) LiteColors.accent else LiteColors.text
+            )
             Spacer(Modifier.width(8.dp))
             Text(
                 text = stringResource(labelRes),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                color = LiteColors.text,
+                color = if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) LiteColors.accent else LiteColors.text,
                 fontFamily = Vazirmatn,
                 maxLines = 1
             )
