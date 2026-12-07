@@ -26,10 +26,17 @@ class TaskerReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val bundle = intent?.getBundleExtra(TaskerLauncher.TASKER_EXTRA_BUNDLE)
-                val switch = bundle?.getBoolean(TaskerLauncher.TASKER_EXTRA_BUNDLE_SWITCH, false)
-                val guid = bundle?.getString(TaskerLauncher.TASKER_EXTRA_BUNDLE_GUID).orEmpty()
+                // 1.0.20 (audit): getBoolean(key, false) returns false
+                // for a MISSING key — the old null check never fired
+                // and a bundle without the switch key stopped the
+                // tunnel. A missing key means "do nothing".
+                if (bundle == null || !bundle.containsKey(TaskerLauncher.TASKER_EXTRA_BUNDLE_SWITCH)) {
+                    return@launch
+                }
+                val switch = bundle.getBoolean(TaskerLauncher.TASKER_EXTRA_BUNDLE_SWITCH, false)
+                val guid = bundle.getString(TaskerLauncher.TASKER_EXTRA_BUNDLE_GUID).orEmpty()
 
-                if (switch == null || TextUtils.isEmpty(guid)) {
+                if (TextUtils.isEmpty(guid)) {
                     return@launch
                 } else if (switch) {
                     TaskerLauncher.start(
