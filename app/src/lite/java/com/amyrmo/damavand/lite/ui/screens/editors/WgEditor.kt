@@ -44,7 +44,8 @@ internal fun WgEditor(ctx: EditorCtx) {
         ManualField(
             labelRes = R.string.manual_mtu,
             value = f("mtu"),
-            onValueChange = { setF("mtu", it) }
+            // 1.0.20: digits only (see KcpFields).
+            onValueChange = { setF("mtu", it.filter { c -> c.isDigit() }) }
         )
         ManualField(
             labelRes = R.string.manual_preshared_key,
