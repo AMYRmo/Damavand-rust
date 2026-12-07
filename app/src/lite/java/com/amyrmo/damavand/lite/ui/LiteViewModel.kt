@@ -133,9 +133,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     private val _selectedId = MutableStateFlow<String?>(null)
     val selectedId: StateFlow<String?> = _selectedId.asStateFlow()
 
-    /** The single fastest profile by last test (lowest ping > 0). */
+    /** The single fastest profile by last test (lowest ping > 0).
+     * 1.0.20 (audit UI-27): Aether profiles never join — they have no
+     * ping and no server to test, so a stale fastest pick used to hand
+     * an Aether link to the Xray path. */
     val fastestProfile: Profile?
-        get() = _profiles.value.filter { it.lastPingMs > 0 }.minByOrNull { it.lastPingMs }
+        get() = _profiles.value.filter { !it.isAether && it.lastPingMs > 0 }.minByOrNull { it.lastPingMs }
 
     val selectedProfile: Profile?
         get() {
@@ -623,7 +626,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     sealed interface SubImportState {
         data object Idle : SubImportState
         data object Adding : SubImportState
-        data object Added : SubImportState
+        // 1.0.20 (audit): Added used to carry nothing, so the screen
+        // re-matched the sub by raw URL — a normalized URL (github
+        // blob vs raw) missed, and the toast named the wrong sub
+        // with 0 servers. The name + count ride with the state.
+        // `single` marks a pasted config link (no subscription row):
+        // the toast must not call it a "subscription".
+        data class Added(val name: String, val count: Int, val single: Boolean = false) : SubImportState
         // 1.0.11 (§8, ZedSecure sheet semantics): the sub was saved
         // first and the fetch failed on the network — the empty sub
         // stays, and the caller reports it as saved-but-unreachable
@@ -682,9 +691,17 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             // 1.0.1.9 (Portal door timer): broadcasts arrive with each
             // poller tick (1 s while the screen is on), so the elapsed
             // seconds can be derived here — no extra ticker job.
+            // 1.0.20 (audit UI-33): derive from the service's
+            // connectedAt, not a local sessionStartMs that restarted
+            // the timer on every app launch while connected.
             val elapsedSeconds = if (state == ConnState.CONNECTED) {
-                if (sessionStartMs == 0L) sessionStartMs = System.currentTimeMillis()
-                ((System.currentTimeMillis() - sessionStartMs) / 1000).toInt()
+                val at = intent.getLongExtra("connectedAt", 0L)
+                if (at > 0L) {
+                    ((System.currentTimeMillis() - at) / 1000).toInt().coerceAtLeast(0)
+                } else {
+                    if (sessionStartMs == 0L) sessionStartMs = System.currentTimeMillis()
+                    ((System.currentTimeMillis() - sessionStartMs) / 1000).toInt()
+                }
             } else {
                 sessionStartMs = 0L
                 0
@@ -782,6 +799,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             settings.accentPalette.distinctUntilChanged().collect {
                 LiteColors.applyPalette(AccentPalettes.byId(it))
+                // 1.0.20 (audit): mirror the palette id into the
+                // widget's SharedPreferences — the widget runs on the
+                // main thread and must not runBlocking a DataStore
+                // read there (ANR risk) to tint its connect button.
+                runCatching {
+                    context.getSharedPreferences("lite_tile", Context.MODE_PRIVATE)
+                        .edit().putString("accent_palette", it).apply()
+                }
                 AppLog.i("LiteViewModel", "Accent palette applied: $it")
             }
         }
@@ -984,6 +1009,17 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         val chain = selectedChain
         if (chain != null) {
             connectToChain(chain)
+            return
+        }
+        // 1.0.20 (audit UI-30): a dangling "chain:<id>" selection
+        // (chain deleted/pruned) silently fell back to the fastest
+        // profile — the user tapped a chain and got a random server.
+        // Report it and clear the stale selection instead.
+        if (_selectedId.value?.startsWith("chain:") == true) {
+            val next = _profiles.value.firstOrNull()?.id
+            _selectedId.value = next
+            viewModelScope.launch { settings.setSelectedProfileId(next) }
+            setConnectionError(strings.getString(R.string.err_generic))
             return
         }
         val profile = selectedProfile
@@ -1197,16 +1233,39 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     /** Connect to one specific profile (used by the Servers tab). */
     fun connectTo(profile: Profile) {
         selectProfile(profile.id)
+        // 1.0.20 (audit UI-29): connect() refuses Aether in root mode
+        // and starts Aether through its own path — connectTo() ignored
+        // both and handed every link to Xray. Mirror connect() here.
+        if (profile.isAether) {
+            if (isRootModeNow()) {
+                setConnectionError(strings.getString(R.string.aether_root_unsupported))
+                return
+            }
+            startService(listOf(profile.link), aether = true)
+            return
+        }
         startService(listOf(profile.link))
     }
 
-    /** Connect to a chain: its member links, in entry-first order. */
+    /** Connect to a chain: its member links, in entry-first order.
+     * 1.0.20 (audit UI-28): a chain is all-or-nothing — a missing
+     * member used to be silently dropped (mapNotNull) and a chain
+     * pruned below two members silently did nothing. Report both
+     * instead of connecting a shorter chain than the user picked. */
     fun connectToChain(chain: Chain) {
         selectChain(chain.id)
-        val links = chain.memberIds.mapNotNull { id ->
-            _profiles.value.firstOrNull { it.id == id }?.link
+        val members = chain.memberIds.map { id ->
+            _profiles.value.firstOrNull { it.id == id }
         }
-        if (links.size < 2) return // pruned below two members: not a chain
+        if (members.any { it == null }) {
+            setConnectionError(strings.getString(R.string.err_generic))
+            return
+        }
+        val links = members.filterNotNull().map { it.link }
+        if (links.size < 2) {
+            setConnectionError(strings.getString(R.string.err_generic))
+            return
+        }
         startService(links)
     }
 
@@ -1242,13 +1301,28 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     // activity recreation).
     private var autoConnectTried = false
 
-    /** One auto-connect attempt on launch (spec §7.1): once, then stop on failure. */
+    /** One auto-connect attempt on launch (spec §7.1): once, then stop on failure.
+     * 1.0.20 (audit UI-26): the flag used to be consumed before the
+     * async profile load and the service's ACTION_QUERY reply — an
+     * empty profile list or a not-yet-arrived "already connected"
+     * state made it no-op for the whole process lifetime, or tore
+     * down a live tunnel. Wait for the first profile load (5 s cap)
+     * and read the service's in-process static flag instead of
+     * trusting a reply that may not have arrived yet. */
     fun autoConnectOnce() {
         if (autoConnectTried) return
-        autoConnectTried = true
         viewModelScope.launch {
-            if (!settings.autoConnectNow()) return@launch
+            if (!settings.autoConnectNow()) {
+                autoConnectTried = true
+                return@launch
+            }
+            val deadline = System.currentTimeMillis() + 5_000
+            while (_profiles.value.isEmpty() && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(100)
+            }
+            autoConnectTried = true
             if (_profiles.value.isEmpty()) return@launch
+            if (LiteVpnService.tunnelRunning) return@launch
             if (_connection.value.state != ConnState.DISCONNECTED) return@launch
             connectFastest()
         }
@@ -1702,9 +1776,31 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                         .firstOrNull { it.url == url.trim() }
                         ?.let { it.name.ifBlank { it.displayName } }
                 } else null
+            // 1.0.20 (audit): the Added toast's name + count, resolved
+            // here on IO against the NORMALIZED stored URL — the raw
+            // typed URL may not match the stored one. A pasted config
+            // link has no subscription row at all: mark it single so
+            // the toast does not call it a "subscription".
+            val isSingleLink = !url.trim().startsWith("http://") &&
+                !url.trim().startsWith("https://")
+            val addedNameCount =
+                if (result is ProfileRepository.FetchResult.Ok) {
+                    if (isSingleLink) {
+                        "" to result.profiles.size
+                    } else {
+                        val norm = repo.normalizeSubUrl(url.trim())
+                        val sub = repo.loadSubscriptions()
+                            .firstOrNull { it.url == norm }
+                        (sub?.let { it.name.ifBlank { it.displayName } }.orEmpty()) to result.profiles.size
+                    }
+                } else null
             withContext(Dispatchers.Main) {
                 _subImport.value = when (result) {
-                    is ProfileRepository.FetchResult.Ok -> SubImportState.Added
+                    is ProfileRepository.FetchResult.Ok -> SubImportState.Added(
+                        addedNameCount?.first.orEmpty(),
+                        addedNameCount?.second ?: 0,
+                        single = isSingleLink
+                    )
                     ProfileRepository.FetchResult.NetworkError ->
                         if (savedUnreachableName != null) {
                             SubImportState.SavedUnreachable(savedUnreachableName)
@@ -1976,30 +2072,40 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Re-fetch every auto-update subscription from the network. */
+    // 1.0.20 (audit UI-31): refresh-all had no single-flight guard —
+    // a double tap (or a widget + Home tap racing) ran two full
+    // refreshes that raced on profiles.json.
+    private val refreshAllRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun refreshAllSubscriptions() {
+        if (!refreshAllRunning.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            val result = repo.refreshAllDetailed()
-            result.perSub.forEach { (id, fetch) -> recordSubResult(id, fetch) }
-            withContext(Dispatchers.Main) {
-                refreshProfiles()
-                refreshSubscriptions()
-                // 1.0.11 (§12): auto-actions run only when at least
-                // one subscription refreshed successfully — an
-                // all-failed update-all must not auto-test, auto-sort
-                // or auto-remove anything.
-                if (result.perSub.values.any { it is ProfileRepository.FetchResult.Ok }) {
-                    runSubscriptionAutoActions()
+            try {
+                val result = repo.refreshAllDetailed()
+                result.perSub.forEach { (id, fetch) -> recordSubResult(id, fetch) }
+                withContext(Dispatchers.Main) {
+                    refreshProfiles()
+                    refreshSubscriptions()
+                    // 1.0.11 (§12): auto-actions run only when at least
+                    // one subscription refreshed successfully — an
+                    // all-failed update-all must not auto-test, auto-sort
+                    // or auto-remove anything.
+                    if (result.perSub.values.any { it is ProfileRepository.FetchResult.Ok }) {
+                        runSubscriptionAutoActions()
+                    }
                 }
-            }
-            // 1.0.9 (ZedSecure `subs_updated`): a manual update-all
-            // reports how many servers it brought in — and says so
-            // plainly when every subscription failed.
-            if (result.added > 0) {
-                AppNotificationManager.show(
-                    context.getString(R.string.subs_updated, result.added)
-                )
-            } else if (result.perSub.values.any { it !is ProfileRepository.FetchResult.Ok }) {
-                AppNotificationManager.show(context.getString(R.string.subs_failed))
+                // 1.0.9 (ZedSecure `subs_updated`): a manual update-all
+                // reports how many servers it brought in — and says so
+                // plainly when every subscription failed.
+                if (result.added > 0) {
+                    AppNotificationManager.show(
+                        context.getString(R.string.subs_updated, result.added)
+                    )
+                } else if (result.perSub.values.any { it !is ProfileRepository.FetchResult.Ok }) {
+                    AppNotificationManager.show(context.getString(R.string.subs_failed))
+                }
+            } finally {
+                refreshAllRunning.set(false)
             }
         }
     }
@@ -2393,7 +2499,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      * Import rules from pasted text (1.0.6, clipboard import): fresh
      * ids for every rule, content-deduped by RoutingStore.addRules.
      */
-    fun importRules(rules: List<RoutingRule>) {
+    fun importRules(rules: List<RoutingRule>, onDone: (Int) -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
             // 1.0.16 (audit UI-1): the old id was millisecond +
             // hashCode — two identical pasted rules got the SAME id
@@ -2402,8 +2508,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             val fresh = rules.map {
                 it.copy(id = "rule-" + java.util.UUID.randomUUID().toString())
             }
-            routingStore.addRules(fresh)
-            withContext(Dispatchers.Main) { refreshRouting() }
+            // 1.0.20 (audit): report how many actually landed —
+            // addRules dedupes, so the old toast lied about it.
+            val added = routingStore.addRules(fresh)
+            withContext(Dispatchers.Main) {
+                refreshRouting()
+                onDone(added)
+            }
         }
     }
 
@@ -2442,19 +2553,27 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             else -> return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = _routingRules.value.map { it.pattern }.toSet()
-            rules.filter { (_, pattern, _) -> pattern !in existing }.forEach { (name, pattern, action) ->
-                routingStore.addRule(
-                    RoutingRule(
-                        id = "rule-" + System.currentTimeMillis().toString(16) +
-                            "-" + pattern.hashCode().toString(16),
-                        name = name,
-                        pattern = pattern,
-                        action = action,
-                    )
+            // 1.0.20 (audit): the preset used to read the live list,
+            // filter, then add one rule at a time — a double tap raced
+            // two launches past the filter and duplicated the preset,
+            // and the tap gave no feedback at all. One atomic addRules
+            // call (dedupes under the store lock) + a toast with the
+            // real added count.
+            val fresh = rules.map { (name, pattern, action) ->
+                RoutingRule(
+                    id = "rule-" + java.util.UUID.randomUUID().toString(),
+                    name = name,
+                    pattern = pattern,
+                    action = action,
                 )
             }
-            withContext(Dispatchers.Main) { refreshRouting() }
+            val added = routingStore.addRules(fresh)
+            withContext(Dispatchers.Main) {
+                refreshRouting()
+                AppNotificationManager.show(
+                    context.getString(R.string.routing_ruleset_imported, added)
+                )
+            }
         }
     }
 
