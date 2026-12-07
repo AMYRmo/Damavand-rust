@@ -62,6 +62,22 @@ internal object SubscriptionPresets {
         }
     }
 
+    /** Decode a base64 ss:// userinfo (method:password@host:port). */
+    private fun decodeSsUserinfo(authority: String): String? {
+        return try {
+            val clean = authority.replace('-', '+').replace('_', '/')
+            val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
+            String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Encode an ss:// userinfo as URL-safe base64 without padding. */
+    private fun encodeSsUserinfo(userinfo: String): String =
+        java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(userinfo.toByteArray(Charsets.UTF_8))
+
     private fun setQuery(link: String, key: String, value: String?): String {
         val fragment = if ('#' in link) "#" + link.substringAfter('#') else ""
         val body = link.substringBefore('#')
@@ -89,8 +105,29 @@ internal object SubscriptionPresets {
         val path = tail.substringBefore('?')
         val rawQuery = tail.substringAfter('?', "")
 
+        // 1.0.20: a standard ss:// link base64-encodes
+        // method:password@host:port as the userinfo, so there is no
+        // literal '@' — the old code bailed and the preset never
+        // applied. Decode it, rewrite the plain form, re-encode.
+        if (scheme == "ss" && authority.lastIndexOf('@') < 0) {
+            val decoded = decodeSsUserinfo(authority) ?: return link
+            if ('@' !in decoded) return link
+            // Percent-encode the password so a '/' or '?' inside it
+            // cannot break the authority parse of the plain form.
+            // Split on the LAST '@': a password may itself contain
+            // '@', and only the final one separates host:port.
+            val userPart = decoded.substringBeforeLast('@')
+            val passEncoded = userPart.substringBefore(':') + ":" +
+                encode(userPart.substringAfter(':', ""))
+            val plain = "$passEncoded@${decoded.substringAfterLast('@')}"
+            val rewritten = rewriteUrl(scheme, "ss://$plain$tail", preset)
+            val after2 = rewritten.substringAfter("://")
+            val end2 = after2.indexOfFirst { it == '/' || it == '?' }.let { if (it < 0) after2.length else it }
+            val auth2 = after2.substring(0, end2)
+            val tail2 = after2.substring(end2)
+            return "ss://" + encodeSsUserinfo(auth2) + tail2 + fragment
+        }
         val at = authority.lastIndexOf('@')
-        if (at < 0 && scheme == "ss") return link
         val userInfo = if (at >= 0) authority.substring(0, at + 1) else ""
         val hostPort = if (at >= 0) authority.substring(at + 1) else authority
         val (host, port) = splitHostPort(hostPort)
@@ -193,16 +230,20 @@ internal object SubscriptionPresets {
             alpn.isNotEmpty() -> updates["alpn"] = alpn
         }
         val ech = preset.echConfigList.trim()
+        // 1.0.20: the old code wrote "fm": "" / "cs": "" instead of
+        // removing the keys — a downstream parser may treat an
+        // empty-string value as present-but-broken.
+        val removals = mutableSetOf<String>()
         if (ech.isNotEmpty()) {
             updates["ech"] = ech
-            if (preset.finalMask.isBlank() && obj.containsKey("fm")) updates["fm"] = ""
-            if (preset.cipherSuites.isBlank() && obj.containsKey("cs")) updates["cs"] = ""
+            if (preset.finalMask.isBlank() && obj.containsKey("fm")) removals += "fm"
+            if (preset.cipherSuites.isBlank() && obj.containsKey("cs")) removals += "cs"
         }
         preset.cipherSuites.trim().takeIf { it.isNotEmpty() }?.let { updates["cs"] = it }
         preset.finalMask.trim().takeIf { it.isNotEmpty() }?.let { updates["fm"] = it }
-        if (updates.isEmpty()) return link
+        if (updates.isEmpty() && removals.isEmpty()) return link
         val rebuilt = buildJsonObject {
-            obj.forEach { (k, v) -> if (k !in updates) put(k, v) }
+            obj.forEach { (k, v) -> if (k !in updates && k !in removals) put(k, v) }
             updates.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
         }
         val fragment = if ('#' in link) "#" + link.substringAfter('#') else ""
