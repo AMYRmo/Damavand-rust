@@ -61,12 +61,26 @@ object PsiphonServerList {
     private val leavesFrom = Regex("""psiphon can leave from: ([A-Z]{2}(?: [A-Z]{2})*)\s*$""")
     private const val SOURCE_MARK = "psiphon-servers.source"
 
+    /** Serialises entriesFile(): startProcess (lifecycle executor) and psiphonRegions (IO thread) unpack concurrently. */
+    private val entriesLock = Any()
+
     /**
      * The entries file for the list in [assetDir], unpacked into [workDir] when the list is new
      * or has changed since; the entries kept from before when the list there cannot be used, with
      * the reason given to [onProblem], and null when there is no list at all.
      */
     fun entriesFile(assetDir: File, workDir: File, signingKey: String = SIGNING_KEY, onProblem: (IOException) -> Unit = {}): File? {
+        // 1.0.20 (audit): two concurrent unpacks used to race the
+        // rename — the loser's `entries.delete()` removed the
+        // winner's freshly installed file, leaving NO entries file
+        // for a core starting right after. Serialise the whole
+        // unpack and move atomically.
+        synchronized(entriesLock) {
+            return entriesFileLocked(assetDir, workDir, signingKey, onProblem)
+        }
+    }
+
+    private fun entriesFileLocked(assetDir: File, workDir: File, signingKey: String = SIGNING_KEY, onProblem: (IOException) -> Unit = {}): File? {
         val source = File(assetDir, SERVERS_DAT)
         if (!source.isFile) return null
         val entries = File(workDir, ENTRIES_FILE)
@@ -84,10 +98,17 @@ object PsiphonServerList {
             val text = unpack(source.readBytes(), signingKey)
             // The daemon and the editor may both unpack a new list; each writes under a name of its own.
             val fresh = File(workDir, "$ENTRIES_FILE.${System.nanoTime()}.new")
-            fresh.writeText(text)
-            if (!fresh.renameTo(entries)) {
-                entries.delete()
-                if (!fresh.renameTo(entries)) throw IOException("could not put ${entries.name} in place")
+            try {
+                fresh.writeText(text)
+                java.nio.file.Files.move(
+                    fresh.toPath(), entries.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } finally {
+                // A failed move leaves the temp behind; never leave a
+                // half-installed file for the next unpack to trip on.
+                runCatching { if (fresh.exists()) fresh.delete() }
             }
             mark.writeText(stamp)
             entries
