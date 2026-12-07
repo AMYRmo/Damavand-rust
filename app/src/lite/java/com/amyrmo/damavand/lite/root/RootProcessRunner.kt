@@ -11,12 +11,46 @@ import java.util.concurrent.TimeUnit
 internal object RootProcessRunner {
     data class Outcome(val code: Int, val output: String)
 
+    /**
+     * 1.0.20 (audit): Kotlin cannot resolve java.lang.Process.pid() /
+     * Process.toHandle() from this codebase, so the pid comes from
+     * reflection on the public pid() method (Android API 26+).
+     */
+    private fun processPid(process: Process): Long? = runCatching {
+        (process.javaClass.getMethod("pid").invoke(process) as? Number)?.toLong()
+    }.getOrNull()
+
+    /** pgrp of [pid] from /proc/<pid>/stat (field 5 after the comm parens), or null. */
+    private fun processGroup(pid: Int): Int? {
+        val stat = runCatching { java.io.File("/proc/$pid/stat").readText() }.getOrNull()
+            ?: return null
+        val rest = stat.substringAfterLast(')').trim().split(' ')
+        // rest[0] = state (3), rest[1] = ppid (4), rest[2] = pgrp (5)
+        return rest.getOrNull(2)?.toIntOrNull()
+    }
+
+    /**
+     * 1.0.20 (audit): android.system.Os.killpg does not exist, so the
+     * group is killed by scanning /proc for members of [pgid] and
+     * signalling each with the public Os.kill. The group leader
+     * itself is a member, so it dies with the group.
+     */
+    private fun killProcessGroup(pgid: Int, sig: Int) {
+        val pids = java.io.File("/proc").listFiles()
+            ?.mapNotNull { it.name.toIntOrNull() } ?: return
+        for (pid in pids) {
+            if (processGroup(pid) == pgid) {
+                runCatching { android.system.Os.kill(pid, sig) }
+            }
+        }
+    }
+
     fun run(command: List<String>, timeoutMillis: Long, outputLimit: Int = 65536): Outcome {
         // 1.0.20 (audit): run `su` in its own session (setsid), so a
         // timeout can kill the WHOLE root process group — the old code
         // only destroyed the su client and orphaned the root shell,
         // hev and the OOM-guard loop. If setsid is missing, fall back
-        // to the plain command (and never killpg — the child would
+        // to the plain command (and never group-kill — the child would
         // share OUR process group then).
         var inOwnSession = false
         val process = try {
@@ -57,20 +91,12 @@ internal object RootProcessRunner {
                 if (inOwnSession) {
                     // setsid made su the group leader: its pid IS the
                     // pgid. SIGTERM the whole group first.
-                    val pid = runCatching { process.toHandle().pid() }.getOrNull()
+                    val pid = processPid(process)
                     if (pid != null && pid > 0) {
-                        groupDead = runCatching {
-                            android.system.Os.killpg(
-                                pid.toInt(), android.system.OsConstants.SIGTERM
-                            )
-                            process.waitFor(2, TimeUnit.SECONDS)
-                        }.getOrDefault(false)
+                        killProcessGroup(pid.toInt(), android.system.OsConstants.SIGTERM)
+                        groupDead = process.waitFor(2, TimeUnit.SECONDS)
                         if (!groupDead) {
-                            runCatching {
-                                android.system.Os.killpg(
-                                    pid.toInt(), android.system.OsConstants.SIGKILL
-                                )
-                            }
+                            killProcessGroup(pid.toInt(), android.system.OsConstants.SIGKILL)
                             groupDead = process.waitFor(2, TimeUnit.SECONDS)
                         }
                     }
