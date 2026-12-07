@@ -46,7 +46,10 @@ fun FlagBadge(
     // 1.0.1.2 (#72): only a 2-letter ISO code is a flag — "" (unknown)
     // is not null, so it used to render an empty grey chip, and
     // non-2-letter values (Cloudflare trace's "T1") made odd badges.
-    val code = countryCode?.uppercase()?.takeIf { it.length == 2 }
+    // 1.0.20 (audit): "T1" IS 2 chars, so the length check alone let
+    // it through — require two letters, trimmed, no digits.
+    val code = countryCode?.trim()?.uppercase()
+        ?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
     val assetName = code?.lowercase()
     val context = LocalContext.current
 
