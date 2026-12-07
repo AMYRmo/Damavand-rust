@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Shortcut: toggle the VPN (3.2.11, PattNG ui/shortcut/ScSwitchActivity).
@@ -20,7 +22,11 @@ class ScSwitchActivity : ComponentActivity() {
                 if (TaskerLauncher.isRunning(this@ScSwitchActivity)) {
                     TaskerLauncher.stop(this@ScSwitchActivity)
                 } else {
-                    TaskerLauncher.start(this@ScSwitchActivity, null)
+                    // 1.0.20 (audit): TaskerLauncher.start does
+                    // DataStore + disk reads — off the main thread.
+                    withContext(Dispatchers.IO) {
+                        TaskerLauncher.start(this@ScSwitchActivity, null)
+                    }
                 }
                 finish()
             }
