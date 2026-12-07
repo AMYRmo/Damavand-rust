@@ -114,6 +114,11 @@ object AutoSelect {
 
     fun end() {
         _session.value = null
+        // 1.0.20: a stale pending session survived end() and could
+        // be activated by the NEXT connect (wrong members/initial
+        // tag) when prepare() failed before running.
+        pending = null
+        seenEventKeys = emptySet()
     }
 
     /**
@@ -141,14 +146,30 @@ object AutoSelect {
         // poll's events is the honest price; the status itself is
         // already saved above.
         val previousEvents = previous?.events.orEmpty()
-        if (previous == null || previousEvents.isEmpty()) return emptyList()
-        val seenUntil = previousEvents.maxOf { it.atMs }
-        return status.events.filter { it.atMs > seenUntil }
+        if (previous == null || previousEvents.isEmpty()) {
+            seenEventKeys = status.events.map { it.key }.toSet()
+            return emptyList()
+        }
+        // 1.0.20: dedup by event identity, not by max atMs — two
+        // switches in the same wall-clock millisecond (startup pick
+        // + immediate failover, pin + failover) used to lose the
+        // second one, and a clock moving backwards lost events too.
+        val fresh = status.events.filter { it.key !in seenEventKeys }
+        seenEventKeys = status.events.map { it.key }.toSet()
+        return fresh
     }
+
+    // 1.0.20: the set of switch events already reported, keyed by
+    // identity (atMs + from + to + reason) — see poll().
+    @Volatile
+    private var seenEventKeys: Set<String> = emptySet()
 
     /** Pin every new connection onto one member; "" returns to automatic selection. */
     fun pin(memberTag: String): Boolean =
-        XrayController.autoselectPin(GROUP_TAG, memberTag).also { if (it) poll() }
+        // 1.0.20: no poll() here — the old call advanced the event
+        // baseline past the pin's own switch event, so pinning never
+        // logged its switch. The service poller picks it up ~1 s later.
+        XrayController.autoselectPin(GROUP_TAG, memberTag)
 
     /** The network changed: the core re-measures every member now. */
     fun networkChanged() {
@@ -164,9 +185,16 @@ object AutoSelect {
 
     fun parse(raw: String?): List<Status> {
         if (raw.isNullOrBlank()) return emptyList()
+        // 1.0.20: one bad element used to kill the whole parse (the
+        // UI then showed a stale status until the next clean poll);
+        // bad elements are now skipped individually.
         return runCatching {
             val array = JSONArray(raw)
-            List(array.length()) { parseStatus(array.getJSONObject(it)) }
+            buildList {
+                for (i in 0 until array.length()) {
+                    runCatching { parseStatus(array.getJSONObject(i)) }.onSuccess { add(it) }
+                }
+            }
         }.getOrDefault(emptyList())
     }
 
@@ -177,19 +205,25 @@ object AutoSelect {
         state = obj.optString("state", "starting"),
         switches = obj.optInt("switches"),
         events = obj.optJSONArray("events")?.let { events ->
-            List(events.length()) { i ->
-                val e = events.getJSONObject(i)
-                Event(
-                    from = e.optString("from"),
-                    to = e.optString("to"),
-                    reason = e.optString("reason"),
-                    atMs = e.optLong("atMs"),
-                )
+            buildList {
+                for (i in 0 until events.length()) {
+                    runCatching {
+                        val e = events.getJSONObject(i)
+                        Event(
+                            from = e.optString("from"),
+                            to = e.optString("to"),
+                            reason = e.optString("reason"),
+                            atMs = e.optLong("atMs"),
+                        )
+                    }.onSuccess { add(it) }
+                }
             }
         } ?: emptyList(),
         members = obj.optJSONArray("members")?.let { members ->
-            List(members.length()) { i ->
-                val m = members.getJSONObject(i)
+            buildList {
+                for (i in 0 until members.length()) {
+                    runCatching {
+                        val m = members.getJSONObject(i)
                 Member(
                     tag = m.optString("tag"),
                     state = m.optString("state", "unknown"),
@@ -204,6 +238,8 @@ object AutoSelect {
                     lastSuccessAgoMs = m.optLong("lastSuccessAgoMs", -1),
                     lastError = m.optString("lastError").ifEmpty { null },
                 )
+                    }.onSuccess { add(it) }
+                }
             }
         } ?: emptyList(),
     )
@@ -228,6 +264,8 @@ object AutoSelect {
         val reason: String = "",
         val atMs: Long = 0,
     ) {
+        /** Identity key for poll dedup (see poll()). */
+        val key: String get() = "$atMs|$from|$to|$reason"
         val kind: Reason get() = Reason.of(reason)
     }
 
