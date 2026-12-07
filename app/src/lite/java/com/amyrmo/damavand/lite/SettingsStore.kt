@@ -201,6 +201,9 @@ class SettingsStore(private val context: Context) {
     val balancerGroups: Flow<Set<String>> =
         context.liteDataStore.data.map { it[KEY_BALANCER_GROUPS] ?: emptySet() }
 
+    // 1.0.20: synchronous read for the URL→id key migration in editSubscription.
+    suspend fun balancerGroupsNow(): Set<String> = balancerGroups.first()
+
     // 3.2.8 (Auto): the selected group, shared by Servers + Home.
     val selectedGroup: Flow<String?> =
         context.liteDataStore.data.map { it[KEY_SELECTED_GROUP] }
