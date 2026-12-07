@@ -35,7 +35,10 @@ internal fun SsEditor(ctx: EditorCtx) {
     ) {
         ManualChipRow(
             labelRes = R.string.manual_security,
-            options = listOf("none", "tls"),
+            // 1.0.20: reality was missing — the stack supports
+            // SS+Reality (parser + fields), but an imported profile
+            // showed no selected chip and could never re-enable it.
+            options = listOf("none", "tls", "reality"),
             selected = f("security").ifEmpty { "none" },
             onSelect = { setF("security", it) }
         )
