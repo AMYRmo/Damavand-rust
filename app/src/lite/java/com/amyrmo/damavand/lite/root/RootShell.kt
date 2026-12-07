@@ -20,10 +20,15 @@ object RootShell {
         val success: Boolean get() = code == 0
     }
 
-    /** Write [script] to `<filesDir>/root/<name>` and run it as root. */
+    /** Write [script] to `<filesDir>/root/<name>` and run it as root.
+     * 1.0.20 (audit): the filename is unique per call — a concurrent
+     * start/stop used to rewrite the same file while another `su`
+     * was still reading it, running a torn half-setup script. The
+     * file is removed after the run. */
     fun runScript(context: Context, name: String, script: String): Result {
         val dir = File(context.filesDir, RootConfig.RUNTIME_DIR).apply { mkdirs() }
-        val file = File(dir, name).apply {
+        val base = name.removeSuffix(".sh")
+        val file = File(dir, "$base-${System.nanoTime()}.sh").apply {
             writeText(script)
             setReadable(false, false)
             setReadable(true, true)
@@ -33,7 +38,11 @@ object RootShell {
         val safePath = file.absolutePath.replace("'", "'\\''")
         // Android toybox timeout owns the root shell, so killing the su client cannot leave
         // a timed-out setup shell installing rules after rollback has already started.
-        return exec("timeout -s TERM -k 2 25 sh '$safePath'")
+        return try {
+            exec("timeout -s TERM -k 2 25 sh '$safePath'")
+        } finally {
+            runCatching { file.delete() }
+        }
     }
 
     private fun exec(command: String, timeoutSeconds: Long = 30): Result {
