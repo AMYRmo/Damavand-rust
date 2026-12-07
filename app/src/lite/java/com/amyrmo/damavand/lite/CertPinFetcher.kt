@@ -28,6 +28,13 @@ import javax.net.ssl.X509TrustManager
  * not match and the user must paste it by hand.
  */
 object CertPinFetcher {
+    private fun isIpLiteral(host: String): Boolean {
+        if (host.startsWith("[") && host.endsWith("]")) return true
+        val v4 = host.split(".")
+        if (v4.size == 4 && v4.all { it.toIntOrNull() in 0..255 }) return true
+        return host.contains(":")
+    }
+
     fun fetchSha256(host: String, port: Int, sni: String?, timeoutMs: Int = 5000): String? {
         if (host.isBlank() || port !in 1..65535) return null
         return try {
@@ -38,19 +45,27 @@ object CertPinFetcher {
             })
             val ssl = SSLContext.getInstance("TLS")
             ssl.init(null, trustAll, SecureRandom())
+            // 1.0.20: the socket used to leak on every failure path
+            // (only the success path closed it) — use{} closes it
+            // always. SNIHostName also throws for IP-literal hosts,
+            // so pin fetch always failed for raw-IP servers — skip
+            // the serverNames when the host is an IP.
             val socket = ssl.socketFactory.createSocket() as SSLSocket
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
-            socket.soTimeout = timeoutMs
-            val params = SSLParameters()
-            val serverName = sni?.takeIf { it.isNotBlank() } ?: host
-            params.serverNames = listOf(SNIHostName(serverName))
-            socket.sslParameters = params
-            socket.startHandshake()
-            val cert = socket.session.peerCertificates.firstOrNull() as? X509Certificate
-                ?: return null
-            val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-            socket.close()
-            digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            socket.use {
+                it.connect(InetSocketAddress(host, port), timeoutMs)
+                it.soTimeout = timeoutMs
+                val serverName = sni?.takeIf { it.isNotBlank() } ?: host
+                if (!isIpLiteral(serverName)) {
+                    val params = SSLParameters()
+                    params.serverNames = listOf(SNIHostName(serverName))
+                    it.sslParameters = params
+                }
+                it.startHandshake()
+                val cert = it.session.peerCertificates.firstOrNull() as? X509Certificate
+                    ?: return null
+                val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            }
         } catch (_: Exception) {
             null
         }
