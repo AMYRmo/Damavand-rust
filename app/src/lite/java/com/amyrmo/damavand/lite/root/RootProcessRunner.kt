@@ -34,6 +34,14 @@ internal object RootProcessRunner {
      * group is killed by scanning /proc for members of [pgid] and
      * signalling each with the public Os.kill. The group leader
      * itself is a member, so it dies with the group.
+     * 1.0.21 (audit): this only ever worked for app-UID processes —
+     * after su elevates to root, /proc/<pid>/stat is unreadable from
+     * the app (hidepid plus root-owned) and Os.kill to a root-owned
+     * process fails with EPERM, so this silently killed nothing for
+     * the only callers (RootShell, RootManager, both su -c ...).
+     * The timeout path below therefore falls back to a fresh `su`
+     * ([killProcessGroupAsRoot]); this stays as the first attempt
+     * because it can still reach the app-UID su client itself.
      */
     private fun killProcessGroup(pgid: Int, sig: Int) {
         val pids = java.io.File("/proc").listFiles()
@@ -42,6 +50,33 @@ internal object RootProcessRunner {
             if (processGroup(pid) == pgid) {
                 runCatching { android.system.Os.kill(pid, sig) }
             }
+        }
+    }
+
+    /**
+     * Kill process group [pgid] as root: a fresh `su` runs the kill,
+     * so hidepid and the app UID's EPERM do not apply. `kill -s TERM
+     * -- -<pgid>` signals the whole group (the leading dash is the
+     * group, `--` keeps it from parsing as an option). Bounded — a
+     * su that never answers is destroyed instead of hanging the
+     * caller. Returns true when the su kill command itself ran
+     * (exit 0); whether the group actually died is the caller's
+     * waitFor check, as with the app-UID attempt above.
+     */
+    private fun killProcessGroupAsRoot(pgid: Int, sig: Int): Boolean {
+        val sigName = if (sig == android.system.OsConstants.SIGKILL) "KILL" else "TERM"
+        return try {
+            val proc = ProcessBuilder(listOf("su", "-c", "kill -s $sigName -- -$pgid"))
+                .redirectErrorStream(true).start()
+            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                proc.waitFor(2, TimeUnit.SECONDS)
+                false
+            } else {
+                proc.exitValue() == 0
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -98,6 +133,27 @@ internal object RootProcessRunner {
                         if (!groupDead) {
                             killProcessGroup(pid.toInt(), android.system.OsConstants.SIGKILL)
                             groupDead = process.waitFor(2, TimeUnit.SECONDS)
+                        }
+                        // 1.0.21 (audit): the app-UID kills above
+                        // cannot reach the root members of the group
+                        // (unreadable /proc, EPERM) — a hung root
+                        // script survived the 30 s runner timeout and
+                        // the setup raced on into a rollback. Retry
+                        // the group kill as root, where it can land.
+                        if (!groupDead) {
+                            killProcessGroupAsRoot(pid.toInt(), android.system.OsConstants.SIGTERM)
+                            groupDead = process.waitFor(2, TimeUnit.SECONDS)
+                            if (!groupDead) {
+                                killProcessGroupAsRoot(pid.toInt(), android.system.OsConstants.SIGKILL)
+                                groupDead = process.waitFor(2, TimeUnit.SECONDS)
+                            }
+                        }
+                        if (!groupDead) {
+                            android.util.Log.w(
+                                "RootProcessRunner",
+                                "root process group $pid survived SIGTERM and SIGKILL; " +
+                                    "only the inner toybox timeout can still end it",
+                            )
                         }
                     }
                 }

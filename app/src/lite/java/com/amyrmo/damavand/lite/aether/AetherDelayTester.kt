@@ -63,13 +63,17 @@ object AetherDelayTester {
         withContext(Dispatchers.IO) {
             val budget = if (needsSlowStart(core)) SLOW_TEST_BUDGET_MS else TEST_BUDGET_MS
             val deadline = System.currentTimeMillis() + budget
-            // 1.0.20 (audit): AetherEngine.start() stops any running
-            // session first — without this guard a delay test would
-            // kill the user's live tunnel to measure a ping. The
-            // check is inside the tunnels lock, immediately before
-            // the start, so no real connect can slip in between.
-            if (AetherEngine.isRunning) return@withContext -1L
-            AetherEngine.start(context, core) {}
+            // 1.0.21 (audit): the 1.0.20 isRunning check + start()
+            // were two steps — the tunnels mutex serialises tests
+            // only, not real connects, so a connect landing between
+            // the check and start() lost its fresh tunnel to the
+            // test's start() (which ends any running session first).
+            // startIfIdle() does the check and the start atomically
+            // under AetherEngine's lock: a live session makes the
+            // test refuse with -1 instead of killing it. A connect
+            // that lands AFTER the test started ends the test session
+            // instead, and the token checks below score that -1.
+            if (!AetherEngine.startIfIdle(context, core) {}) return@withContext -1L
             // 1.0.7 (A-16): stop ONLY this test's session — a real
             // connect that replaced it meanwhile must not lose its
             // core to this test's finally.

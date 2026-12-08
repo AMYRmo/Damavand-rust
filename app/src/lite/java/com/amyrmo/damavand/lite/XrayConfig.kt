@@ -685,6 +685,12 @@ object XrayConfig {
                     xhttpMode = if (vmessNet == "xhttp" || vmessNet == "splithttp") j.optString("mode") else "",
                     xhttpExtra = if (vmessNet == "xhttp" || vmessNet == "splithttp") j.optString("extra") else "",
                     alpn = j.optString("alpn"),
+                    // 1.0.21 (audit): the editor writes "cs" into the
+                    // VMess JSON (ManualConfigDialog, 1.0.20) but this
+                    // branch never read it back, so the cipher suites
+                    // vanished on the next edit and never reached the
+                    // core. Same key as the URI branches.
+                    cipherSuites = j.optString("cs"),
                     // 1.0.9: a panel may write the literal string
                     // "null" for an unset fingerprint — cleanNull.
                     fp = cleanNull(j.optString("fp")),
@@ -894,9 +900,14 @@ object XrayConfig {
                 // 1.0.6 (PattNG P76 MasqueFmt): the WARP private key
                 // is the userinfo (Parsed.id); publickey / address /
                 // dns / headers ride as query params.
+                // 1.0.21 (audit): ?dns= belongs to the proto that
+                // carries it — WireGuard's remote DNS used to land in
+                // the MASQUE bucket, so a wg:// link's dns never
+                // reached the core and reopened empty in the editor.
+                wgRemoteDns = if (proto == "wg") q["dns"] ?: "" else "",
                 masqueWarpPublicKey = q["publickey"] ?: "",
                 masqueLocalAddress = q["address"] ?: "",
-                masqueRemoteDns = q["dns"] ?: "",
+                masqueRemoteDns = if (proto == "masque") q["dns"] ?: "" else "",
                 masqueHeaders = q["headers"] ?: "",
             )
         } catch (_: Exception) {
@@ -1086,7 +1097,12 @@ object XrayConfig {
         val method = userInfo.substringBefore(":")
         val password = userInfo.substringAfter(":", "")
         val (addr, port) = splitHostPort(hostPort.substringBefore("/"))
-        if (method.isEmpty() || password.isEmpty() || addr.isEmpty() || port == 0) return null
+        // 1.0.21 (audit): the old gate rejected only port == 0, so
+        // splitHostPort's -1 (non-numeric or out-of-range port, e.g.
+        // :99999) slipped through, outbound() emitted port -1 and the
+        // core rejected the whole Auto config ("must fit in u16").
+        // Same 1..65535 gate as the generic and VMess branches.
+        if (method.isEmpty() || password.isEmpty() || addr.isEmpty() || port !in 1..65535) return null
         // 1.0.5 (PattNG finalMask): an SS link may carry
         // ?finalmask=... (our editor writes it); the query is
         // otherwise ignored, and other clients ignore it too.
@@ -1969,27 +1985,18 @@ object XrayConfig {
      * The checker proves the triggers (probe109.py): an empty
      * VLESS/VMess id, a VMess security of none/zero, an empty Hy2
      * auth, a fingerprint of the literal string "null". The fork
-     * checker ACCEPTS a non-empty non-UUID id while the stock core
-     * rejects it at start — a checker/core mismatch, same class as
-     * freedom+TLS — so the UUID check here is strict: the 36-char
-     * hyphenated form, or the 32-hex "simple" form the uuid crate
-     * also accepts. A member failing any of these can never connect
+     * checker ACCEPTS a non-empty non-UUID id, so the strict
+     * 36-char UUID refusal that used to sit here contradicted the
+     * 1.0.20 editor change (ManualConfigDialog stopped demanding
+     * strict UUIDs because panels issue non-UUID ids): such
+     * profiles imported and edited fine, then build() refused them
+     * and Auto silently skipped them. Only an EMPTY id is refused
+     * now. A member failing any of these can never connect
      * through this core, so it is skipped with a log line instead
      * of killing the group. Chains are NOT filtered — a chain hop
      * is the user's explicit route, dropping it would silently
      * change where the traffic goes.
      */
-    private fun isValidUuid(s: String): Boolean {
-        val t = s.trim()
-        if (t.length == 36) return try {
-            java.util.UUID.fromString(t); true
-        } catch (_: IllegalArgumentException) {
-            false
-        }
-        if (t.length == 32) return t.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
-        return false
-    }
-
     private val VMESS_AEAD_SECURITIES = setOf("auto", "aes-128-gcm", "chacha20-poly1305")
 
     // Shadowsocks methods the rust core accepts (checker error text,
@@ -2003,7 +2010,11 @@ object XrayConfig {
 
     private fun coreRejectReason(p: Parsed): String? = when (p.proto) {
         "vless", "vmess" -> when {
-            !isValidUuid(p.id) -> "invalid UUID"
+            // 1.0.21 (audit): no strict-UUID refusal any more — the
+            // fork checker accepts a non-empty non-UUID id and the
+            // editor stopped demanding one in 1.0.20. Only an empty
+            // id can never connect.
+            p.id.isEmpty() -> "empty id"
             p.proto == "vmess" && p.vmessSecurity.ifEmpty { "auto" }.lowercase() !in VMESS_AEAD_SECURITIES ->
                 "unsupported VMess security '${p.vmessSecurity}'"
             // 1.0.16 (audit B5): a REALITY link without pbk emits
@@ -2027,9 +2038,15 @@ object XrayConfig {
             p.wgAddress.split(",").none { it.isNotBlank() } -> "empty WireGuard address"
             else -> null
         }
-        "ss" -> if (p.id.substringBefore(":").lowercase() !in SS_METHODS) {
-            "unsupported Shadowsocks method '${p.id.substringBefore(":")}'"
-        } else null
+        "ss" -> when {
+            // 1.0.21 (audit): belt-and-braces with the parse gate —
+            // a member with an out-of-range port must be skipped, not
+            // kill the group at start.
+            p.port !in 1..65535 -> "invalid Shadowsocks port ${p.port}"
+            p.id.substringBefore(":").lowercase() !in SS_METHODS ->
+                "unsupported Shadowsocks method '${p.id.substringBefore(":")}'"
+            else -> null
+        }
         else -> null
     }
 
@@ -2529,7 +2546,11 @@ object XrayConfig {
                     })
                     // HTTP proxy inbound (3.2.0): a plain HTTP proxy on
                     // socksPort+1, for apps that cannot speak SOCKS.
-                    if (settings.httpProxyEnabled) {
+                    // 1.0.21 (audit): socksPort+1 is 65536 when the
+                    // SOCKS port is 65535, and the core rejects the
+                    // whole config for it — emit no HTTP inbound then
+                    // instead of failing every connect.
+                    if (settings.httpProxyEnabled && socksPort + 1 in 1..65535) {
                         add(buildJsonObject {
                             put("tag", "http")
                             put("port", socksPort + 1)

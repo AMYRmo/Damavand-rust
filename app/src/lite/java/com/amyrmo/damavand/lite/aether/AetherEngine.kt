@@ -130,6 +130,26 @@ object AetherEngine {
      */
     @Synchronized
     fun start(context: Context, core: AetherCore, onExit: () -> Unit) {
+        startLocked(context, core, onExit)
+    }
+
+    /**
+     * [start], but only when no session is running: the check and the
+     * start happen atomically under this object's lock, so no real
+     * connect can slip in between them. The delay tester uses this —
+     * a plain isRunning check followed by start() was a TOCTOU: a
+     * connect landing in the window lost its fresh tunnel to the
+     * test's start(), which ends any running session first. Returns
+     * false (and starts nothing) when a session is already up.
+     */
+    @Synchronized
+    fun startIfIdle(context: Context, core: AetherCore, onExit: () -> Unit): Boolean {
+        if (session != null) return false
+        startLocked(context, core, onExit)
+        return true
+    }
+
+    private fun startLocked(context: Context, core: AetherCore, onExit: () -> Unit) {
         // 3.2.23: end the old core on the lifecycle executor and WAIT
         // for it, before the new session is assigned. The executor is
         // single-threaded, so the end task runs after any already
@@ -145,7 +165,14 @@ object AetherEngine {
         if (old != null) {
             val done = lifecycle.submit { old.process?.let { end(it, old.context) } }
             try {
-                done.get()
+                // 1.0.21 (audit): the unbounded done.get() stalled the
+                // service worker thread during a connect/reconnect
+                // when end()'s /proc scans ran long on a busy device.
+                // 15 s, like stop()/stopToken(); end() itself is
+                // bounded (2 s + 2 s waits plus the scans), so a
+                // timeout here means the old core is genuinely stuck
+                // and the new session starts anyway.
+                done.get(15, TimeUnit.SECONDS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             } catch (_: Exception) {
@@ -462,8 +489,16 @@ object AetherEngine {
             .directory(workDir)
             .redirectErrorStream(true)
         builder.environment().apply {
+            // 1.0.21 (audit): one-shot cores (key renewal) used to get
+            // no OWNER_ENV, so reapStale/reapOrphans could never tell
+            // a leaked one from a live one — a renewal core that
+            // survived destroyForcibly() (or whose app died
+            // mid-renewal) kept holding the listen port across app
+            // restarts. The owner is set for every core now; only
+            // SESSION_ENV stays session-only, so the bind-address
+            // match in reapStale still never fires on a live one-shot.
+            put(OWNER_ENV, android.os.Process.myPid().toString())
             if (session) {
-                put(OWNER_ENV, android.os.Process.myPid().toString())
                 put(SESSION_ENV, "1")
             }
             exitKey?.let { put(EXIT_ENV, it) }
@@ -560,7 +595,19 @@ object AetherEngine {
             }
         }
         try {
-            if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
+            if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                // 1.0.21 (audit): the old code never checked this
+                // second waitFor and said nothing — a renewal core
+                // that survived SIGKILL leaked with no log line,
+                // making the held-port failure it caused hard to
+                // diagnose. Say so loudly, like end() does; the
+                // next start's reapStale (owner-dead match) is the
+                // rescue for the held port.
+                if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                    AppLog.e(TAG, "AetherCore: one-shot core survived SIGKILL; its port may stay held until the next start")
+                }
+            }
         } catch (_: Exception) {
         }
         // 1.0.20 (audit): the one-shot core's Psiphon/Tor children
@@ -790,7 +837,12 @@ object AetherEngine {
         }
     }
 
-    /** Ends cores of this app whose owner is dead (after a session core ends on its own). */
+    /** Ends cores of this app whose owner is dead (after a session core ends on its own).
+     * 1.0.21 (audit): the session-mark requirement let leaked
+     * one-shot cores through — they carry no SESSION_ENV, so a
+     * renewal core orphaned by a dead app was never reaped here.
+     * ownerAlive == false alone is the test now: a live one-shot
+     * of THIS app has a living owner and is never touched. */
     private fun reapOrphans(context: Context) {
         val binary = binary(context).absolutePath
         val procDir = File("/proc")
@@ -803,8 +855,7 @@ object AetherEngine {
             val environ = readNulSeparated(File(entry, "environ"))
             val ownerAlive = environ?.firstOrNull { it.startsWith("$OWNER_ENV=") }
                 ?.substringAfter('=')?.toIntOrNull()?.let { File(procDir, it.toString()).isDirectory }
-            val sessionMarked = environ?.any { it.startsWith("$SESSION_ENV=") } == true
-            if (ownerAlive == false && sessionMarked) {
+            if (ownerAlive == false) {
                 runCatching { android.os.Process.killProcess(pid) }
             }
         }

@@ -22,8 +22,15 @@ object AetherArgs {
     /** The tag of the exit-node outbound what the core dials out through leaves Xray by (PattNG's AppConfig). */
     const val TAG_EXIT_NODE = "exit-node"
 
-    /** The Aether listen port of the app (PattNG's PORT_AETHER_SOCKS). */
-    const val SOCKS_PORT = 10819
+    /** The Aether listen port of the app (PattNG's PORT_AETHER_SOCKS).
+     * 1.0.21 (audit): 10819 was shared with the side-by-side Go
+     * Damavand, so the two apps' Aether sessions could never both
+     * bind. This variant takes 10829 (secondary 10832, +3 as
+     * before) — clear of the Go line's 10819/10822, of Go Damavand's
+     * SOCKS 1080, and of this variant's Xray SOCKS 1082. The stored
+     * default in SettingsStore (KEY_AETHER_LISTEN_PORT) is 10829
+     * too, so a fresh install dials the new port. */
+    const val SOCKS_PORT = 10829
 
     /** The secondary-socks inbound sits this many ports above the Aether listen port. */
     const val SECONDARY_SOCKS_OFFSET = 3

@@ -56,14 +56,22 @@ object PingTester {
 
     // 3.2.11 (PattNG PREF_PREFER_IPV6): when the profile's address is a
     // hostname, pick the resolved address of the preferred family.
-    private fun resolveTarget(host: String, preferIpv6: Boolean): InetAddress {
+    private fun resolveTarget(host: String, preferIpv6: Boolean): InetAddress? {
         // 1.0.20: getAllByName has no timeout — a stuck mobile DNS
         // lookup used to hold a sweep semaphore permit for the
         // system DNS timeout (tens of seconds) and stall the whole
         // ping sweep. Resolve on a worker with a 5 s budget instead.
-        val future = dnsExecutor.submit<InetAddress> {
-            val all = runCatching { InetAddress.getAllByName(host) }.getOrNull()
-                ?: return@submit InetAddress.getByName(host)
+        // 1.0.21 (audit): the fallback inside the worker,
+        // InetAddress.getByName(host) when getAllByName throws, was
+        // itself an unbounded DNS lookup — future.cancel(true)
+        // cannot interrupt it, so each failed resolve parked a
+        // daemon thread until the system DNS call returned, and
+        // repeated sweeps accumulated stuck threads. The fallback
+        // is gone: getAllByName already goes through the same
+        // resolver, so a throw there means the host does not
+        // resolve, and ping() reports -1.
+        val future = dnsExecutor.submit<InetAddress?> {
+            val all = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return@submit null
             all.firstOrNull { (it is Inet6Address) == preferIpv6 } ?: all.first()
         }
         return try {
