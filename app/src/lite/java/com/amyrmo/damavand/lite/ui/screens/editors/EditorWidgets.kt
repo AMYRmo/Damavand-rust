@@ -431,7 +431,10 @@ internal fun ManualSwitchRow(
             checked = checked,
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = LiteColors.accent,
+                // 1.0.20 (audit UI): an accent thumb on an
+                // accent-tinted track barely contrasts on light
+                // accents — the thumb takes onAccent.
+                checkedThumbColor = LiteColors.onAccent,
                 checkedTrackColor = LiteColors.accent.copy(alpha = 0.5f)
             )
         )
@@ -532,7 +535,7 @@ internal fun ManualChip(label: String, selected: Boolean, onClick: () -> Unit) {
             text = label,
             fontSize = 13.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-            color = if (selected) androidx.compose.ui.graphics.Color.White
+            color = if (selected) LiteColors.onAccent
             else LiteColors.text,
             fontFamily = Vazirmatn
         )
