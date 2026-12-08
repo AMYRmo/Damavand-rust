@@ -10,7 +10,9 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +50,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -128,8 +130,8 @@ fun SummitHomeScreen(
         profiles.firstOrNull { it.id == selectedId }
     }
     val fastest = vm.fastestProfile
-    var showAddSub by remember { mutableStateOf(false) }
-    var showAutoSheet by remember { mutableStateOf(false) }
+    var showAddSub by rememberSaveable { mutableStateOf(false) }
+    var showAutoSheet by rememberSaveable { mutableStateOf(false) }
     // 1.0.20: switching profiles hides the sheet but left the flag
     // true, so picking any Auto again reopened it without a tap.
     LaunchedEffect(selectedAutoId) { showAutoSheet = false }
@@ -192,7 +194,10 @@ fun SummitHomeScreen(
         if (selectedAutoId != null && autoGroupKey != null) {
             AutoSelectCard(
                 groupLabel = vm.groupLabel(autoGroupKey),
-                memberCount = autoMembers.size,
+                // 1.0.20 (audit UI): Auto cannot use Aether or
+                // custom profiles — the count is the usable members,
+                // not every profile in the group.
+                memberCount = autoMembers.count { !it.isAether && it.proto != "custom" },
                 active = true,
                 live = autoLive,
                 memberName = { id -> profiles.firstOrNull { it.id == id }?.name },
@@ -204,7 +209,8 @@ fun SummitHomeScreen(
                     onConnectRequest()
                 },
                 onDetails = { showAutoSheet = true },
-                connected = connection.state == ConnState.CONNECTED
+                connected = connection.state == ConnState.CONNECTED,
+                connecting = connection.state == ConnState.CONNECTING
             )
         } else if (!hideServerCard) {
             ServerCard(
@@ -371,11 +377,20 @@ private fun SummitRing(
             }
         }
 
-        // 1.0.4 (U-3): the ring stays tappable while CONNECTING — it
-        // cancels the stuck connect. The old code disabled it (and the
-        // fastest button) in CONNECTING, so a stuck connect could not
-        // be cancelled from this screen at all.
-        val ringClickable = true
+        // 1.0.20 (audit UI): the ring was pointerInput +
+        // detectTapGestures with no semantics — invisible to
+        // TalkBack. A clickable with Role.Button and a
+        // state-dependent content description (Portal's door
+        // pattern) keeps the tap, the haptic and the press
+        // animation (same interactionSource) and makes the ring
+        // findable and activatable by a screen reader.
+        val ringLabel = stringResource(
+            when (state) {
+                ConnState.CONNECTING -> R.string.action_cancel
+                ConnState.CONNECTED -> R.string.action_disconnect
+                else -> R.string.action_connect
+            }
+        )
         Box(
             modifier = Modifier
                 .size(260.dp)
@@ -385,18 +400,16 @@ private fun SummitRing(
                 }
                 .background(LiteColors.glass, CircleShape)
                 .border(1.dp, LiteColors.hairline, CircleShape)
-                .then(
-                    if (ringClickable) {
-                        Modifier.pointerInput(state) {
-                            detectTapGestures(
-                                onTap = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) vm.disconnect()
-                                    else onConnectRequest()
-                                }
-                            )
-                        }
-                    } else Modifier
+                .semantics { contentDescription = ringLabel }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) vm.disconnect()
+                        else onConnectRequest()
+                    }
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -942,7 +955,9 @@ private fun FastestButton(
     val enabled = true
     val labelRes = when (state) {
         ConnState.CONNECTED -> R.string.btn_disconnect
-        ConnState.CONNECTING -> R.string.btn_connecting
+        // 1.0.20 (audit UI): the tap cancels, so the label says so
+        // (Portal's door labels the same action "cancel").
+        ConnState.CONNECTING -> R.string.action_cancel
         else -> R.string.btn_fastest
     }
     val interactionSource = remember { MutableInteractionSource() }
