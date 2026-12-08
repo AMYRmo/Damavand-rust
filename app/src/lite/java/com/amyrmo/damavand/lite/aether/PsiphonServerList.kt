@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import com.amyrmo.damavand.lite.AppLog
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -36,6 +37,9 @@ import org.json.JSONObject
  */
 object PsiphonServerList {
     private const val TAG = "PsiphonServerList"
+
+    /** Cap on the decompressed server list (audit root #10). */
+    private const val MAX_UNPACKED_BYTES = 64 * 1024 * 1024L
 
     /** Psiphon's public key for its server list, the one its client checks downloads with; the core carries the same key. */
     internal const val SIGNING_KEY =
@@ -168,6 +172,29 @@ object PsiphonServerList {
         !copy.exists() || (!keptByUser && publishedAt > copy.lastModified())
 
     /**
+     * Audit (#64): the user-picked marker. GeoDownloader records
+     * whether the copy in the asset dir came from a user-picked
+     * download (custom URL) in a sidecar file, so a newer bundled
+     * list never silently replaces a deliberately chosen one.
+     */
+    private const val USER_PICKED_MARKER = "psiphon_servers.dat.user-picked"
+
+    fun isKeptByUser(assetDir: File): Boolean =
+        File(assetDir, USER_PICKED_MARKER).exists()
+
+    fun markKeptByUser(assetDir: File, kept: Boolean) {
+        runCatching {
+            val marker = File(assetDir, USER_PICKED_MARKER)
+            if (kept) {
+                assetDir.mkdirs()
+                marker.writeText("user-picked")
+            } else {
+                marker.delete()
+            }
+        }
+    }
+
+    /**
      * The exit countries the servers in [entries] offer, as ISO 3166-1 alpha-2 codes, sorted. An
      * entry is one hex-encoded line, "address port secret certificate {json}", with the region in
      * the JSON; a line that does not read is skipped. Psiphon reports the same set, from the
@@ -251,9 +278,29 @@ object PsiphonServerList {
      */
     @Throws(IOException::class)
     internal fun unpack(packed: ByteArray, signingKey: String): String {
+        // Audit (root #10): the list file is user-replaceable, so
+        // decompression must be capped — a small crafted payload
+        // could otherwise expand to gigabytes before the signature
+        // check and OOM the app. 64 MB matches the download cap and
+        // is far above any real server list.
         val text = try {
-            InflaterInputStream(ByteArrayInputStream(packed)).use { it.readBytes() }.toString(Charsets.UTF_8)
+            InflaterInputStream(ByteArrayInputStream(packed)).use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(32 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_UNPACKED_BYTES) {
+                        throw IOException("the unpacked list is too large")
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray().toString(Charsets.UTF_8)
+            }
         } catch (e: IOException) {
+            if (e.message == "the unpacked list is too large") throw e
             throw IOException("the list is not compressed the way Psiphon writes it", e)
         }
         val json = try {
