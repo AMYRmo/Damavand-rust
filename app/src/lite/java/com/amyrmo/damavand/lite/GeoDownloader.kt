@@ -59,14 +59,31 @@ class GeoDownloader(private val context: Context) {
     private val geositeFile: File get() = File(geoDir, "geosite.dat")
     private val metaFile: File get() = File(context.filesDir, "geo-meta.json")
 
-    @Volatile
-    private var cancelRequested = false
+    // Audit (#65): one shared cancel flag was reset by ANY new
+    // download (un-cancelling an in-flight one) and one download's
+    // cancel killed an unrelated concurrent download. Each download
+    // now gets its own token; cancel() cancels every active one.
+    private val downloadIdSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private val activeDownloads =
+        java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+    private val cancelledDownloads =
+        java.util.Collections.synchronizedSet(mutableSetOf<Int>())
 
-    /** 1.0.4 (C-13): serialises the swap sections of concurrent downloads. */
-    private val downloadLock = Any()
+    private fun beginDownload(): Int {
+        val id = downloadIdSeq.incrementAndGet()
+        activeDownloads += id
+        return id
+    }
+
+    private fun endDownload(id: Int) {
+        activeDownloads -= id
+        cancelledDownloads -= id
+    }
+
+    private fun isCancelled(id: Int): Boolean = id in cancelledDownloads
 
     fun cancel() {
-        cancelRequested = true
+        cancelledDownloads += activeDownloads
     }
 
     /**
@@ -127,6 +144,11 @@ class GeoDownloader(private val context: Context) {
      */
     private fun isValidProtobuf(bytes: ByteArray): Boolean {
         if (bytes.size < 8 || bytes[0] != 0x0A.toByte()) return false
+        // Audit (#71): any well-formed protobuf passed before. Real
+        // geo files are GeoIPList/GeoSiteList: top-level field 1
+        // entries only, each entry a message whose first field is a
+        // non-empty field-1 (country code / site name). Require that.
+        var entries = 0
         var pos = 0
         while (pos < bytes.size) {
             var tag = 0L
@@ -139,6 +161,8 @@ class GeoDownloader(private val context: Context) {
                 shift += 7
             }
             if (tag == 0L) return false
+            // Only field 1 exists at the top level of a geo list.
+            if ((tag shr 3) != 1L) return false
             when ((tag and 0x7).toInt()) {
                 0 -> {
                     while (true) {
@@ -158,6 +182,10 @@ class GeoDownloader(private val context: Context) {
                         s2 += 7
                     }
                     if (len < 0 || len > bytes.size - pos) return false
+                    // The entry's first inner field must be a
+                    // non-empty field 1 (country code / site name).
+                    if (len < 2 || !hasNonEmptyField1(bytes, pos, len.toInt())) return false
+                    entries++
                     pos += len.toInt()
                 }
                 5 -> pos += 4
@@ -165,7 +193,117 @@ class GeoDownloader(private val context: Context) {
             }
             if (pos > bytes.size) return false
         }
-        return pos == bytes.size
+        return pos == bytes.size && entries > 0
+    }
+
+    /** True when the message at [start] (length [len]) starts with a
+     * non-empty field-1 length-delimited value. */
+    private fun hasNonEmptyField1(bytes: ByteArray, start: Int, len: Int): Boolean {
+        if (len < 2) return false
+        var pos = start
+        val end = start + len
+        var tag = 0L
+        var shift = 0
+        while (true) {
+            if (pos >= end || shift >= 64) return false
+            val b = bytes[pos++].toInt() and 0xFF
+            tag = tag or ((b and 0x7F).toLong() shl shift)
+            if (b and 0x80 == 0) break
+            shift += 7
+        }
+        if ((tag shr 3) != 1L || (tag and 0x7) != 2L) return false
+        var vlen = 0L
+        var s2 = 0
+        while (true) {
+            if (pos >= end || s2 >= 64) return false
+            val b = bytes[pos++].toInt() and 0xFF
+            vlen = vlen or ((b and 0x7F).toLong() shl s2)
+            if (b and 0x80 == 0) break
+            s2 += 7
+        }
+        return vlen > 0 && pos + vlen <= end
+    }
+
+    /**
+     * Streaming form of [isValidProtobuf] (audit #67): validates a
+     * geo file from an InputStream without loading it into heap.
+     * Checks the same shape — top-level field-1 entries, each
+     * starting with a non-empty inner field 1.
+     */
+    private fun isValidProtobufStream(stream: java.io.InputStream): Boolean {
+        return try {
+            val buf = ByteArray(8 * 1024)
+            var pos = 0L
+            fun readVarint(firstByte: Int): Long? {
+                var value = (firstByte and 0x7F).toLong()
+                var shift = 7
+                var b = firstByte
+                while (b and 0x80 != 0) {
+                    b = stream.read()
+                    if (b < 0 || shift >= 64) return null
+                    pos++
+                    value = value or ((b and 0x7F).toLong() shl shift)
+                    shift += 7
+                }
+                return value
+            }
+            fun skip(n: Long): Boolean {
+                var left = n
+                while (left > 0) {
+                    val chunk = minOf(left, buf.size.toLong()).toInt()
+                    val read = stream.read(buf, 0, chunk)
+                    if (read < 0) return false
+                    left -= read
+                    pos += read
+                }
+                return true
+            }
+            var entries = 0
+            while (true) {
+                val first = stream.read()
+                if (first < 0) break
+                pos++
+                val tag = readVarint(first) ?: return false
+                if (tag == 0L || (tag shr 3) != 1L) return false
+                when ((tag and 0x7).toInt()) {
+                    0 -> {
+                        while (true) {
+                            val v = stream.read()
+                            if (v < 0) return false
+                            pos++
+                            if (v and 0x80 == 0) break
+                        }
+                    }
+                    1 -> if (!skip(8)) return false
+                    2 -> {
+                        val lenFirst = stream.read()
+                        if (lenFirst < 0) return false
+                        pos++
+                        val len = readVarint(lenFirst) ?: return false
+                        if (len < 2) return false
+                        val innerStart = pos
+                        val innerFirst = stream.read()
+                        if (innerFirst < 0) return false
+                        pos++
+                        val innerTag = readVarint(innerFirst) ?: return false
+                        if ((innerTag shr 3) != 1L || (innerTag and 0x7) != 2L) return false
+                        val innerLenFirst = stream.read()
+                        if (innerLenFirst < 0) return false
+                        pos++
+                        val innerLen = readVarint(innerLenFirst) ?: return false
+                        val consumedInside = pos - innerStart
+                        if (innerLen <= 0 || innerLen > len - consumedInside) return false
+                        if (!skip(len - consumedInside)) return false
+                        entries++
+                    }
+                    5 -> if (!skip(4)) return false
+                    else -> return false
+                }
+            }
+            entries > 0
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /**
@@ -176,20 +314,24 @@ class GeoDownloader(private val context: Context) {
      * good file stays until the new one verifies. Returns true on success.
      */
     fun downloadFromUrl(url: String, kind: String): Boolean {
-        cancelRequested = false
+        // Audit (#72): reject an unknown kind BEFORE downloading up
+        // to 64 MB for it.
+        if (kind !in setOf("geoip", "geosite", "psiphon")) return false
+        val token = beginDownload()
         // 1.0.4 (C-13): a unique scratch dir per download — concurrent
         // downloads used to share geo-tmp/asset-url.tmp.
         val tmpDir = File(context.cacheDir, "geo-tmp-" + System.nanoTime()).apply { mkdirs() }
         return try {
             val tmp = File(tmpDir, "asset-url.tmp")
-            downloadFrom(url, tmp, null) {}
+            downloadFrom(url, tmp, null, token) {}
             when (kind) {
                 "geoip", "geosite" -> {
                     // Validate BEFORE replacing the good file (issue
                     // #96): the previous good file stays until the new
-                    // one proves to be a real geo file.
-                    val bytes = tmp.readBytes()
-                    if (bytes.isEmpty() || !isValidProtobuf(bytes)) return false
+                    // one proves to be a real geo file. Audit (#67):
+                    // validate by streaming, not readBytes().
+                    val valid = tmp.inputStream().use { isValidProtobufStream(it) }
+                    if (tmp.length() == 0L || !valid) return false
                     val target = if (kind == "geoip") geoipFile else geositeFile
                     geoDir.mkdirs()
                     // 1.0.4 (C-12): stage + rename, never copyTo over
@@ -208,7 +350,8 @@ class GeoDownloader(private val context: Context) {
                 "psiphon" -> {
                     // The list must unpack and verify before it replaces the copy in use.
                     com.amyrmo.damavand.lite.aether.PsiphonServerList.unpack(
-                        tmp.readBytes(),
+                        tmp.inputStream().use { HttpFetch.readBytesCapped(it, 64 * 1024 * 1024) }
+                            ?: return false,
                         com.amyrmo.damavand.lite.aether.PsiphonServerList.SIGNING_KEY,
                     )
                     geoDir.mkdirs()
@@ -216,13 +359,17 @@ class GeoDownloader(private val context: Context) {
                     swapIn(tmp, copy)
                     // A download from now beats the bundled list until a bundle published after it ships.
                     copy.setLastModified(System.currentTimeMillis())
+                    // Audit (#64): this copy is user-picked (a custom
+                    // URL download) — the bundled list must not
+                    // overwrite it on the next app update.
+                    com.amyrmo.damavand.lite.aether.PsiphonServerList.markKeptByUser(geoDir, true)
                 }
-                else -> return false
             }
             true
         } catch (_: Exception) {
             false
         } finally {
+            endDownload(token)
             runCatching { tmpDir.deleteRecursively() }
         }
     }
@@ -253,6 +400,8 @@ class GeoDownloader(private val context: Context) {
      * keeps the old list.
      */
     private fun maybeRefreshPsiphonList(copy: File) {
+        // Audit (#64): never refresh over a user-picked list.
+        if (com.amyrmo.damavand.lite.aether.PsiphonServerList.isKeptByUser(geoDir)) return
         val now = System.currentTimeMillis()
         if (now - copy.lastModified() < 7 * 24 * 60 * 60 * 1000L) return
         if (!psiphonRefreshRunning.compareAndSet(false, true)) return
@@ -280,7 +429,9 @@ class GeoDownloader(private val context: Context) {
                     swapIn(tmp, copy)
                     // The bundled copy is older than this one; don't let
                     // bundledListGoesOver overwrite the fresh list next run.
-                    copy.setLastModified(now)
+                    // Audit (#70): stamp with the time AFTER the
+                    // download, not the time before it started.
+                    copy.setLastModified(System.currentTimeMillis())
                     AppLog.i(TAG, "GeoDownloader: refreshed the Psiphon server list")
                 } finally {
                     conn.disconnect()
@@ -302,17 +453,35 @@ class GeoDownloader(private val context: Context) {
                 null
             }
             val publishedAt = com.amyrmo.damavand.lite.aether.PsiphonServerList.publishedAt(stamp)
-            if (!com.amyrmo.damavand.lite.aether.PsiphonServerList.bundledListGoesOver(copy, publishedAt, keptByUser = false)) {
+            // Audit (#64): a user-picked copy is protected by the
+            // marker file — the bundled list never goes over it.
+            val keptByUser = com.amyrmo.damavand.lite.aether.PsiphonServerList.isKeptByUser(geoDir)
+            if (!com.amyrmo.damavand.lite.aether.PsiphonServerList.bundledListGoesOver(copy, publishedAt, keptByUser = keptByUser)) {
                 // 1.0.7 (A-10): a bundled list that is already current
                 // still goes stale with age — refresh it in the background.
                 if (copy.isFile) maybeRefreshPsiphonList(copy)
                 return copy.isFile
             }
             geoDir.mkdirs()
-            context.assets.open(com.amyrmo.damavand.lite.aether.PsiphonServerList.SERVERS_DAT).use { input ->
-                FileOutputStream(copy).use { input.copyTo(it) }
+            // Audit (#22): the bundled list used to be copied straight
+            // onto the live file (truncating it first) with no
+            // validation — a kill mid-copy left a truncated list that
+            // still reported present. Validate, then stage + swap.
+            val bytes = context.assets.open(com.amyrmo.damavand.lite.aether.PsiphonServerList.SERVERS_DAT).use {
+                HttpFetch.readBytesCapped(it, 64 * 1024 * 1024)
+            } ?: return false
+            com.amyrmo.damavand.lite.aether.PsiphonServerList.unpack(
+                bytes, com.amyrmo.damavand.lite.aether.PsiphonServerList.SIGNING_KEY,
+            )
+            val tmp = File(context.cacheDir, "psiphon_servers.dat.bundled-" + System.nanoTime())
+            try {
+                tmp.writeBytes(bytes)
+                swapIn(tmp, copy)
+            } finally {
+                runCatching { tmp.delete() }
             }
             if (publishedAt > 0) copy.setLastModified(publishedAt)
+            com.amyrmo.damavand.lite.aether.PsiphonServerList.markKeptByUser(geoDir, false)
             copy.isFile
         } catch (_: Exception) {
             false
@@ -335,8 +504,24 @@ class GeoDownloader(private val context: Context) {
         // download recorded the expected sizes, they must match.
         val meta = readMeta()
         if (meta != null) {
-            if (meta.geoipSize > 0 && geoipFile.length() != meta.geoipSize) return false
-            if (meta.geositeSize > 0 && geositeFile.length() != meta.geositeSize) return false
+            if ((meta.geoipSize > 0 && geoipFile.length() != meta.geoipSize) ||
+                (meta.geositeSize > 0 && geositeFile.length() != meta.geositeSize)
+            ) {
+                // Audit (#24): a failed / interrupted meta write used
+                // to poison readiness forever via stale sizes, forcing
+                // a full re-download of valid files. The live files
+                // are here and non-empty — repair the meta from the
+                // actual sizes instead.
+                val repaired = writeMeta(
+                    Meta(
+                        version = meta.version,
+                        downloadedAt = meta.downloadedAt,
+                        geoipSize = geoipFile.length(),
+                        geositeSize = geositeFile.length(),
+                    )
+                )
+                return repaired
+            }
         }
         return true
     }
@@ -362,10 +547,19 @@ class GeoDownloader(private val context: Context) {
         }
     }
 
-    private fun writeMeta(meta: Meta) {
-        try {
-            metaFile.writeText(json.encodeToString(meta))
+    // Audit (#24): returns whether the meta was actually written
+    // (callers used to swallow the failure silently), and writes
+    // atomically via temp + rename.
+    private fun writeMeta(meta: Meta): Boolean {
+        return try {
+            val tmp = File(metaFile.parent, metaFile.name + ".tmp-" + System.nanoTime())
+            tmp.writeText(json.encodeToString(meta))
+            if (tmp.renameTo(metaFile)) true else {
+                tmp.delete()
+                false
+            }
         } catch (_: Exception) {
+            false
         }
     }
 
@@ -375,11 +569,51 @@ class GeoDownloader(private val context: Context) {
      * file in place instead of a truncated one (M11).
      */
     private fun swapIn(tmp: File, target: File) {
-        val stage = File(target.parent, target.name + ".tmp")
-        tmp.copyTo(stage, overwrite = true)
+        // Audit (#25): the stage name was fixed ("<target>.tmp") and
+        // the lock was held on only one of four swap paths, so two
+        // concurrent swaps interleaved and installed the wrong bytes.
+        // Every swap now holds the lock and stages to a unique name.
+        synchronized(downloadLock) {
+            val stage = File(target.parent, target.name + ".tmp-" + System.nanoTime())
+            try {
+                tmp.copyTo(stage, overwrite = true)
+                if (!stage.renameTo(target)) {
+                    stage.delete()
+                    throw java.io.IOException("geo swap failed for ${target.name}")
+                }
+            } catch (e: Exception) {
+                runCatching { stage.delete() }
+                throw e
+            }
+        }
+    }
+
+    /** Atomically restore [target] from its .bak (audit #23). */
+    private fun restoreFromBak(bak: File, target: File) {
+        val stage = File(target.parent, target.name + ".tmp-" + System.nanoTime())
+        bak.copyTo(stage, overwrite = true)
         if (!stage.renameTo(target)) {
             stage.delete()
-            throw java.io.IOException("geo swap failed for ${target.name}")
+            throw java.io.IOException("geo restore failed for ${target.name}")
+        }
+    }
+
+    // Audit (#66): .bak / .tmp files left by a kill mid-swap are
+    // never reclaimed (~24 MB). Drop them when a download starts.
+    private fun cleanupStaleGeoFiles() {
+        // Hold the swap lock: a concurrent swap's stage file must
+        // not be deleted out from under it.
+        synchronized(downloadLock) {
+        runCatching {
+            geoDir.listFiles()?.forEach { f ->
+                if (f.name.endsWith(".bak") || f.name.endsWith(".tmp") ||
+                    (f.name.contains(".tmp-"))
+                ) f.delete()
+            }
+            metaFile.parentFile?.listFiles()?.forEach { f ->
+                if (f.name.startsWith("geo-meta.json.tmp-")) f.delete()
+            }
+        }
         }
     }
 
@@ -408,7 +642,8 @@ class GeoDownloader(private val context: Context) {
      * could never succeed. Read timeout is 120 s: the files are ~12–24 MB.
      */
     suspend fun download(onProgress: (Int) -> Unit = {}): Boolean {
-        cancelRequested = false
+        val token = beginDownload()
+        cleanupStaleGeoFiles()
         val wasReady = isReady()
         _state.value = State.Downloading(0)
         // 1.0.4 (C-13): a unique scratch dir per download — two
@@ -418,16 +653,16 @@ class GeoDownloader(private val context: Context) {
         return try {
             val geoipTmp = File(tmpDir, "geoip.dat")
             val geositeTmp = File(tmpDir, "geosite.dat")
-            downloadOne(GEOIP_SOURCES, geoipTmp) { p ->
+            val geoipSha = downloadOne(GEOIP_SOURCES, geoipTmp, token) { p ->
                 _state.value = State.Downloading((p / 2).coerceIn(0, 100))
                 onProgress(p / 2)
             }
-            if (cancelRequested) throw InterruptedException("cancelled")
-            downloadOne(GEOSITE_SOURCES, geositeTmp) { p ->
+            if (isCancelled(token)) throw InterruptedException("cancelled")
+            val geositeSha = downloadOne(GEOSITE_SOURCES, geositeTmp, token) { p ->
                 _state.value = State.Downloading((50 + p / 2).coerceIn(0, 100))
                 onProgress(50 + p / 2)
             }
-            if (cancelRequested) throw InterruptedException("cancelled")
+            if (isCancelled(token)) throw InterruptedException("cancelled")
             geoDir.mkdirs()
             // 1.0.4 (C-7): the pair swaps as ONE unit. The old code
             // swapped geoip and then geosite with nothing between them,
@@ -441,23 +676,39 @@ class GeoDownloader(private val context: Context) {
             synchronized(downloadLock) {
                 val geoipBak = File(geoDir, "geoip.dat.bak")
                 val geositeBak = File(geoDir, "geosite.dat.bak")
+                val hadGeoip = geoipFile.exists()
+                val hadGeosite = geositeFile.exists()
                 try {
-                    if (geoipFile.exists()) geoipFile.copyTo(geoipBak, overwrite = true)
-                    if (geositeFile.exists()) geositeFile.copyTo(geositeBak, overwrite = true)
+                    if (hadGeoip) geoipFile.copyTo(geoipBak, overwrite = true)
+                    if (hadGeosite) geositeFile.copyTo(geositeBak, overwrite = true)
                     swapIn(geoipTmp, geoipFile)
                     swapIn(geositeTmp, geositeFile)
                 } catch (e: Exception) {
-                    runCatching { if (geoipBak.exists()) geoipBak.copyTo(geoipFile, overwrite = true) }
-                    runCatching { if (geositeBak.exists()) geositeBak.copyTo(geositeFile, overwrite = true) }
+                    // Audit (#23): the rollback used to be non-atomic
+                    // (copyTo over the live file) and never restored
+                    // a fresh install at all — a failed second swap
+                    // left the new geoip beside the old/missing
+                    // geosite. Restore atomically, and delete a file
+                    // that did not exist before the swap.
+                    if (hadGeoip) runCatching { restoreFromBak(geoipBak, geoipFile) }
+                    else runCatching { geoipFile.delete() }
+                    if (hadGeosite) runCatching { restoreFromBak(geositeBak, geositeFile) }
+                    else runCatching { geositeFile.delete() }
                     throw e
                 } finally {
                     runCatching { geoipBak.delete() }
                     runCatching { geositeBak.delete() }
                 }
             }
+            // Audit (#68): the version is the download date PLUS the
+            // checksums of what actually installed — two different
+            // upstream releases downloaded on the same day are now
+            // distinguishable.
             val version = java.text.SimpleDateFormat(
                 "yyyy-MM-dd", java.util.Locale.US
-            ).format(java.util.Date())
+            ).format(java.util.Date()) + "-" +
+                (geoipSha?.take(8) ?: "nocheck") + "-" +
+                (geositeSha?.take(8) ?: "nocheck")
             writeMeta(
                 Meta(
                     version = version,
@@ -467,9 +718,11 @@ class GeoDownloader(private val context: Context) {
                 )
             )
             _state.value = State.Ready(version)
+            endDownload(token)
             runCatching { tmpDir.deleteRecursively() }
             true
         } catch (e: InterruptedException) {
+            endDownload(token)
             runCatching { tmpDir.deleteRecursively() }
             _state.value = if (wasReady) {
                 val meta = readMeta()
@@ -483,6 +736,7 @@ class GeoDownloader(private val context: Context) {
             // legacy shared "geo-tmp" dir — the real scratch dir is
             // "geo-tmp-<nanoTime>" and used to leak up to ~24 MB per
             // failed download. Delete this run's dir too.
+            endDownload(token)
             runCatching { tmpDir.deleteRecursively() }
             cleanupPartial()
             val reason = when {
@@ -506,36 +760,77 @@ class GeoDownloader(private val context: Context) {
 
     /**
      * Download one file, trying each (url, shaUrl) source in order.
-     * Every built-in source pins a checksum (issue #95); a source
-     * whose checksum cannot be fetched falls back to a protobuf
-     * format check instead of failing (1.0.5). Throws when every
-     * source fails.
+     * Returns the checksum the installed file verified against, or
+     * null when it installed on the weaker protobuf check. Audit
+     * (#69): a source that verifies weakly is only a FALLBACK — a
+     * later source that verifies by checksum wins over it, instead
+     * of the first weak source installing immediately.
      */
     private fun downloadOne(
         sources: List<Pair<String, String?>>,
         out: File,
+        cancelToken: Int,
         onProgress: (Int) -> Unit
-    ) {
+    ): String? {
         var lastError: Exception? = null
+        var weakFallback: File? = null
         for ((url, shaUrl) in sources) {
-            if (cancelRequested) throw InterruptedException("cancelled")
+            if (isCancelled(cancelToken)) throw InterruptedException("cancelled")
+            val tmp = File(out.parent, out.name + ".src-" + System.nanoTime())
             try {
-                downloadFrom(url, out, shaUrl, onProgress)
-                return
+                val checksum = downloadFrom(url, tmp, shaUrl, cancelToken, onProgress)
+                if (checksum != null) {
+                    // Checksum-verified: install it now.
+                    weakFallback?.let { runCatching { it.delete() } }
+                    tmp.copyTo(out, overwrite = true)
+                    return checksum
+                }
+                // Weak (protobuf-only) verification: keep as fallback
+                // and try the next source for a verified copy.
+                if (weakFallback == null) weakFallback = tmp else tmp.delete()
             } catch (e: InterruptedException) {
+                runCatching { tmp.delete() }
                 throw e
             } catch (e: Exception) {
+                runCatching { tmp.delete() }
                 lastError = e
             }
+        }
+        val fallback = weakFallback
+        if (fallback != null) {
+            AppLog.w(TAG, "GeoDownloader: installed without checksum verification")
+            fallback.copyTo(out, overwrite = true)
+            runCatching { fallback.delete() }
+            return null
         }
         throw lastError ?: java.io.IOException("download failed")
     }
 
-    private fun downloadFrom(url: String, out: File, shaUrl: String?, onProgress: (Int) -> Unit) {
+    /**
+     * Download one URL to [out] and verify it. Returns the expected
+     * SHA-256 when the download verified against a fetched checksum,
+     * null when it verified by protobuf only. Throws on mismatch or
+     * invalid data.
+     */
+    private fun downloadFrom(
+        url: String, out: File, shaUrl: String?, cancelToken: Int, onProgress: (Int) -> Unit
+    ): String? {
+        // Audit (#69): fetch the checksum BEFORE the download, so a
+        // mismatch fails fast instead of wasting the whole download,
+        // and log the downgrade when it cannot be fetched.
+        val expected = fetchChecksum(shaUrl)
+        if (shaUrl != null && expected == null) {
+            AppLog.w(TAG, "GeoDownloader: checksum unfetchable for $url — protobuf-only verification")
+        }
         // HttpFetch tries the default route, then every non-VPN network
         // underneath it (2.0.2): geo must download whether the VPN is
-        // on or off, even when one path is broken.
-        val conn = HttpFetch.openConnection(context, url, 20_000, 120_000, "DamavandLite/2.0.2")
+        // on or off, even when one path is broken. Audit (#29): an
+        // overall deadline (5 min) and the download's cancel token.
+        val outcome = HttpFetch.openConnectionDetailed(
+            context, url, 20_000, 120_000, "DamavandLite/2.0.2",
+            deadlineMs = 300_000L, isCancelled = { isCancelled(cancelToken) },
+        )
+        val conn = (outcome as? HttpFetch.Outcome.Ok)?.connection
             ?: throw java.io.IOException("connection failed")
         // 1.0.7 (C-23 fix): the digest lives OUTSIDE the try — the
         // checksum check below the finally block reads it.
@@ -553,12 +848,18 @@ class GeoDownloader(private val context: Context) {
                     var read: Int
                     var done = 0L
                     while (input.read(buf).also { read = it } != -1) {
-                        if (cancelRequested) throw InterruptedException("cancelled")
+                        if (isCancelled(cancelToken)) throw InterruptedException("cancelled")
                         fos.write(buf, 0, read)
                         digest.update(buf, 0, read)
                         done += read
                         if (done > MAX_DOWNLOAD_BYTES) throw java.io.IOException("download too large")
                         if (total > 0) onProgress(((done * 100) / total).toInt().coerceIn(0, 100))
+                    }
+                    // Audit (#26): a connection ending early without
+                    // throwing (proxy/server closing a fixed-length
+                    // body) used to install a truncated file.
+                    if (total > 0 && done != total) {
+                        throw java.io.IOException("incomplete download: $done of $total bytes")
                     }
                 }
             }
@@ -567,40 +868,42 @@ class GeoDownloader(private val context: Context) {
             // mid-stream — the old code leaked the socket until GC.
             conn.disconnect()
         }
-        // Verify the checksum. Every built-in source pins one (issue
-        // #95); when it can be fetched, a mismatch still fails the
-        // download. But a checksum that cannot be fetched must not
-        // fail it (1.0.5): the .sha256sum fetch is a separate network
-        // round-trip that can fail while the file itself downloads
-        // fine — that is why the single Retry/Update button kept
-        // failing while the per-file rows (no checksum) worked. In
-        // that case the file is format-validated as protobuf instead
-        // (the same check the per-file path applies).
-        // A null shaUrl means a user-supplied URL with no checksum to
-        // check (custom asset URLs) — those are format-validated by
-        // the caller instead.
-        val expected = fetchChecksum(shaUrl)
+        if (out.length() == 0L) throw java.io.IOException("empty file")
+        // Verify the checksum when it was fetched; otherwise fall
+        // back to the protobuf format check (1.0.5).
         if (expected != null) {
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
             if (!actual.equals(expected, ignoreCase = true)) {
                 throw java.io.IOException("checksum mismatch")
             }
-        } else if (shaUrl != null) {
-            // Checksum unfetchable: validate the format instead of
-            // installing blind bytes.
-            val bytes = out.readBytes()
-            if (bytes.isEmpty() || !isValidProtobuf(bytes)) {
-                throw java.io.IOException("invalid geodata file")
-            }
+            return expected
         }
-        if (out.length() == 0L) throw java.io.IOException("empty file")
+        if (shaUrl != null) {
+            // Audit (#67): stream-validate instead of readBytes().
+            val valid = out.inputStream().use { isValidProtobufStream(it) }
+            if (!valid) throw java.io.IOException("invalid geodata file")
+        }
+        return null
     }
 
     private fun fetchChecksum(shaUrl: String?): String? {
         if (shaUrl.isNullOrBlank()) return null
         return try {
-            val conn = HttpFetch.openConnection(context, shaUrl, 10_000, 10_000, "DamavandLite/2.0.2")
-                ?: return null
+            // Audit (#79): use the detailed outcome so an HTTP error
+            // (dead checksum URL) is not confused with a transport
+            // failure — the caller logs which one it was.
+            val outcome = HttpFetch.openConnectionDetailed(
+                context, shaUrl, 10_000, 10_000, "DamavandLite/2.0.2",
+            )
+            val conn = (outcome as? HttpFetch.Outcome.Ok)?.connection ?: run {
+                when (outcome) {
+                    is HttpFetch.Outcome.HttpError ->
+                        AppLog.w(TAG, "GeoDownloader: checksum URL returned HTTP ${outcome.status}")
+                    else ->
+                        AppLog.w(TAG, "GeoDownloader: checksum fetch failed (transport)")
+                }
+                return null
+            }
             try {
                 // 1.0.7 (C-20/C-23): a .sha256sum file is < 100 bytes;
                 // cap the read and always disconnect, even on failure.
