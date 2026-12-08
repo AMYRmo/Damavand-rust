@@ -1,8 +1,8 @@
 package com.amyrmo.damavand.lite.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -10,7 +10,6 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,7 +50,6 @@ import com.google.mlkit.vision.common.InputImage
  * add-subscription path as a pasted link, so single links and sub URLs
  * both work. One scan at a time — after a scan the screen closes.
  */
-private const val FAILED_QR_COOLDOWN_MS = 4_000L
 
 @Composable
 fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
@@ -69,11 +67,10 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
     // The analyzer closure reads this State object (stable reference),
     // so the one-scan guard stays correct across recompositions.
     val scanned = remember { mutableStateOf<String?>(null) }
-    // The last code that failed to import, and when: ignored for a few
-    // seconds, so a bad QR held in view doesn't loop (a toast, and for a
-    // sub URL a new fetch, on every frame).
+    // The last code that failed to import: ignored for the rest of
+    // this visit, so a bad QR held in view doesn't loop (a toast,
+    // and for a sub URL a new fetch, on every frame).
     val lastFailed = remember { mutableStateOf<String?>(null) }
-    val lastFailedAt = remember { longArrayOf(0L) }
     // Camera + ML Kit live only as long as this screen: the provider is
     // bound to the Activity's lifecycle, so release it on dispose
     // (otherwise the camera stays on until the activity stops).
@@ -98,7 +95,15 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
         when (val st = subImport) {
             is LiteViewModel.SubImportState.Added -> {
                 vm.resetSubImport()
-                AppNotificationManager.show(context.getString(R.string.qr_added))
+                // 1.0.20 (audit UI): the toast carried no name or
+                // count — same toast as the Servers tab's add dialog.
+                AppNotificationManager.show(
+                    if (st.single) {
+                        context.getString(R.string.subs_imported_single, st.count)
+                    } else {
+                        context.getString(R.string.subs_imported, st.name, st.count)
+                    }
+                )
                 onBack()
             }
             // 1.0.11 (§8): the scanned sub was saved first and the
@@ -113,9 +118,19 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
             }
             is LiteViewModel.SubImportState.Failed -> {
                 vm.resetSubImport()
-                AppNotificationManager.show(context.getString(st.resId))
+                // 1.0.20 (audit UI): the string needs %1$d when a
+                // count rides with the failure (HTTP status,
+                // unsupported count) — getString(resId) with no
+                // argument crashed with MissingFormatArgumentException.
+                AppNotificationManager.show(
+                    if (st.count > 0) context.getString(st.resId, st.count)
+                    else context.getString(st.resId)
+                )
+                // 1.0.20 (audit UI): a bad QR held in view re-fetched
+                // and re-toasted forever — the 4 s cooldown only
+                // delayed the loop. A failed code stays blocked until
+                // the screen is left (a different code still scans).
                 lastFailed.value = scanned.value
-                lastFailedAt[0] = SystemClock.elapsedRealtime()
                 scanned.value = null
             }
             else -> Unit
@@ -140,9 +155,13 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
         )
         Spacer(Modifier.height(16.dp))
         if (!hasPermission) {
-            Box(
+            // 1.0.20 (audit UI): a denial used to leave only static
+            // text — offer to ask again, and to open the app's
+            // settings where the permission can be turned on.
+            Column(
                 modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
             ) {
                 Text(
                     text = stringResource(R.string.qr_need_permission),
@@ -151,6 +170,30 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     fontFamily = Vazirmatn,
                     textAlign = TextAlign.Center
                 )
+                Spacer(Modifier.height(16.dp))
+                androidx.compose.material3.Button(
+                    onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }
+                ) {
+                    Text(
+                        text = stringResource(R.string.qr_permission_retry),
+                        fontFamily = Vazirmatn
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.fromParts("package", context.packageName, null)
+                        )
+                        context.startActivity(intent)
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.qr_permission_settings),
+                        fontFamily = Vazirmatn
+                    )
+                }
             }
         } else {
             AndroidView(
@@ -196,9 +239,8 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
                                 .addOnSuccessListener { barcodes ->
                                     val value = barcodes
                                         .firstOrNull()?.rawValue?.trim()
-                                    val coolingDown = value == lastFailed.value &&
-                                        SystemClock.elapsedRealtime() - lastFailedAt[0] < FAILED_QR_COOLDOWN_MS
-                                    if (!value.isNullOrEmpty() && scanned.value == null && !coolingDown) {
+                                    val alreadyFailed = value == lastFailed.value
+                                    if (!value.isNullOrEmpty() && scanned.value == null && !alreadyFailed) {
                                         scanned.value = value
                                         vm.addSubscription(value)
                                     }
