@@ -49,6 +49,13 @@ object RootProxyManager {
     private const val FWMARK = RootConfig.FWMARK
     private const val MARK = RootConfig.MARK_ROUTE
 
+    // Whether a root-mode session is currently up (set on a
+    // successful startLocked, cleared by every teardown). LAN client
+    // sharing must refuse while this is true — its teardown() would
+    // otherwise silently kill the live root session (1.0.21 audit).
+    @Volatile
+    private var rootModeActive = false
+
     // Local / private / multicast destinations that must never be proxied.
     private val bypassCidrs = listOf(
         "0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
@@ -88,6 +95,7 @@ object RootProxyManager {
             teardown(context)
             return false
         }
+        rootModeActive = true
         return true
     }
 
@@ -105,6 +113,16 @@ object RootProxyManager {
     }
 
     private fun startClientSharingLocked(context: Context): Boolean {
+        // 1.0.21 (audit): teardown() below flushes the shared chains
+        // and kills tun2socks through the same pidfile the root-mode
+        // session uses — without this guard, wiring this up while
+        // root mode is active would silently stop the capture (traffic
+        // goes direct) while the service still believes root mode is
+        // up. Refuse instead; the caller can stop root mode first.
+        if (rootModeActive) {
+            AppLog.w(TAG, "RootProxyManager: LAN client sharing refused while root mode is up")
+            return false
+        }
         teardown(context)
         val script = buildTun2socksSetup(context, captureDeviceTraffic = false, forceLanShare = true)
             ?: return false
@@ -130,6 +148,7 @@ object RootProxyManager {
     }
 
     private fun teardown(context: Context) {
+        rootModeActive = false
         // 1.0.20 (audit): the old validatePidFile() ran in the APP
         // process, where /proc/<root-pid>/cmdline is unreadable
         // (0400 root + hidepid) — it always "failed" and blanked the
@@ -226,7 +245,16 @@ object RootProxyManager {
             // unrelated process. Now it exits when the session's pidfile
             // is gone, when the app PID is dead, or when that PID is no
             // longer the app (its cmdline is the package name).
-            appendLine("nohup sh -c 'while [ -f '$pidFile' ] && [ -d /proc/$corePid ]; do IFS= read -r first < /proc/$corePid/cmdline 2>/dev/null; [ \"\$first\" = \"com.amyrmo.damavand\" ] || exit; echo ${RootConfig.OOM_SCORE} > /proc/$corePid/oom_score_adj 2>/dev/null; sleep 5; done' >/dev/null 2>&1 &")
+            // 1.0.21 (audit): the loop never ran at all — the identity
+            // check named the Go-line package (com.amyrmo.damavand),
+            // not this variant, and the loop tested the pidfile before
+            // setup had written it (teardown deletes the stale one
+            // first). The package name now comes from the app itself,
+            // and the loop waits up to 10 s for the pidfile to appear
+            // (it is written a few lines below, once tun2socks starts)
+            // before the session-lifetime loop starts; a setup that
+            // never writes it lets the guard exit on its own.
+            appendLine("nohup sh -c 'i=0; while [ ! -f '$pidFile' ] && [ \$i -lt 50 ]; do sleep 0.2; i=\$((i+1)); done; while [ -f '$pidFile' ] && [ -d /proc/$corePid ]; do IFS= read -r first < /proc/$corePid/cmdline 2>/dev/null; [ \"\$first\" = \"${context.packageName}\" ] || exit; echo ${RootConfig.OOM_SCORE} > /proc/$corePid/oom_score_adj 2>/dev/null; sleep 5; done' >/dev/null 2>&1 &")
             appendLine("echo \$! > '$oomGuardPid'")
             // tun device node
             appendLine("if [ ! -e /dev/net/tun ]; then mkdir -p /dev/net; mknod /dev/net/tun c 10 200; chmod 666 /dev/net/tun; fi")
@@ -685,7 +713,14 @@ object RootProxyManager {
             appendLine("  [ -f \"\$pf\" ] || return 0")
             appendLine("  pid=\$(cat \"\$pf\" 2>/dev/null)")
             appendLine("  case \"\$pid\" in ''|*[!0-9]*) ;; *)")
-            appendLine("    if tr '\\0' ' ' < \"/proc/\$pid/cmdline\" 2>/dev/null | grep -qF \"\$marker\"; then kill \"\$pid\" 2>/dev/null; fi ;;")
+            appendLine("    if tr '\\0' ' ' < \"/proc/\$pid/cmdline\" 2>/dev/null | grep -qF \"\$marker\"; then kill \"\$pid\" 2>/dev/null")
+            // 1.0.21 (audit): plain SIGTERM only — a tun2socks that
+            // ignores or misses it survived teardown with the tun
+            // still up, and the next start ran against the stale tun
+            // and process. Wait up to 2 s for the exit, then SIGKILL.
+            appendLine("      i=0; while [ \$i -lt 20 ] && [ -d \"/proc/\$pid\" ]; do sleep 0.1; i=\$((i+1)); done")
+            appendLine("      [ -d \"/proc/\$pid\" ] && kill -9 \"\$pid\" 2>/dev/null || true")
+            appendLine("    fi ;;")
             appendLine("  esac")
             appendLine("  rm -f \"\$pf\"")
             appendLine("}")
