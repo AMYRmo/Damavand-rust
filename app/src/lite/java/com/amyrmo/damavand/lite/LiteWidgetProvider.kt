@@ -76,10 +76,29 @@ class LiteWidgetProvider : AppWidgetProvider() {
         views.setTextViewText(
             R.id.widget_status,
             when {
-                connected -> context.getString(R.string.widget_connected)
+                // 1.0.20 (audit): the widget never showed WHICH
+                // server was connected — show the live exit name
+                // the service broadcasts, so a silent fallback is
+                // visible at the surface the user tapped.
+                connected -> status?.getStringExtra("profileName")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: context.getString(R.string.widget_connected)
                 connecting -> context.getString(R.string.widget_connecting)
                 else -> context.getString(R.string.widget_disconnected)
             }
+        )
+        // 1.0.20 (audit): Connect and Disconnect were both always
+        // shown — tapping Connect while connected silently tore
+        // the live session down and reconnected to the selected
+        // profile. Show only the action that applies (the VM's
+        // CONNECTED guard is the backstop).
+        views.setViewVisibility(
+            R.id.widget_connect,
+            if (connected || connecting) android.view.View.GONE else android.view.View.VISIBLE
+        )
+        views.setViewVisibility(
+            R.id.widget_disconnect,
+            if (connected || connecting) android.view.View.VISIBLE else android.view.View.GONE
         )
         val down = status?.getLongExtra("downSpeed", 0L) ?: 0L
         val up = status?.getLongExtra("upSpeed", 0L) ?: 0L
