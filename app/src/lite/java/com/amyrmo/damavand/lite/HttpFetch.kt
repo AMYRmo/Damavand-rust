@@ -35,6 +35,9 @@ object HttpFetch {
         data class Ok(val connection: HttpURLConnection) : Outcome
         data class HttpError(val status: Int) : Outcome
         data object Failed : Outcome
+        // Audit (#80): the redirect limit used to surface as the
+        // redirect's own 3xx code, looking like a server error.
+        data object TooManyRedirects : Outcome
     }
 
     /**
@@ -86,8 +89,24 @@ object HttpFetch {
         readTimeoutMs: Int,
         userAgent: String,
         proxy: java.net.Proxy? = null,
+        // Audit (#29): an overall deadline for the whole fetch
+        // (attempt 1 + attempt 2) and a cancellation signal, so a
+        // geo/subscription download cannot hang for many minutes and
+        // Cancel can actually interrupt it. 0 = no overall deadline.
+        deadlineMs: Long = 0L,
+        isCancelled: (() -> Boolean)? = null,
     ): Outcome {
+        // Audit (#82): a 0 timeout means "no timeout" on
+        // HttpURLConnection — clamp to at least 1 s.
+        val connectTimeoutMs = connectTimeoutMs.coerceAtLeast(1000)
+        val readTimeoutMs = readTimeoutMs.coerceAtLeast(1000)
+        val deadlineAt = if (deadlineMs > 0) {
+            android.os.SystemClock.elapsedRealtime() + deadlineMs
+        } else Long.MAX_VALUE
+        fun pastDeadline(): Boolean =
+            android.os.SystemClock.elapsedRealtime() >= deadlineAt
         var lastStatus: Int? = null
+        var attempt2SawHttpError = false
         // Attempt 1: the default route (through the VPN when it is on),
         // or through the given proxy when one is passed. The no-arg
         // openConnection() is kept for the direct case, so a system
@@ -101,8 +120,10 @@ object HttpFetch {
         )) {
             is Outcome.Ok -> return r
             is Outcome.HttpError -> lastStatus = r.status
+            is Outcome.TooManyRedirects -> return r
             is Outcome.Failed -> {}
         }
+        if (isCancelled?.invoke() == true || pastDeadline()) return Outcome.Failed
         // Attempt 2: each non-VPN network, bypassing the tunnel.
         // 1.0.20: when the caller passed an explicit proxy (the local
         // HTTP proxy for ruleset import), a direct attempt 2 defeated
@@ -110,18 +131,37 @@ object HttpFetch {
         if (proxy != null) return lastStatus?.let { Outcome.HttpError(it) } ?: Outcome.Failed
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return lastStatus?.let { Outcome.HttpError(it) } ?: Outcome.Failed
+        // Audit (#81): the default network was already tried in
+        // attempt 1 — retrying it here doubled its full timeouts.
+        val defaultNetwork = runCatching { cm.activeNetwork }.getOrNull()
         for (network in cm.allNetworks) {
+            if (isCancelled?.invoke() == true || pastDeadline()) return Outcome.Failed
+            if (network == defaultNetwork) continue
             val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: continue
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            // Audit (#29): skip suspended networks and ones that
+            // never validated — a captive-portal / suspended Wi-Fi
+            // used to burn full timeouts before the working route.
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED).not()) continue
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
             when (val r = fetchWithRedirects(
                 { u -> network.openConnection(URL(u)) as HttpURLConnection },
                 url, connectTimeoutMs, readTimeoutMs, userAgent,
             )) {
                 is Outcome.Ok -> return r
-                is Outcome.HttpError -> lastStatus = r.status
+                is Outcome.HttpError -> {
+                    lastStatus = r.status
+                    attempt2SawHttpError = true
+                }
+                is Outcome.TooManyRedirects -> return r
                 is Outcome.Failed -> {}
             }
+        }
+        // Audit (#78): when attempt 2 failed on transport (no HTTP
+        // answer at all), the attempt-1 status must not be reported
+        // as if it were attempt 2's outcome.
+        if (!attempt2SawHttpError && lastStatus != null && cm.allNetworks.any { it != defaultNetwork }) {
+            return Outcome.Failed
         }
         return lastStatus?.let { Outcome.HttpError(it) } ?: Outcome.Failed
     }
@@ -158,7 +198,11 @@ object HttpFetch {
                 return Outcome.Failed
             }
             if (code in 200..299) return Outcome.Ok(conn)
-            if (code in setOf(301, 302, 303, 307, 308) && redirects < 3) {
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                if (redirects >= 3) {
+                    conn.disconnect()
+                    return Outcome.TooManyRedirects
+                }
                 val location = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (location.isNullOrBlank()) return Outcome.HttpError(code)

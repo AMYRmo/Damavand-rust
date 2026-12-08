@@ -57,11 +57,31 @@ class ProfileRepository(private val context: Context) {
      * next read-modify-write save overwrote every profile with the
      * default, and the data was gone for good.
      */
+    // Audit (#2): a corrupt file loads as empty, and every caller
+    // then read-modify-writes that empty list over the good data.
+    // A file that failed to parse is marked corrupt and its save
+    // functions refuse to write until the data is replaced (a backup
+    // import clears the mark) — the .corrupt-* bytes survive instead
+    // of being overwritten by an empty list. There is still no UI
+    // restore path for the preserved bytes (see report).
+    private val corruptFiles =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun clearCorruptFlags() {
+        corruptFiles.clear()
+    }
+
+    private fun isCorrupt(file: File): Boolean = file.name in corruptFiles
+
     private fun preserveCorrupt(file: File) {
+        corruptFiles += file.name
         runCatching {
+            // Audit: nanoTime in the name — two corrupt loads in the
+            // same millisecond used to overwrite each other's snapshot.
             val bad = File(
                 file.parent,
-                file.name + ".corrupt-" + System.currentTimeMillis(),
+                file.name + ".corrupt-" + System.currentTimeMillis() +
+                    "-" + System.nanoTime(),
             )
             file.renameTo(bad)
         }
@@ -125,12 +145,29 @@ class ProfileRepository(private val context: Context) {
     private fun migrateProfileLinks(profiles: List<Profile>): List<Profile> {
         if (profiles.none { it.subscriptionUrl.isNotBlank() }) return profiles
         val urlToId = loadSubscriptions().associate { it.url to it.id }
+        // Audit (#32): loadSubscriptions() above may itself have
+        // re-pointed profiles on disk (subscription dedupe) — re-read
+        // the file so this migration does not overwrite that save.
+        val current = try {
+            json.decodeFromString<List<Profile>>(profilesFile.readText())
+        } catch (_: Exception) {
+            profiles
+        }
         var changed = false
-        val migrated = profiles.map { p ->
+        val migrated = current.map { p ->
             if (p.subscriptionUrl.isBlank()) return@map p
             changed = true
+            // Audit (#7): the lookup key must be NORMALISED like the
+            // map keys — a GitHub blob URL (or any rewritten form)
+            // found no match and orphaned the profile to Manual.
+            // A group://<id> URL resolves to that group's id.
+            val targetId = urlToId[normalizeSubUrl(p.subscriptionUrl)]
+                ?: urlToId[p.subscriptionUrl]
+                ?: if (p.subscriptionUrl.startsWith("group://")) {
+                    p.subscriptionUrl.substringAfter("group://")
+                } else ""
             p.copy(
-                subscriptionId = urlToId[p.subscriptionUrl] ?: "",
+                subscriptionId = targetId,
                 subscriptionUrl = "",
             )
         }
@@ -141,6 +178,7 @@ class ProfileRepository(private val context: Context) {
     }
 
     fun saveProfiles(profiles: List<Profile>) {
+        if (isCorrupt(profilesFile)) return
         try {
             atomicWrite(profilesFile, json.encodeToString(profiles))
         } catch (_: Exception) {
@@ -221,6 +259,9 @@ class ProfileRepository(private val context: Context) {
             }
             pruneChains(id)
         }
+        // Audit (#9): the selection / Auto last-pick pointed at the
+        // deleted id — clear them now that the file lock is released.
+        clearStaleSelection(setOf(id))
     }
 
     /**
@@ -237,11 +278,67 @@ class ProfileRepository(private val context: Context) {
         return "$base-$n"
     }
 
+    /**
+     * Audit (#8): link lookup must prefer the CANONICAL profile
+     * (id == idFor(link)) and otherwise the first one — associateBy
+     * kept the LAST, so a user duplicate (appended later) won and
+     * its blank ping / renamed name overwrote the canonical's.
+     */
+    private fun canonicalByLink(profiles: List<Profile>): Map<String, Profile> {
+        val out = LinkedHashMap<String, Profile>()
+        for (pr in profiles) {
+            val cur = out[pr.link]
+            if (cur == null || cur.id != Profile.idFor(pr.link)) out[pr.link] = pr
+        }
+        return out
+    }
+
+    /** Audit (#5): a collision-free id within one import batch. */
+    private fun batchId(link: String, seen: MutableMap<String, String>): String {
+        val base = Profile.idFor(link)
+        var id = base
+        var n = 2
+        while (seen[id] != null && seen[id] != link) {
+            id = "$base-$n"
+            n++
+        }
+        seen[id] = link
+        return id
+    }
+
+    /**
+     * Audit (#9): after profiles vanish (delete, subscription
+     * removal, replace-merge), clear a selection / Auto last-pick
+     * that pointed at them, or the stored id is dead.
+     */
+    private fun clearStaleSelection(removedIds: Set<String>) {
+        if (removedIds.isEmpty()) return
+        kotlinx.coroutines.runBlocking {
+            try {
+                val store = SettingsStore(context)
+                if (store.selectedProfileIdNow() in removedIds) {
+                    store.setSelectedProfileId(null)
+                }
+                store.removeAutoLastPickValues(removedIds)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** A copy of [profile] with a fresh id and a localized «copy» suffix in its name. */
     fun duplicateProfile(profile: Profile): Profile {
         synchronized(fileLock) {
+            // Audit (#33): a time-hex id collided on a double-tap
+            // within one millisecond — a random suffix, checked.
+            val existingIds = loadProfiles().map { it.id }.toHashSet()
+            var copyId = Profile.idFor(profile.link) + "-c" +
+                java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+            while (copyId in existingIds) {
+                copyId = Profile.idFor(profile.link) + "-c" +
+                    java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+            }
             val copy = profile.copy(
-                id = Profile.idFor(profile.link) + "-c" + System.currentTimeMillis().toString(16),
+                id = copyId,
                 name = profile.name + context.getString(R.string.profile_copy_suffix),
             )
             saveProfiles(loadProfiles() + copy)
@@ -266,12 +363,10 @@ class ProfileRepository(private val context: Context) {
      */
     fun updateProfileLink(id: String, newLink: String): Boolean {
         val parsed = XrayConfig.parse(newLink.trim()) ?: return false
+        // Audit (#36): URLDecoder is form-decoding — it turns '+' in
+        // a name into a space. percentDecode keeps '+' literal.
         val remark = newLink.trim().substringAfter("#", "").let {
-            try {
-                java.net.URLDecoder.decode(it, "UTF-8")
-            } catch (_: Exception) {
-                it
-            }
+            XrayConfig.percentDecode(it)
         }.trim()
         var renamed: Pair<String, String>? = null
         synchronized(fileLock) {
@@ -281,6 +376,9 @@ class ProfileRepository(private val context: Context) {
             // refresh dedupe then kept only one, pings sorted
             // inconsistently). Refuse the edit instead.
             if (existing.any { it.id != id && it.link == newLink.trim() }) return false
+            // Audit (#41): editing onto a deleted link used to
+            // succeed, then the next refresh deleted it again.
+            if (isDeletedLink(loadDeletedLinkIds(), newLink.trim())) return false
             // 1.0.20: the id IS the link hash — keeping the old id
             // after a link edit orphaned the profile from chains,
             // the selection and Auto's last pick on the next refresh
@@ -314,33 +412,46 @@ class ProfileRepository(private val context: Context) {
         // write never blocks profile file access (and a runBlocking
         // DataStore edit never runs while the lock is held).
         renamed?.let { (oldId, newId) ->
-            kotlinx.coroutines.runBlocking {
+            // Audit (#40): one retry if the DataStore rewrite itself
+            // throws — the file rewrite and the DataStore rewrite are
+            // still not one transaction (no API for that), but a
+            // transient failure no longer leaves a dead id behind.
+            var attempts = 0
+            while (attempts < 2) {
                 try {
-                    val store = SettingsStore(context)
-                    if (store.selectedProfileIdNow() == oldId) {
-                        store.setSelectedProfileId(newId)
-                    }
-                    val raw = store.autoLastPickRawNow()
-                    val picks = try { org.json.JSONObject(raw) } catch (_: Exception) { null }
-                    if (picks != null) {
-                        var changedPick = false
-                        val keys = picks.keys()
-                        while (keys.hasNext()) {
-                            val k = keys.next()
-                            if (picks.optString(k) == oldId) {
-                                picks.put(k, newId)
-                                changedPick = true
+                    kotlinx.coroutines.runBlocking {
+                        try {
+                            val store = SettingsStore(context)
+                            if (store.selectedProfileIdNow() == oldId) {
+                                store.setSelectedProfileId(newId)
                             }
-                        }
-                        if (changedPick) {
-                            val keys2 = picks.keys()
-                            while (keys2.hasNext()) {
-                                val k = keys2.next()
-                                store.setAutoLastPick(k, picks.optString(k))
+                            val raw = store.autoLastPickRawNow()
+                            val picks = try { org.json.JSONObject(raw) } catch (_: Exception) { null }
+                            if (picks != null) {
+                                var changedPick = false
+                                val keys = picks.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    if (picks.optString(k) == oldId) {
+                                        picks.put(k, newId)
+                                        changedPick = true
+                                    }
+                                }
+                                if (changedPick) {
+                                    val keys2 = picks.keys()
+                                    while (keys2.hasNext()) {
+                                        val k = keys2.next()
+                                        store.setAutoLastPick(k, picks.optString(k))
+                                    }
+                                }
                             }
+                        } catch (_: Exception) {
+                            throw java.io.IOException("selection rewrite failed")
                         }
                     }
+                    break
                 } catch (_: Exception) {
+                    attempts++
                 }
             }
         }
@@ -372,6 +483,7 @@ class ProfileRepository(private val context: Context) {
     }
 
     private fun markDeleted(link: String) {
+        if (isCorrupt(deletedLinksFile)) return
         try {
             val ids = loadDeletedLinkIds().toMutableSet()
             // The fragment-free id (issue #91): a panel rename must
@@ -416,6 +528,7 @@ class ProfileRepository(private val context: Context) {
     }
 
     private fun saveChains(chains: List<Chain>) {
+        if (isCorrupt(chainsFile)) return
         try {
             atomicWrite(chainsFile, json.encodeToString(chains))
         } catch (_: Exception) {
@@ -425,13 +538,26 @@ class ProfileRepository(private val context: Context) {
     /** Create a chain from the picked member ids (entry first, exit last). */
     fun addChain(memberIds: List<String>): Chain {
         synchronized(fileLock) {
+            // Audit (#34): a chain needs at least two EXISTING,
+            // distinct members — dangling / duplicate / 0-1-member
+            // chains were stored and resolved against missing profiles.
+            val alive = loadProfiles().map { it.id }.toSet()
+            val valid = memberIds.filter { it in alive }.distinct()
+            require(valid.size >= 2) { "chain needs at least two existing members" }
             val chains = loadChains()
             var n = 1
             while (chains.any { it.name == context.getString(R.string.chain_default_name, n) }) n++
+            // Audit (#33): the time-hex chain id shared the
+            // duplicateProfile collision window — random, checked.
+            val existingIds = chains.map { it.id }.toHashSet()
+            var chainId = "chain-" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+            while (chainId in existingIds) {
+                chainId = "chain-" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+            }
             val chain = Chain(
-                id = "chain-" + System.currentTimeMillis().toString(16),
+                id = chainId,
                 name = context.getString(R.string.chain_default_name, n),
-                memberIds = memberIds
+                memberIds = valid
             )
             saveChains(chains + chain)
             return chain
@@ -453,9 +579,13 @@ class ProfileRepository(private val context: Context) {
     fun updateChain(id: String, memberIds: List<String>): Boolean {
         if (memberIds.size < 2) return false
         synchronized(fileLock) {
+            // Audit (#34): same validation as addChain.
+            val alive = loadProfiles().map { it.id }.toSet()
+            val valid = memberIds.filter { it in alive }.distinct()
+            if (valid.size < 2) return false
             val chains = loadChains()
             if (chains.none { it.id == id }) return false
-            saveChains(chains.map { if (it.id == id) it.copy(memberIds = memberIds) else it })
+            saveChains(chains.map { if (it.id == id) it.copy(memberIds = valid) else it })
             return true
         }
     }
@@ -523,6 +653,11 @@ class ProfileRepository(private val context: Context) {
             }
             var changed = false
             val seenUrls = HashSet<String>()
+            // Audit (#31): the surviving row's id AFTER its own
+            // migration (a pre-1.0.9 row gets its UUID in this same
+            // pass) — the raw first row's id is blank then, so no
+            // re-point was ever recorded for it.
+            val survivorIds = HashMap<String, String>()
             // 1.0.20: dedupe by NORMALIZED url (github blob vs raw
             // are the same subscription) and re-point the dropped
             // row's profiles at the surviving row — the old code
@@ -537,7 +672,7 @@ class ProfileRepository(private val context: Context) {
                 // keep the first, drop the rest.
                 if (!seenUrls.add(key)) {
                     changed = true
-                    val survivor = raw.firstOrNull { normalizeSubUrl(it.url) == key }?.id ?: ""
+                    val survivor = survivorIds[key].orEmpty()
                     if (sub.id.isNotBlank() && survivor.isNotBlank()) {
                         droppedIds[sub.id] = survivor
                     }
@@ -548,8 +683,11 @@ class ProfileRepository(private val context: Context) {
                     s = s.copy(id = java.util.UUID.randomUUID().toString())
                     changed = true
                 }
+                survivorIds[key] = s.id
                 if (s.expireAt == null && s.expire > 0) {
-                    s = s.copy(expireAt = s.expire * 1000, expire = 0)
+                    // Audit (#45): seconds * 1000 must not overflow.
+                    val ms = if (s.expire > Long.MAX_VALUE / 1000) Long.MAX_VALUE else s.expire * 1000
+                    s = s.copy(expireAt = ms, expire = 0)
                     changed = true
                 } else if (s.expire != 0L) {
                     s = s.copy(expire = 0)
@@ -590,6 +728,7 @@ class ProfileRepository(private val context: Context) {
     }
 
     private fun saveSubscriptions(subs: List<Subscription>) {
+        if (isCorrupt(subscriptionsFile)) return
         try {
             atomicWrite(subscriptionsFile, json.encodeToString(subs))
         } catch (_: Exception) {
@@ -662,6 +801,10 @@ class ProfileRepository(private val context: Context) {
             // already has — the old code stored the raw URL and let
             // two rows share one (normalized) subscription.
             val newUrl = normalizeSubUrl(trimmedUrl.ifBlank { old.url })
+            // Audit (#35): a URL collision keeps the old URL — the
+            // Boolean return type (presetChanged) has no channel to
+            // report "URL refused", so this stays a silent refusal
+            // until the caller contract changes (see report).
             val finalUrl = if (subs.any { it.id != id && normalizeSubUrl(it.url) == newUrl }) old.url else newUrl
             saveSubscriptions(subs.map {
                 if (it.id == id) it.copy(
@@ -723,9 +866,12 @@ class ProfileRepository(private val context: Context) {
      * so a refresh can never resurrect them.
      */
     fun removeSubscription(id: String) {
+        val removedIds: Set<String>
         synchronized(fileLock) {
             if (loadSubscriptions().none { it.id == id }) return
             saveSubscriptions(loadSubscriptions().filter { it.id != id })
+            val doomed = loadProfiles().filter { it.subscriptionId == id }
+            removedIds = doomed.map { it.id }.toSet()
             val remaining = loadProfiles().filter { it.subscriptionId != id }
             saveProfiles(remaining)
             // Drop any chain member that no longer exists; a chain left
@@ -737,6 +883,8 @@ class ProfileRepository(private val context: Context) {
             }
             saveChains(pruned)
         }
+        // Audit (#9): selection / Auto last-pick of removed servers.
+        clearStaleSelection(removedIds)
     }
 
     /** Apply parsed response-header meta to a subscription (1.0.9,
@@ -748,12 +896,22 @@ class ProfileRepository(private val context: Context) {
     private fun Subscription.withMeta(meta: SubUserInfo): Subscription {
         val host = url.substringAfter("://").substringBefore("/").substringBefore("?")
         val unnamed = name.isBlank() || name == host
+        // Audit (#38b): when the panel DID send a subscription-
+        // userinfo header this fetch, its fields are the panel's
+        // current report — a field it stopped reporting clears
+        // instead of lingering forever as stale quota/expiry. When
+        // no userinfo header was sent at all, nothing clears (a
+        // partial header must not zero the stored figures).
+        val usage = if (meta.userinfoReported) {
+            Triple(meta.upload, meta.download, meta.total)
+        } else Triple(upload, download, total)
+        val expiry = if (meta.userinfoReported) meta.expireAt else expireAt
         return copy(
             name = if (unnamed && meta.title.isNotBlank()) meta.title else name,
-            upload = meta.upload ?: upload,
-            download = meta.download ?: download,
-            total = meta.total ?: total,
-            expireAt = meta.expireAt ?: expireAt,
+            upload = usage.first,
+            download = usage.second,
+            total = usage.third,
+            expireAt = expiry,
             updateIntervalHours = meta.updateIntervalHours ?: updateIntervalHours,
             websiteUrl = meta.websiteUrl.ifBlank { websiteUrl },
             supportUrl = meta.supportUrl.ifBlank { supportUrl },
@@ -766,9 +924,10 @@ class ProfileRepository(private val context: Context) {
     fun refreshOne(id: String): FetchResult {
         val sub = subscriptionById(id) ?: return FetchResult.NetworkError
         if (sub.isGroup) return FetchResult.Ok(emptyList(), 0, null)
+        var removedIds = emptySet<String>()
         // Network first, OUTSIDE the lock — the merge below is the
         // only part that touches files (3.1.1).
-        return when (val fetched = fetchSubscription(sub)) {
+        val result = when (val fetched = fetchSubscription(sub)) {
             is FetchResult.Ok -> {
                 synchronized(fileLock) {
                     val existing = loadProfiles()
@@ -793,7 +952,8 @@ class ProfileRepository(private val context: Context) {
                     val keptLinks = kept.filter {
                         it.subscriptionId != id || it.id == Profile.idFor(it.link)
                     }.map { it.link }.toHashSet()
-                    val byLink = existing.associateBy { it.link }
+                    // Audit (#8): canonical profile wins the lookup.
+                    val byLink = canonicalByLink(existing)
                     // 1.0.1.18 (H4): the same link served by two
                     // subscriptions shares one id — keep only this sub's
                     // copy, or the Servers All tab crashes on the
@@ -815,11 +975,20 @@ class ProfileRepository(private val context: Context) {
                     // 1.0.20: a fresh id colliding with a kept
                     // profile's id (different link) would merge the
                     // two downstream — give the fresh one a free id.
-                    val freshFixed = freshWithPing.map { fp ->
-                        if (kept.any { it.id == fp.id && it.link != fp.link }) {
-                            fp.copy(id = freshIdFor(fp.link, kept + freshWithPing))
+                    // Audit (#6): check against the ids ALREADY fixed
+                    // in this pass, or two colliding fresh profiles
+                    // both receive the same '$base-2' suffix.
+                    val freshFixed = mutableListOf<Profile>()
+                    for (fp in freshWithPing) {
+                        freshFixed += if (
+                            kept.any { it.id == fp.id && it.link != fp.link } ||
+                            freshFixed.any { it.id == fp.id && it.link != fp.link }
+                        ) {
+                            fp.copy(id = freshIdFor(fp.link, kept + freshFixed))
                         } else fp
                     }
+                    removedIds = existing.map { it.id }.toSet() -
+                        (kept + freshFixed).map { it.id }.toSet()
                     saveProfiles(kept + freshFixed)
                     // Prune chains whose members vanished with the
                     // removed servers (same rule as removeSubscription).
@@ -848,6 +1017,9 @@ class ProfileRepository(private val context: Context) {
             }
             else -> fetched
         }
+        // Audit (#9).
+        clearStaleSelection(removedIds)
+        return result
     }
 
     /**
@@ -858,18 +1030,20 @@ class ProfileRepository(private val context: Context) {
      * - raw.githubusercontent.com/u/r/refs/heads/b/p → raw.githubusercontent.com/u/r/b/p
      */
     fun normalizeSubUrl(url: String): String {
-        val u = url.trim()
-        val ghBlob = Regex("^https://github\\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$").matchEntire(u)
+        // Audit (#39): strip a trailing slash / query / fragment
+        // first, or the same subscription stores as several rows.
+        val u = url.trim().removeSuffix("/").substringBefore('?').substringBefore('#')
+        val ghBlob = Regex("^https://github\\.com/([^/]+)/([^/]+)/blob/(.+?)/(.+)$").matchEntire(u)
         if (ghBlob != null) {
             val (user, repo, branch, path) = ghBlob.destructured
             return "https://raw.githubusercontent.com/$user/$repo/$branch/$path"
         }
-        val ghRaw = Regex("^https://github\\.com/([^/]+)/([^/]+)/raw/(?:refs/heads/)?([^/]+)/(.+)$").matchEntire(u)
+        val ghRaw = Regex("^https://github\\.com/([^/]+)/([^/]+)/raw/(?:refs/heads/)?(.+?)/(.+)$").matchEntire(u)
         if (ghRaw != null) {
             val (user, repo, branch, path) = ghRaw.destructured
             return "https://raw.githubusercontent.com/$user/$repo/$branch/$path"
         }
-        val rawRef = Regex("^https://raw\\.githubusercontent\\.com/([^/]+)/([^/]+)/refs/heads/([^/]+)/(.+)$").matchEntire(u)
+        val rawRef = Regex("^https://raw\\.githubusercontent\\.com/([^/]+)/([^/]+)/refs/heads/(.+?)/(.+)$").matchEntire(u)
         if (rawRef != null) {
             val (user, repo, branch, path) = rawRef.destructured
             return "https://raw.githubusercontent.com/$user/$repo/$branch/$path"
@@ -884,7 +1058,7 @@ class ProfileRepository(private val context: Context) {
      * Returns null for non-GitHub URLs.
      */
     fun jsDelivrMirror(rawUrl: String): String? {
-        val m = Regex("^https://raw\\.githubusercontent\\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$").matchEntire(rawUrl)
+        val m = Regex("^https://raw\\.githubusercontent\\.com/([^/]+)/([^/]+)/(.+?)/(.+)$").matchEntire(rawUrl)
             ?: return null
         val (user, repo, branch, path) = m.destructured
         return "https://cdn.jsdelivr.net/gh/$user/$repo@$branch/$path"
@@ -904,9 +1078,15 @@ class ProfileRepository(private val context: Context) {
         // 1.0.10: one User-Agent, Damavand's own — the per-sub UA
         // picker and its fallback retry chain are gone at Amir's
         // order («اینم کلا حذف کن»).
+        // Audit (#29): an overall deadline for the whole fetch.
         val outcome = HttpFetch.openConnectionDetailed(
-            context, url, 15_000, 30_000, "DamavandLite/2.0.2"
+            context, url, 15_000, 30_000, "DamavandLite/2.0.2",
+            deadlineMs = 180_000L,
         )
+        // Audit (#80): a redirect loop is not an HTTP error with
+        // a 3xx code — it has no status to report, so it surfaces as
+        // a failed fetch (NetworkError), not a fake "HTTP 302".
+        if (outcome is HttpFetch.Outcome.TooManyRedirects) return Triple(null, null, null)
         if (outcome is HttpFetch.Outcome.HttpError) return Triple(null, null, outcome.status)
         val conn = (outcome as? HttpFetch.Outcome.Ok)?.connection
             ?: return Triple(null, null, null)
@@ -949,6 +1129,7 @@ class ProfileRepository(private val context: Context) {
         val normalized = normalizeSubUrl(sub.url)
         val candidates = listOfNotNull(normalized, jsDelivrMirror(normalized)).distinct()
         var anyBody = false
+        var sawNonBlankBody = false
         var sawLinkLines = false
         var maxSkipped = 0
         var lastHttpStatus: Int? = null
@@ -959,12 +1140,22 @@ class ProfileRepository(private val context: Context) {
             if (httpStatus != null) lastHttpStatus = httpStatus
             if (body == null) continue
             anyBody = true
-            if (firstMeta == null) firstMeta = userInfo
+            // Audit (#38a): a mirror whose body is identical still
+            // carries its own headers — a non-empty userinfo from it
+            // must not be discarded with the body.
+            if (firstMeta == null || firstMeta.isEmpty) {
+                if (userInfo != null && !userInfo.isEmpty) firstMeta = userInfo
+            }
+            if (body.isBlank()) continue
+            sawNonBlankBody = true
             // A mirror whose body is byte-identical to one already
             // seen cannot yield different profiles — skip it.
             if (!seenBodies.add(body)) continue
             val text = decodeSubscriptionBody(body)
-            if (text.lines().any { "://" in it }) sawLinkLines = true
+            // Audit (#42): a bare "://" anywhere (e.g. a "see
+            // https://..." notice) is not a link line — require a
+            // scheme at the start of the line.
+            if (text.lines().any { LINK_LINE_REGEX.containsMatchIn(it.trim()) }) sawLinkLines = true
             val presetText = if (sub.preset.isEmpty) text else text.lines().joinToString("\n") { line ->
                 if ("://" in line) sub.preset.apply(line) else line
             }
@@ -989,7 +1180,12 @@ class ProfileRepository(private val context: Context) {
         // replace path runs and the stale servers clear. A body whose
         // links are all unsupported keeps NoUsableLinks (the old
         // servers stay, the URL is probably wrong).
-        return if (anyBody && !sawLinkLines) {
+        // Audit (#4): a blank / whitespace-only / truncated body is
+        // NOT an emptied panel — returning Ok(empty) wiped the whole
+        // subscription. It keeps the old servers (NoUsableLinks).
+        return if (anyBody && !sawLinkLines && !sawNonBlankBody) {
+            FetchResult.NoUsableLinks(maxSkipped)
+        } else if (anyBody && !sawLinkLines) {
             FetchResult.Ok(emptyList(), 0, firstMeta)
         } else if (anyBody) {
             FetchResult.NoUsableLinks(maxSkipped)
@@ -999,6 +1195,9 @@ class ProfileRepository(private val context: Context) {
             FetchResult.NetworkError
         }
     }
+
+    // Audit (#42): a link line starts with a URI scheme.
+    private val LINK_LINE_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*://")
 
     private fun decodeSubscriptionBody(body: String): String {
         // 1.0.16 (audit DATA-8): trim() does not strip a UTF-8 BOM
@@ -1022,6 +1221,9 @@ class ProfileRepository(private val context: Context) {
     private fun parseLinks(text: String, subscriptionId: String): Pair<List<Profile>, Int> {
         val out = ArrayList<Profile>()
         val seen = HashSet<String>()
+        // Audit (#5): two different links sharing one 32-bit hash id
+        // in a single import must not land with identical ids.
+        val seenIds = HashMap<String, String>()
         var skippedUnsupported = 0
         for (raw in text.lines()) {
             val line = raw.trim()
@@ -1036,7 +1238,7 @@ class ProfileRepository(private val context: Context) {
                 val (settings, name) = AetherFmt.parse(line) ?: continue
                 out.add(
                     Profile(
-                        id = Profile.idFor(line),
+                        id = batchId(line, seenIds),
                         link = line,
                         name = name,
                         proto = "aether",
@@ -1054,20 +1256,21 @@ class ProfileRepository(private val context: Context) {
                 // Count only links whose scheme Lite does not speak at
                 // all; malformed lines of a supported scheme stay silent.
                 val scheme = line.substringBefore("://").lowercase()
+                // Audit (#37): hy2 and wireguard are aliases the
+                // parser accepts — a malformed one is malformed, not
+                // "unsupported protocol".
                 if (scheme !in setOf(
                         "vless", "vmess", "trojan", "ss",
-                        "socks", "http", "hysteria2", "wg", "custom",
+                        "socks", "http", "hysteria2", "hy2", "wg", "wireguard", "custom",
                         "aether", "masque", "custom-outbound"
                     )
                 ) skippedUnsupported++
                 continue
             }
+            // Audit (#36): percentDecode, not URLDecoder ('+' is
+            // literal in a fragment, not a space).
             val remark = line.substringAfter("#", "").let {
-                try {
-                    java.net.URLDecoder.decode(it, "UTF-8")
-                } catch (_: Exception) {
-                    it
-                }
+                XrayConfig.percentDecode(it)
             }.trim()
             val name = remark.ifEmpty {
                 // 1.0.6 (PattNG P76): a custom outbound has no
@@ -1082,7 +1285,7 @@ class ProfileRepository(private val context: Context) {
             }
             out.add(
                 Profile(
-                    id = Profile.idFor(line),
+                    id = batchId(line, seenIds),
                     link = line,
                     name = name,
                     proto = parsed.proto,
@@ -1128,10 +1331,16 @@ class ProfileRepository(private val context: Context) {
         synchronized(fileLock) {
             val existing = loadProfiles()
             val existingLinks = existing.map { it.link }.toHashSet()
-            val fresh = profiles.filter { it.link !in existingLinks }
-            fresh.forEach { unmarkDeleted(it.link) }
-            saveProfiles(existing + fresh)
-            return FetchResult.Ok(fresh, skipped)
+            // Audit (#5): a pasted link whose hash id is already
+            // taken by a DIFFERENT stored link gets a suffixed id.
+            val remapped = profiles.filter { it.link !in existingLinks }.map { pr ->
+                if (existing.any { it.id == pr.id && it.link != pr.link }) {
+                    pr.copy(id = freshIdFor(pr.link, existing))
+                } else pr
+            }
+            remapped.forEach { unmarkDeleted(it.link) }
+            saveProfiles(existing + remapped)
+            return FetchResult.Ok(remapped, skipped)
         }
     }
 
@@ -1191,7 +1400,8 @@ class ProfileRepository(private val context: Context) {
             preset = loadSubscriptions().firstOrNull { it.id == ownerId }?.preset
                 ?: SubscriptionPreset(),
         )
-        return when (val fetched = fetchSubscription(probe)) {
+        var removedIds = emptySet<String>()
+        val result = when (val fetched = fetchSubscription(probe)) {
             is FetchResult.Ok -> {
                 synchronized(fileLock) {
                     val existing = loadProfiles()
@@ -1238,7 +1448,8 @@ class ProfileRepository(private val context: Context) {
                         val keptLinks = kept.filter {
                             it.subscriptionId != ownerId || it.id == Profile.idFor(it.link)
                         }.map { it.link }.toHashSet()
-                        val byLink = existing.associateBy { it.link }
+                        // Audit (#8): canonical profile wins.
+                        val byLink = canonicalByLink(existing)
                         val freshDeduped = fresh.distinctBy { it.link }
                             .filter { it.link !in keptLinks }
                         val freshWithPing = freshDeduped.map { p ->
@@ -1250,6 +1461,8 @@ class ProfileRepository(private val context: Context) {
                                 userRenamed = old.userRenamed,
                             )
                         }
+                        removedIds = existing.map { it.id }.toSet() -
+                            (kept + freshWithPing).map { it.id }.toSet()
                         saveProfiles(kept + freshWithPing)
                         val alive = (kept + freshWithPing).map { it.id }.toSet()
                         val pruned = loadChains().mapNotNull { chain ->
@@ -1287,6 +1500,9 @@ class ProfileRepository(private val context: Context) {
                 fetched
             }
         }
+        // Audit (#9).
+        clearStaleSelection(removedIds)
+        return result
     }
 
     /**
@@ -1300,14 +1516,17 @@ class ProfileRepository(private val context: Context) {
     fun removeBuiltInPsiphon() {
         // The built-in group's marker URL (was BuiltInPsiphon.URL).
         val builtinUrl = "builtin://psiphon"
+        var removedIds = emptySet<String>()
         synchronized(fileLock) {
             val psiphonId = loadSubscriptions()
                 .firstOrNull { it.url == builtinUrl }?.id.orEmpty()
             saveSubscriptions(loadSubscriptions().filter { it.url != builtinUrl })
-            val remaining = loadProfiles().filter {
+            val before = loadProfiles()
+            val remaining = before.filter {
                 it.proto != "psiphon" &&
                     (psiphonId.isEmpty() || it.subscriptionId != psiphonId)
             }
+            removedIds = (before - remaining.toSet()).map { it.id }.toSet()
             saveProfiles(remaining)
             val alive = remaining.map { it.id }.toSet()
             val pruned = loadChains().mapNotNull { chain ->
@@ -1316,6 +1535,8 @@ class ProfileRepository(private val context: Context) {
             }
             saveChains(pruned)
         }
+        // Audit (#9): after the lock is released.
+        clearStaleSelection(removedIds)
     }
 
     /** Per-subscription results of a [refreshAll] run. */
@@ -1344,12 +1565,20 @@ class ProfileRepository(private val context: Context) {
             .filter { it.autoUpdate && !it.isGroup }
             .filter { !onlyDue || SubscriptionSchedule.isDue(it, globalHours, now) }
         val fetched = subs.map { it to fetchSubscription(it) }
-        synchronized(fileLock) {
+        // Audit (#3): the fresh link set of EVERY subscription, so a
+        // link still served by another sub is never deleted by this
+        // sub's replace-merge just because of processing order.
+        val freshLinksBySub: Map<String, Set<String>> = fetched.mapNotNull { (sub, result) ->
+            (result as? FetchResult.Ok)?.let { sub.id to it.profiles.map { pr -> pr.link }.toSet() }
+        }.toMap()
+        var removedIds = emptySet<String>()
+        val result = synchronized(fileLock) {
             var added = 0
             val existing = loadProfiles()
             val existingLinks = existing.map { it.link }.toHashSet()
             val blocked = loadDeletedLinkIds()
-            val byLink = existing.associateBy { it.link }
+            // Audit (#8): canonical profile wins the lookup.
+            val byLink = canonicalByLink(existing)
             val merged = existing.toMutableList()
             val mergedLinks = merged.map { it.link }.toMutableSet()
             // 1.0.1.18 (M3): the subscriptions list is re-read under
@@ -1370,8 +1599,14 @@ class ProfileRepository(private val context: Context) {
                 // 1.0.20: keep user duplicates of links the panel
                 // still serves (same rule as refreshOne).
                 val freshLinksAll = result.profiles.map { it.link }.toSet()
+                // Audit (#3): keep a profile whose link is still
+                // served by ANOTHER subscription's fresh set, even
+                // when this sub dropped it.
+                val otherSubsLinks = freshLinksBySub
+                    .filterKeys { it != sub.id }.values.flatten().toSet()
                 merged.removeAll {
                     it.subscriptionId == sub.id &&
+                        it.link !in otherSubsLinks &&
                         !(it.link in freshLinksAll && it.id != Profile.idFor(it.link))
                 }
                 mergedLinks.retainAll(merged.map { it.link }.toSet())
@@ -1406,11 +1641,15 @@ class ProfileRepository(private val context: Context) {
             // refresh's order churn alone does not force a write.
             // 1.0.20: two different links sharing one hash id would
             // merge downstream — suffix the later one's id.
-            val seenIds = HashSet<String>()
-            val mergedFixed = merged.map { pr ->
-                if (seenIds.add(pr.id)) pr
-                else pr.copy(id = freshIdFor(pr.link, merged))
+            // Audit (#6): freshIdFor must consult the ids already
+            // fixed in this pass, not the original merged list.
+            val mergedFixed = mutableListOf<Profile>()
+            for (pr in merged) {
+                mergedFixed += if (mergedFixed.none { it.id == pr.id }) pr
+                else pr.copy(id = freshIdFor(pr.link, mergedFixed))
             }
+            removedIds = existing.map { it.id }.toSet() -
+                mergedFixed.map { it.id }.toSet()
             val changed = mergedFixed.map { it.id to it }.toMap() !=
                 existing.map { it.id to it }.toMap()
             if (changed) saveProfiles(mergedFixed)
@@ -1442,8 +1681,11 @@ class ProfileRepository(private val context: Context) {
                     }
                 })
             }
-            return RefreshAllResult(added, fetched.associate { it.first.id to it.second })
+            RefreshAllResult(added, fetched.associate { it.first.id to it.second })
         }
+        // Audit (#9).
+        clearStaleSelection(removedIds)
+        return result
     }
 
     /** Refresh every due subscription, sequentially (1.0.9, ZedSecure

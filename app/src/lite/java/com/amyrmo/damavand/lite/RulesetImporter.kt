@@ -54,14 +54,29 @@ object RulesetImporter {
     )
 
     sealed interface ImportResult {
-        data class Imported(val added: Int, val profileTargets: Int, val unknownTargets: Int = 0) : ImportResult
+        // Audit (#60): added == 0 on a re-import is not a fresh
+        // import — alreadyPresent tells the UI nothing new arrived.
+        // Audit (#20): dropped is how many entries were dropped
+        // because no RoutingRule can express them (port/process/
+        // network/protocol-only items).
+        data class Imported(
+            val added: Int,
+            val profileTargets: Int,
+            val unknownTargets: Int = 0,
+            val alreadyPresent: Boolean = false,
+            val dropped: Int = 0,
+        ) : ImportResult
         data object Failed : ImportResult
         data object Empty : ImportResult
     }
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    // Audit (#63): parse() is public and unguarded — cap it at
+    // 10 MB like the fetch path, or a large string OOMs before
+    // parsing fails.
     fun parse(text: String): List<RulesetItem>? {
+        if (text.length > 10 * 1024 * 1024) return null
         return try {
             json.decodeFromString<List<RulesetItem>>(text.trim())
         } catch (_: Exception) {
@@ -77,35 +92,62 @@ object RulesetImporter {
     fun toRules(
         items: List<RulesetItem>,
         profileNames: Set<String>,
-    ): Triple<List<RoutingRule>, Int, Int> {
+    ): Triple<List<RoutingRule>, Int, Int> = toRulesDetailed(items, profileNames).let {
+        Triple(it.rules, it.profileTargets, it.unknownTargets)
+    }
+
+    data class ToRulesResult(
+        val rules: List<RoutingRule>,
+        val profileTargets: Int,
+        val unknownTargets: Int,
+        // Audit (#20): entries dropped because no RoutingRule can
+        // express them (port/process/network/protocol-only items).
+        val dropped: Int,
+    )
+
+    fun toRulesDetailed(
+        items: List<RulesetItem>,
+        profileNames: Set<String>,
+    ): ToRulesResult {
         val out = ArrayList<RoutingRule>()
         var profileTargets = 0
         var unknownTargets = 0
+        var dropped = 0
         for (item in items) {
             val entries = (item.domain.orEmpty() + item.ip.orEmpty())
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-            if (entries.isEmpty()) continue
+            // Audit (#19): imported entries are validated like the
+            // dialog's — an invalid one is dropped, not persisted.
+            val validEntries = entries.filter { isValidRoutingPattern(it) }
+            dropped += entries.size - validEntries.size
+            if (validEntries.isEmpty()) {
+                // Audit (#20): an item with no expressible entries
+                // (port-only, process-only, or all-invalid) counts as
+                // dropped, not as an empty file.
+                if (item.process.orEmpty().isNotEmpty() || item.port != null ||
+                    item.network != null || item.protocol.orEmpty().isNotEmpty() ||
+                    entries.isNotEmpty()
+                ) dropped++
+                continue
+            }
             val tag = item.outboundTag.trim()
             val action = when (tag.lowercase()) {
                 "proxy", "direct", "block" -> tag.lowercase()
-                else -> {
-                    // A profile name (or anything else) cannot be a
-                    // routing target here — it rides the proxy. A
-                    // known profile name is counted so the UI can say
-                    // how many rules lost their specific target.
-                    // 1.0.20: an UNKNOWN tag (typo, not built-in, not
-                    // a known profile) used to be remapped to proxy
-                    // silently — count it separately so the user is
-                    // told the target was dropped.
-                    if (tag.isNotEmpty() && tag in profileNames) profileTargets++
-                    else if (tag.isNotEmpty()) unknownTargets++
-                    "proxy"
-                }
+                else -> "proxy"
             }
             val name = item.remarks?.trim().orEmpty()
-                .ifEmpty { entries.first() }
-            for (entry in entries) {
+                .ifEmpty { validEntries.first() }
+            for (entry in validEntries) {
+                // Audit (#18): counters are per RULE, not per item —
+                // an item with 50 entries used to count as 1.
+                // Audit (#62): an explicitly empty tag is an unknown
+                // target too, not a silent remap to proxy.
+                when {
+                    tag.lowercase() in setOf("proxy", "direct", "block") -> {}
+                    tag.isNotEmpty() && tag in profileNames -> profileTargets++
+                    else -> unknownTargets++
+                }
                 out.add(
                     RoutingRule(
                         id = "rule-" + UUID.randomUUID().toString(),
@@ -113,12 +155,15 @@ object RulesetImporter {
                         pattern = entry,
                         action = action,
                         enabled = item.enabled,
-                        locked = item.locked ?: false,
+                        // Audit (#61): a remote ruleset must not plant
+                        // rules the user cannot delete or edit — locked
+                        // is never imported as true.
+                        locked = false,
                     )
                 )
             }
         }
-        return Triple(out, profileTargets, unknownTargets)
+        return ToRulesResult(out, profileTargets, unknownTargets, dropped)
     }
 
     /**
@@ -137,11 +182,14 @@ object RulesetImporter {
         proxyEnabled: Boolean,
         proxyPort: Int,
     ): ImportResult {
+        // Audit (#21): socksPortNow()+1 can be 65536, which
+        // InetSocketAddress rejects — validate before constructing.
+        val safeProxyPort = proxyPort.takeIf { it in 1..65535 }
         val body = fetchBody(context, url, null)
-            ?: if (vpnConnected && proxyEnabled) {
+            ?: if (vpnConnected && proxyEnabled && safeProxyPort != null) {
                 fetchBody(
                     context, url,
-                    Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort)),
+                    Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", safeProxyPort)),
                 )
             } else {
                 null
@@ -149,10 +197,23 @@ object RulesetImporter {
             ?: return ImportResult.Failed
         val items = parse(body) ?: return ImportResult.Failed
         if (items.isEmpty()) return ImportResult.Empty
-        val (rules, profileTargets, unknownTargets) = toRules(items, profileNames)
-        if (rules.isEmpty()) return ImportResult.Empty
-        val added = store.addRules(rules)
-        return ImportResult.Imported(added, profileTargets, unknownTargets)
+        val converted = toRulesDetailed(items, profileNames)
+        // Audit (#20): a ruleset whose entries were all dropped is
+        // reported as an import with dropped > 0, not as Empty —
+        // the user must know the port blocks never landed.
+        if (converted.rules.isEmpty()) {
+            if (converted.dropped > 0) {
+                return ImportResult.Imported(0, 0, converted.unknownTargets, alreadyPresent = false, dropped = converted.dropped)
+            }
+            return ImportResult.Empty
+        }
+        val added = store.addRules(converted.rules)
+        return ImportResult.Imported(
+            added, converted.profileTargets, converted.unknownTargets,
+            // Audit (#60): a re-import that dedupes everything.
+            alreadyPresent = added == 0,
+            dropped = converted.dropped,
+        )
     }
 
     private fun fetchBody(
@@ -161,8 +222,10 @@ object RulesetImporter {
         proxy: Proxy?,
     ): String? {
         return when (
+            // Audit (#29): an overall deadline for the whole fetch.
             val outcome = HttpFetch.openConnectionDetailed(
                 context, url, 10_000, 10_000, "Damavand", proxy,
+                deadlineMs = 120_000L,
             )
         ) {
             is HttpFetch.Outcome.Ok -> try {

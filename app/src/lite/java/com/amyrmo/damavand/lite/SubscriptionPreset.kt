@@ -44,7 +44,7 @@ data class SubscriptionPreset(
 }
 
 internal object SubscriptionPresets {
-    private val URL_SCHEMES = setOf("vless", "trojan", "ss", "hysteria2", "hy2", "tuic")
+    private val URL_SCHEMES = setOf("vless", "trojan", "ss", "hysteria2", "hy2", "tuic", "masque")
     private val MASK_ONLY_SCHEMES = setOf("wireguard", "wg", "socks", "socks5", "http", "https")
     private val TLS_SCHEMES = setOf("hysteria2", "hy2", "tuic", "trojan")
     private val HOST_HEADER_NETWORKS = setOf("ws", "httpupgrade", "xhttp", "splithttp", "h2", "http")
@@ -65,7 +65,11 @@ internal object SubscriptionPresets {
     /** Decode a base64 ss:// userinfo (method:password@host:port). */
     private fun decodeSsUserinfo(authority: String): String? {
         return try {
-            val clean = authority.replace('-', '+').replace('_', '/')
+            // Audit: strip whitespace and percent-escapes (%3D padding,
+            // as some panels emit) before the strict base64 decode, or
+            // the whole preset was skipped for those SS links.
+            val clean = XrayConfig.percentDecode(authority.trim().replace(Regex("\\s"), ""))
+                .replace('-', '+').replace('_', '/')
             val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
             String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
         } catch (_: Exception) {
@@ -83,7 +87,7 @@ internal object SubscriptionPresets {
         val body = link.substringBefore('#')
         val base = body.substringBefore('?')
         val query = body.substringAfter('?', "").split('&')
-            .filter { it.isNotEmpty() && it.substringBefore('=') != key }
+            .filter { it.isNotEmpty() && it.substringBefore('=').lowercase() != key.lowercase() }
         val parts = if (value == null) query else query + "$key=${encode(value)}"
         return base + (if (parts.isEmpty()) "" else "?" + parts.joinToString("&")) + fragment
     }
@@ -91,6 +95,7 @@ internal object SubscriptionPresets {
     internal fun autoAlpn(network: String?): String? = when (network?.lowercase()) {
         "ws", "httpupgrade" -> "http/1.1"
         "xhttp", "splithttp" -> "h2,http/1.1"
+        "grpc" -> "h2"
         else -> null
     }
 
@@ -98,8 +103,13 @@ internal object SubscriptionPresets {
         val fragment = link.substringAfter('#', "").let { if ('#' in link) "#$it" else "" }
         val body = link.substringBefore('#')
         val afterScheme = body.substringAfter("://")
-        val authorityEnd = afterScheme.indexOfFirst { it == '/' || it == '?' }
-            .let { if (it < 0) afterScheme.length else it }
+        // Audit: a password may hold a literal '/' or '?', so the
+        // authority ends at the first '/' or '?' AFTER the last '@'
+        // (the userinfo separator), not the first one in the string.
+        val userEnd = afterScheme.lastIndexOf('@')
+        val authorityEnd = afterScheme.indexOfAny(
+            charArrayOf('/', '?'), startIndex = if (userEnd < 0) 0 else userEnd + 1
+        ).let { if (it < 0) afterScheme.length else it }
         val authority = afterScheme.substring(0, authorityEnd)
         val tail = afterScheme.substring(authorityEnd)
         val path = tail.substringBefore('?')
@@ -112,17 +122,22 @@ internal object SubscriptionPresets {
         if (scheme == "ss" && authority.lastIndexOf('@') < 0) {
             val decoded = decodeSsUserinfo(authority) ?: return link
             if ('@' !in decoded) return link
-            // Percent-encode the password so a '/' or '?' inside it
-            // cannot break the authority parse of the plain form.
             // Split on the LAST '@': a password may itself contain
-            // '@', and only the final one separates host:port.
+            // '@', and only the final one separates host:port. The
+            // password is left RAW here: parseSs's base64 branch takes
+            // the decoded userinfo verbatim (no percentDecode), so a
+            // percent-encoded password would be stored encoded and
+            // sent to the server wrong. The authorityEnd fix above
+            // keeps a '/' or '?' inside the password from breaking
+            // the plain-form parse.
             val userPart = decoded.substringBeforeLast('@')
-            val passEncoded = userPart.substringBefore(':') + ":" +
-                encode(userPart.substringAfter(':', ""))
-            val plain = "$passEncoded@${decoded.substringAfterLast('@')}"
+            val plain = "$userPart@${decoded.substringAfterLast('@')}"
             val rewritten = rewriteUrl(scheme, "ss://$plain$tail", preset)
             val after2 = rewritten.substringAfter("://")
-            val end2 = after2.indexOfFirst { it == '/' || it == '?' }.let { if (it < 0) after2.length else it }
+            val userEnd2 = after2.lastIndexOf('@')
+            val end2 = after2.indexOfAny(
+                charArrayOf('/', '?'), startIndex = if (userEnd2 < 0) 0 else userEnd2 + 1
+            ).let { if (it < 0) after2.length else it }
             val auth2 = after2.substring(0, end2)
             val tail2 = after2.substring(end2)
             return "ss://" + encodeSsUserinfo(auth2) + tail2 + fragment
@@ -133,13 +148,16 @@ internal object SubscriptionPresets {
         val (host, port) = splitHostPort(hostPort)
 
         val query = rawQuery.split('&').filter { it.isNotEmpty() }.map { part ->
-            part.substringBefore('=') to part.substringAfter('=', "")
+            part.substringBefore('=').lowercase() to part.substringAfter('=', "")
         }.toMutableList()
-        fun value(key: String): String? = query.firstOrNull { it.first == key }?.second?.let { decode(it) }
+        // Audit: value() takes the LAST duplicate (parseQuery's toMap
+        // keeps the last), and set() replaces ALL duplicates, or the
+        // preset value landed in an ignored first slot.
+        fun value(key: String): String? = query.lastOrNull { it.first == key }?.second?.let { decode(it) }
         fun set(key: String, raw: String) {
             val encoded = encode(raw)
-            val index = query.indexOfFirst { it.first == key }
-            if (index >= 0) query[index] = key to encoded else query += key to encoded
+            query.removeAll { it.first == key }
+            query += key to encoded
         }
         fun remove(key: String) {
             query.removeAll { it.first == key }
@@ -172,7 +190,12 @@ internal object SubscriptionPresets {
                 alpn.isNotEmpty() -> set("alpn", alpn)
             }
             val ech = preset.echConfigList.trim()
-            if (ech.isNotEmpty()) {
+            // Audit: ECH is never emitted for the Rust core
+            // (XrayConfig gates echConfigList on !RUST_CORE) nor on
+            // Reality links, so writing ech= only misleads.
+            val echApplicable = !XrayConfig.RUST_CORE &&
+                value("security")?.lowercase() != "reality"
+            if (ech.isNotEmpty() && echApplicable) {
                 set("ech", ech)
                 if (preset.finalMask.isBlank()) remove("fm")
                 if (preset.cipherSuites.isBlank()) remove("cs")
@@ -215,7 +238,7 @@ internal object SubscriptionPresets {
         if (address.isNotEmpty() && address != oldHost && text("net")?.lowercase() in CDN_NETWORKS) {
             updates["add"] = address
             val domain = oldHost.any { it.isLetter() } && ':' !in oldHost
-            if (domain && text("tls")?.lowercase() == "tls" && text("sni").isNullOrBlank()) {
+            if (domain && text("tls")?.lowercase() in setOf("tls", "true") && text("sni").isNullOrBlank()) {
                 updates["sni"] = oldHost
             }
             if (domain && text("net")?.lowercase() in HOST_HEADER_NETWORKS &&
@@ -229,7 +252,9 @@ internal object SubscriptionPresets {
                 autoAlpn(text("net"))?.let { updates["alpn"] = it }
             alpn.isNotEmpty() -> updates["alpn"] = alpn
         }
-        val ech = preset.echConfigList.trim()
+        // Audit: ECH is never emitted for the Rust core — do not
+            // write it into the link.
+        val ech = if (XrayConfig.RUST_CORE) "" else preset.echConfigList.trim()
         // 1.0.20: the old code wrote "fm": "" / "cs": "" instead of
         // removing the keys — a downstream parser may treat an
         // empty-string value as present-but-broken.

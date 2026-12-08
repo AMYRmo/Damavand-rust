@@ -23,8 +23,17 @@ fun isValidRoutingPattern(raw: String): Boolean {
     if (pattern.isEmpty() || pattern.any { it.isWhitespace() }) return false
     val colon = pattern.indexOf(':')
     if (colon < 0) {
-        return pattern.all { it.isLetterOrDigit() || it in ".-" } && pattern.contains('.')
-            || pattern.all { it.isDigit() || it == '.' }
+        // Audit (#16): a bare pattern must be a real domain or IP —
+        // '.', '..', '999.999.999.999' and '1..2' all passed before.
+        if (pattern.all { it.isDigit() || it == '.' }) return isValidIpv4(pattern)
+        if (!pattern.all { it.isLetterOrDigit() || it in ".-*_" }) return false
+        if (!pattern.contains('.')) return false
+        if (pattern.startsWith('.') || pattern.endsWith('.') || ".." in pattern) return false
+        return pattern.split('.').all { label ->
+            label.isNotEmpty() && label.length <= 63 &&
+                label.all { it.isLetterOrDigit() || it == '-' || it == '*' } &&
+                !label.startsWith('-') && !label.endsWith('-')
+        }
     }
     val prefix = pattern.substring(0, colon)
     val rest = pattern.substring(colon + 1)
@@ -34,8 +43,47 @@ fun isValidRoutingPattern(raw: String): Boolean {
             "geosite", "geoip", "ip", "ext", "regexp", "port", "source"
         )
     ) return false
-    if (prefix == "regexp") return runCatching { Regex(rest); true }.getOrDefault(false)
-    return true
+    return when (prefix) {
+        // Audit (#16): the prefixed branch accepted any non-empty
+        // rest, so port:abc / ip:999.999.999.999 / domain:!!! were
+        // emitted as domain rules that can never match.
+        "domain", "full" -> isValidRoutingPattern(rest)
+        "domain-keyword", "domain-suffix" -> rest.all { it.isLetterOrDigit() || it in ".-*_" } &&
+            rest.isNotEmpty() && !rest.startsWith('.') && !rest.endsWith('.') && ".." !in rest
+        "geosite", "geoip" -> rest.all { it.isLetterOrDigit() || it in "-_" } && rest.isNotEmpty()
+        "ip" -> isValidIpv4(rest) || isValidCidr(rest)
+        "port" -> rest.split(',').all { part ->
+            val range = part.split('-')
+            when (range.size) {
+                1 -> range[0].toIntOrNull() in 1..65535
+                2 -> range[0].toIntOrNull() in 1..65535 &&
+                    range[1].toIntOrNull() in 1..65535 &&
+                    (range[0].toInt() <= range[1].toInt())
+                else -> false
+            }
+        }
+        "source" -> isValidIpv4(rest) || isValidCidr(rest)
+        "ext" -> rest.isNotEmpty() && !rest.contains(':')
+        // The core uses Go RE2, not Java Regex: reject lookahead,
+        // lookbehind and backreferences at validation time, or a
+        // Java-valid pattern fails at core start.
+        "regexp" -> runCatching { Regex(rest); true }.getOrDefault(false) &&
+            !Regex("\\(\\?<?[=!]|\\[1-9]").containsMatchIn(rest)
+        else -> false
+    }
+}
+
+private fun isValidIpv4(value: String): Boolean {
+    val parts = value.split('.')
+    if (parts.size != 4) return false
+    return parts.all { it.toIntOrNull() in 0..255 && it == it.toInt().toString() }
+}
+
+private fun isValidCidr(value: String): Boolean {
+    val parts = value.split('/')
+    if (parts.size != 2) return false
+    val prefix = parts[1].toIntOrNull() ?: return false
+    return isValidIpv4(parts[0]) && prefix in 0..32
 }
 
 class RoutingStore(private val context: Context) {
@@ -98,37 +146,56 @@ class RoutingStore(private val context: Context) {
         }
     }
 
-    fun saveRouting(config: RoutingConfig) {
-        try {
+    fun saveRouting(config: RoutingConfig): Boolean {
+        if (isCorrupt(routingFile)) return false
+        return try {
             atomicWrite(routingFile, json.encodeToString(config))
+            true
         } catch (_: Exception) {
+            false
         }
     }
 
-    fun setRoutingMode(mode: String) {
+    // Audit (#56): only the documented modes are stored; a bad
+    // value from a crafted backup used to persist silently.
+    fun setRoutingMode(mode: String): Boolean {
+        if (mode !in setOf("global", "bypass_lan", "bypass_ir", "bypass_lan_ir", "custom")) return false
         synchronized(fileLock) {
-            saveRouting(loadRouting().copy(mode = mode))
+            return saveRouting(loadRouting().copy(mode = mode))
         }
     }
 
-    fun addRule(rule: RoutingRule) {
-        synchronized(fileLock) {
-            val config = loadRouting()
-            saveRouting(config.copy(rules = config.rules + rule))
-        }
-    }
-
-    fun updateRule(updated: RoutingRule) {
-        synchronized(fileLock) {
-            val config = loadRouting()
-            saveRouting(config.copy(rules = config.rules.map { if (it.id == updated.id) updated else it }))
-        }
-    }
-
-    fun deleteRule(id: String) {
+    // Audit (#17): addRule validates the pattern/action and the id,
+    // and update/delete on an unknown id report failure instead of
+    // silently rewriting an unchanged file.
+    fun addRule(rule: RoutingRule): Boolean {
+        if (rule.id.isBlank() || rule.pattern.isBlank() ||
+            !isValidRoutingPattern(rule.pattern) ||
+            rule.action !in setOf("proxy", "direct", "block")
+        ) return false
         synchronized(fileLock) {
             val config = loadRouting()
-            saveRouting(config.copy(rules = config.rules.filter { it.id != id }))
+            if (config.rules.any { it.id == rule.id }) return false
+            return saveRouting(config.copy(rules = config.rules + rule))
+        }
+    }
+
+    fun updateRule(updated: RoutingRule): Boolean {
+        if (updated.pattern.isBlank() || !isValidRoutingPattern(updated.pattern) ||
+            updated.action !in setOf("proxy", "direct", "block")
+        ) return false
+        synchronized(fileLock) {
+            val config = loadRouting()
+            if (config.rules.none { it.id == updated.id }) return false
+            return saveRouting(config.copy(rules = config.rules.map { if (it.id == updated.id) updated else it }))
+        }
+    }
+
+    fun deleteRule(id: String): Boolean {
+        synchronized(fileLock) {
+            val config = loadRouting()
+            if (config.rules.none { it.id == id }) return false
+            return saveRouting(config.copy(rules = config.rules.filter { it.id != id }))
         }
     }
 
@@ -145,13 +212,41 @@ class RoutingStore(private val context: Context) {
             val to = list.indexOfFirst { it.id == toId }
             if (from < 0 || to < 0 || from == to) return
             val rule = list.removeAt(from)
-            // 1.0.20: after removeAt, indices above `from` shift down
-            // one — inserting at the original `to` landed a downward
-            // drag AFTER its target, contradicting the docstring.
-            list.add(if (from < to) to - 1 else to, rule)
+            // Audit (#54): after removeAt the target index IS the
+            // drop position — inserting at to - 1 made an adjacent
+            // downward drag (to == from + 1) a no-op.
+            list.add(to, rule)
             saveRouting(config.copy(rules = list))
         }
     }
+
+    /**
+     * Move the rule with [fromId] to the end of the list (audit
+     * UI #65): moveRule inserts BEFORE a target, so it cannot
+     * express a drag onto the very last slot — the UI calls this
+     * when the dragged row has no following rule. No-op when the
+     * rule is already last or unknown.
+     */
+    fun moveRuleToEnd(fromId: String) {
+        synchronized(fileLock) {
+            val config = loadRouting()
+            val list = config.rules.toMutableList()
+            val from = list.indexOfFirst { it.id == fromId }
+            if (from < 0 || from == list.lastIndex) return
+            val rule = list.removeAt(from)
+            list.add(rule)
+            saveRouting(config.copy(rules = list))
+        }
+    }
+
+    /**
+     * Dedupe key for a routing pattern (audit UI #210): domains
+     * match case-insensitively, so `Example.com` and `example.com`
+     * are the same rule. `regexp:` patterns keep their case —
+     * case changes what the regex matches.
+     */
+    private fun dedupePattern(pattern: String): String =
+        if (pattern.startsWith("regexp:")) pattern else pattern.lowercase()
 
     /**
      * Append rules from a ruleset import (1.0.6, PattNG P76):
@@ -163,12 +258,24 @@ class RoutingStore(private val context: Context) {
     fun addRules(rules: List<RoutingRule>): Int {
         synchronized(fileLock) {
             val config = loadRouting()
-            val existing = config.rules.map { Triple(it.name, it.pattern, it.action) }.toSet()
-            // 1.0.16 (audit UI-1): dedupe WITHIN the batch too — two
-            // identical pasted rules used to keep their identical ids
-            // and crash the Routing screen on a duplicate Compose key.
-            val fresh = rules.filter { Triple(it.name, it.pattern, it.action) !in existing }
-                .distinctBy { Triple(it.name, it.pattern, it.action) }
+            // Audit (#53 + UI #210): dedupe by ID too — two rules
+            // with the same id but different triples, or the same
+            // pattern+action under a different name, both used to be
+            // kept. The pattern is compared case-insensitively
+            // (domains match case-insensitively), except for regexp:
+            // patterns, where case changes the match.
+            val existing = config.rules.map {
+                Triple(it.name, dedupePattern(it.pattern), it.action)
+            }.toSet()
+            val existingIds = config.rules.map { it.id }.toSet()
+            // Audit (#17/#19): only valid rules are persisted.
+            val fresh = rules
+                .filter { it.id.isNotBlank() && it.id !in existingIds }
+                .distinctBy { it.id }
+                .filter { Triple(it.name, dedupePattern(it.pattern), it.action) !in existing }
+                .distinctBy { Triple(it.name, dedupePattern(it.pattern), it.action) }
+                .filter { it.pattern.isNotBlank() && isValidRoutingPattern(it.pattern) &&
+                    it.action in setOf("proxy", "direct", "block") }
             if (fresh.isEmpty()) return 0
             saveRouting(config.copy(rules = config.rules + fresh))
             return fresh.size
@@ -187,32 +294,39 @@ class RoutingStore(private val context: Context) {
         }
     }
 
-    fun savePerApp(config: PerAppConfig) {
-        try {
+    fun savePerApp(config: PerAppConfig): Boolean {
+        if (isCorrupt(perAppFile)) return false
+        return try {
             atomicWrite(perAppFile, json.encodeToString(config))
+            true
         } catch (_: Exception) {
+            false
         }
     }
 
-    fun setPerAppMode(mode: String) {
+    // Audit (#56): only the documented per-app modes are stored.
+    fun setPerAppMode(mode: String): Boolean {
+        if (mode !in setOf("off", "bypass", "allow_only")) return false
         synchronized(fileLock) {
-            savePerApp(loadPerApp().copy(mode = mode))
+            return savePerApp(loadPerApp().copy(mode = mode))
         }
     }
 
-    fun togglePerAppPackage(packageName: String) {
+    // Audit (#59): a blank package name polluted the per-app list.
+    fun togglePerAppPackage(packageName: String): Boolean {
+        if (packageName.isBlank()) return false
         synchronized(fileLock) {
             val config = loadPerApp()
             val pkgs = config.packages.toMutableSet()
             if (packageName in pkgs) pkgs.remove(packageName) else pkgs.add(packageName)
-            savePerApp(config.copy(packages = pkgs))
+            return savePerApp(config.copy(packages = pkgs))
         }
     }
 
     /** Replace the whole per-app package set (1.0.5: bulk actions). */
-    fun setPerAppPackages(packages: Set<String>) {
+    fun setPerAppPackages(packages: Set<String>): Boolean {
         synchronized(fileLock) {
-            savePerApp(loadPerApp().copy(packages = packages))
+            return savePerApp(loadPerApp().copy(packages = packages.filter { it.isNotBlank() }.toSet()))
         }
     }
 
@@ -237,11 +351,23 @@ class RoutingStore(private val context: Context) {
      * preserved under a .corrupt-<time> name instead of silently
      * returning the default, or the next save wipes the data for good.
      */
+    // Audit (#2 shape): a corrupt routing/per-app/usage file loads
+    // as the empty default and the next save would wipe it — mark
+    // the file corrupt and refuse saves until it is replaced.
+    private val corruptFiles =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun isCorrupt(file: File): Boolean = file.name in corruptFiles
+
     private fun preserveCorrupt(file: File) {
+        corruptFiles += file.name
         runCatching {
+            // Audit (#57): nanoTime in the name — two corrupt loads
+            // in the same millisecond overwrote each other's snapshot.
             val bad = File(
                 file.parent,
-                file.name + ".corrupt-" + System.currentTimeMillis(),
+                file.name + ".corrupt-" + System.currentTimeMillis() +
+                    "-" + System.nanoTime(),
             )
             file.renameTo(bad)
         }
@@ -250,16 +376,26 @@ class RoutingStore(private val context: Context) {
     private fun todayKey(): String = java.time.LocalDate.now().toString()
 
     private fun pruneDays(days: Map<String, Map<String, Long>>): Map<String, Map<String, Long>> {
-        val cutoff = java.time.LocalDate.now()
-            .minusDays((USAGE_RETENTION_DAYS - 1).toLong()).toString()
-        // Day keys are ISO dates, so lexicographic compare is chronological.
-        return days.filterKeys { it >= cutoff }
+        val today = java.time.LocalDate.now()
+        val cutoff = today.minusDays((USAGE_RETENTION_DAYS - 1).toLong())
+        // Audit (#58): lexicographic compare kept malformed keys
+        // ('tomorrow', '2026-13-99' sort after any cutoff) and
+        // future-dated keys forever — parse and bound both ends.
+        return days.filterKeys { key ->
+            val date = runCatching { java.time.LocalDate.parse(key) }.getOrNull() ?: return@filterKeys false
+            date in cutoff..today
+        }
     }
 
-    private fun saveUsageDays(days: Map<String, Map<String, Long>>) {
-        try {
+    // Audit (#55): a failed usage write is no longer swallowed —
+    // callers get false instead of a silent revert.
+    private fun saveUsageDays(days: Map<String, Map<String, Long>>): Boolean {
+        if (isCorrupt(usageFile)) return false
+        return try {
             atomicWrite(usageFile, json.encodeToString(days))
+            true
         } catch (_: Exception) {
+            false
         }
     }
 
@@ -314,11 +450,13 @@ class RoutingStore(private val context: Context) {
     }
 
     /** 3.2.30: wipe ALL recorded usage (the Stats reset button). */
-    fun clearUsage() {
+    // Audit (#59): a failed reset used to report success in the UI.
+    fun clearUsage(): Boolean {
         synchronized(fileLock) {
-            try {
-                if (usageFile.exists()) usageFile.delete()
+            return try {
+                if (!usageFile.exists()) true else usageFile.delete()
             } catch (_: Exception) {
+                false
             }
         }
     }

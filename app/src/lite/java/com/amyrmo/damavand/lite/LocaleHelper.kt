@@ -24,7 +24,10 @@ object LocaleHelper {
         // "auto" follows the PHONE language. Not Locale.getDefault():
         // wrap() overwrites that with the last forced choice, so going
         // back to Auto kept the old language until the process died.
-        val system = Resources.getSystem().configuration.locales[0]
+        // Audit (#94): an empty locale list used to throw here.
+        val locales = Resources.getSystem().configuration.locales
+        if (locales.size() == 0) return "en"
+        val system = locales[0]
         return if (system.language == "fa") "fa" else "en"
     }
 
@@ -47,8 +50,15 @@ object LocaleHelper {
      * application context, so they followed the system language.
      */
     fun localized(base: Context): Context {
+        // Audit (#93): in a process started without an Activity
+        // (boot, tile, service), the stored choice was ignored and
+        // the system language was cached for the process lifetime.
+        // LiteApp already loaded the stored choice once at process
+        // start — consult it first.
         val language = currentLanguage
-            ?: resolveLanguage(storedLanguage(base)).also { currentLanguage = it }
+            ?: resolveLanguage(
+                if (LiteApp.startupLoaded) LiteApp.startupLanguage else storedLanguage(base)
+            ).also { currentLanguage = it }
         // 1.0.20: the cached Context went stale after a font-scale /
         // night-mode change (service/notification strings kept the old
         // configuration) — build a fresh one each call; it is cheap.

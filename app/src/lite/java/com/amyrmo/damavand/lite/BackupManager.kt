@@ -23,18 +23,31 @@ object BackupManager {
     // export. Callers already run on IO.
     suspend fun exportJson(context: Context): String {
         val filesDir = context.filesDir
+        // Audit (#47): the whole snapshot — settings reads AND file
+        // reads — runs under FILE_LOCK, so a profile deleted or a
+        // selection changed mid-export cannot ship a backup whose
+        // settings reference a profile that is not in profiles.json.
+        return synchronized(ProfileRepository.FILE_LOCK) {
+            exportLocked(context, filesDir)
+        }
+    }
+
+    private suspend fun exportLocked(context: Context, filesDir: File): String {
         // 1.0.20: an unparseable live file used to be silently
         // replaced with an empty array/object, so the export
         // "succeeded" with a backup that WIPES all data on restore.
         // Fail the export instead — a missing file is still empty.
+        // Audit (#48): reads are capped at 10 MB.
         fun read(name: String): JSONArray {
             val f = File(filesDir, name)
             if (!f.exists()) return JSONArray()
+            if (f.length() > 10 * 1024 * 1024L) throw java.io.IOException("backup file too large: $name")
             return JSONArray(f.readText())
         }
         fun readObj(name: String): JSONObject {
             val f = File(filesDir, name)
             if (!f.exists()) return JSONObject()
+            if (f.length() > 10 * 1024 * 1024L) throw java.io.IOException("backup file too large: $name")
             return JSONObject(f.readText())
         }
         val settings = JSONObject()
@@ -49,7 +62,6 @@ object BackupManager {
             runCatching { settings.put("sub_auto_update", store.subAutoUpdateNow()) }
             runCatching { settings.put("test_url", store.testUrlNow()) }
             runCatching { settings.put("dns_servers", store.dnsServersNow()) }
-            // 3.2.0: every new setting, so a restore is complete.
             runCatching { settings.put("socks_port", store.socksPort.first()) }
             runCatching { settings.put("socks_user", store.socksUser.first()) }
             runCatching { settings.put("socks_pass", store.socksPass.first()) }
@@ -82,39 +94,25 @@ object BackupManager {
             runCatching { settings.put("sub_auto_remove_invalid", store.subAutoRemoveInvalid.first()) }
             runCatching { settings.put("hev_loglevel", store.hevLogLevel.first()) }
             runCatching { settings.put("hev_rw_timeout", store.hevRwTimeout.first()) }
-            // 3.2.7: the theme + the balancer groups were missing —
-            // a restore used to lose both.
             runCatching { settings.put("theme_mode", store.themeMode.first()) }
-            // 1.0.1.18 (#87): the home design was the only setting
-            // missing from backups — a restore silently reset Portal
-            // back to Damavand.
             runCatching { settings.put("home_design", store.homeDesign.first()) }
             runCatching { settings.put("balancer_groups", JSONArray(store.balancerGroups.first().toList())) }
             runCatching { settings.put("double_column", store.doubleColumn.first()) }
-            // 3.2.8: the Auto group + tuning were missing too.
             runCatching { store.selectedGroup.first()?.let { settings.put("selected_group", it) } }
             runCatching { settings.put("auto_probe_url", store.autoProbeUrl.first()) }
             runCatching { settings.put("auto_check_seconds", store.autoCheckSeconds.first()) }
             runCatching { settings.put("auto_sweep_minutes", store.autoSweepMinutes.first()) }
             runCatching { settings.put("auto_switch_margin", store.autoSwitchMargin.first()) }
             runCatching { settings.put("auto_retry", store.autoRetry.first()) }
-            // 3.2.9: dynamic color, local proxy, HEV tun.
             runCatching { settings.put("dynamic_color", store.dynamicColor.first()) }
-            // 1.0.16 (audit DATA-3): the palette, the ads toggle and
-            // the subscription interval were missing — a restore reset
-            // the palette to red, re-enabled ads blocking and reset
-            // the interval to 12 h.
             runCatching { settings.put("accent_palette", store.accentPalette.first()) }
             runCatching { settings.put("block_ads", store.blockAds.first()) }
             runCatching { settings.put("sub_update_interval", store.subUpdateIntervalHours.first()) }
+            runCatching { settings.put("sub_refresh_actions_pending", store.subActionsPendingNow()) }
             runCatching { settings.put("local_proxy", store.localProxy.first()) }
             runCatching { settings.put("use_hev_tun", store.useHev.first()) }
             runCatching { settings.put("root_mode", store.rootMode.first()) }
             runCatching { settings.put("root_lan_share", store.rootLanShare.first()) }
-            // 1.0.1.2 (#87): the selected profile, Auto picks, the
-            // connection toggles and the Aether/IPv6/asset settings
-            // were missing — a restore silently changed what the app
-            // connects with and which profile boot/tile picks.
             runCatching { store.selectedProfileId.first()?.let { settings.put("selected_profile_id", it) } }
             runCatching { store.lastWinnerLink.first()?.let { settings.put("last_winner_link", it) } }
             runCatching { settings.put("auto_last_pick", store.autoLastPickRawNow()) }
@@ -131,49 +129,61 @@ object BackupManager {
             runCatching { settings.put("asset_geosite_url", store.assetGeositeUrl.first()) }
             runCatching { settings.put("asset_psiphon_url", store.assetPsiphonUrl.first()) }
         }
-        // 1.0.4 (C-2): the file reads run under the process-wide lock,
-        // or a concurrent refresh / ping save hands export a half-old,
-        // half-new snapshot.
-        return synchronized(ProfileRepository.FILE_LOCK) {
-            JSONObject()
-                .put("version", VERSION)
-                .put("profiles", read("profiles.json"))
-                .put("chains", read("chains.json"))
-                .put("subscriptions", read("subscriptions.json"))
-                .put("routing", readObj("routing.json"))
-                .put("perapp", readObj("perapp.json"))
-                .put("usage", readObj("usage.json"))
-                // 1.0.1.2 (#87): the deleted-links blocklist — without it
-                // a restore resurrects profiles the user deleted on the
-                // next subscription refresh.
-                .put("deleted_links", read("deleted-links.json"))
-                // 1.0.1.2 (#87): the Aether work dir (identity + configs)
-                // as base64, so Aether identities survive a restore.
-                .put("aether_files", aetherFiles(File(filesDir, "aether")))
-                .put("settings", settings)
-                .toString(2)
+        val (aether, aetherErrors) = aetherFiles(File(filesDir, "aether"))
+        val bundle = JSONObject()
+            .put("version", VERSION)
+            .put("profiles", read("profiles.json"))
+            .put("chains", read("chains.json"))
+            .put("subscriptions", read("subscriptions.json"))
+            .put("routing", readObj("routing.json"))
+            .put("perapp", readObj("perapp.json"))
+            .put("usage", readObj("usage.json"))
+            .put("deleted_links", read("deleted-links.json"))
+            .put("aether_files", aether)
+            // Audit (#1): an empty aether_files object is ambiguous —
+            // a backup taken before Aether was ever used exports {}.
+            // Record whether the export actually held Aether files, so
+            // import can tell "no Aether data" from "empty Aether set".
+            .put("aether_had_files", aether.length() > 0)
+            .put("settings", settings)
+        // Audit (#48): a failed Aether file read is recorded in the
+        // bundle instead of silently omitted — the 1.0.20 stale
+        // deletion would otherwise destroy that live identity on
+        // restore. Import ignores this key.
+        if (aetherErrors.isNotEmpty()) {
+            bundle.put("aether_read_errors", JSONArray(aetherErrors))
         }
+        bundle.toString(2)
     }
 
     /**
      * The Aether work dir as {relative path: base64}. Files over 1 MB
      * are skipped (downloaded Psiphon data is re-fetched on demand).
      */
-    private fun aetherFiles(dir: File): JSONObject {
+    /**
+     * The Aether work dir as {relative path: base64}. Files over 1 MB
+     * are skipped (downloaded Psiphon data is re-fetched on demand).
+     * Returns the object plus the relative paths that FAILED to read,
+     * so the export can record them instead of silently omitting an
+     * identity (audit #48).
+     */
+    private fun aetherFiles(dir: File): Pair<JSONObject, List<String>> {
         val out = JSONObject()
+        val errors = mutableListOf<String>()
         try {
-            if (!dir.isDirectory) return out
+            if (!dir.isDirectory) return out to errors
             dir.walkTopDown().filter { it.isFile }.forEach { f ->
                 try {
                     if (f.length() > 1_048_576L) return@forEach
                     val rel = f.relativeTo(dir).path.replace(File.separatorChar, '/')
                     out.put(rel, android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP))
                 } catch (_: Exception) {
+                    runCatching { errors += f.relativeTo(dir).path.replace(File.separatorChar, '/') }
                 }
             }
         } catch (_: Exception) {
         }
-        return out
+        return out to errors
     }
 
     /**
@@ -192,6 +202,7 @@ object BackupManager {
             "dynamic_color", "local_proxy", "use_hev_tun", "root_mode",
             "root_lan_share", "mux", "sniffing", "fragment",
             "ipv6_enabled", "prefer_ipv6", "block_ads",
+            "sub_refresh_actions_pending",
         )
         val strings = setOf(
             "test_url", "dns_servers", "socks_port", "socks_user", "socks_pass",
@@ -205,8 +216,6 @@ object BackupManager {
             "routing_mode", "perapp_mode", "selected_profile_id",
             "last_winner_link", "auto_last_pick", "accent_palette",
         )
-        // 1.0.16 (audit DATA-3): validateSettings had no int branch
-        // at all — sub_update_interval needs one.
         val ints = setOf("sub_update_interval")
         for (key in ints) {
             val v = settings.opt(key)
@@ -219,9 +228,6 @@ object BackupManager {
         }
         for (key in booleans) {
             val v = settings.opt(key)
-            // 1.0.4 (C-18): a JSON null used to pass validation and then
-            // throw in getBoolean mid-apply — after the data files were
-            // already swapped in. Null is not a value for a known key.
             if (v === JSONObject.NULL) {
                 throw IllegalArgumentException("setting $key is null")
             }
@@ -238,12 +244,148 @@ object BackupManager {
                 throw IllegalArgumentException("setting $key is not a string")
             }
         }
+        // Audit (#15): a JSON null for balancer_groups used to pass
+        // validation and then wipe every group on apply.
         val bg = settings.opt("balancer_groups")
-        if (bg != null && bg !== JSONObject.NULL && bg !is JSONArray) {
+        if (bg === JSONObject.NULL) {
+            throw IllegalArgumentException("balancer_groups is null")
+        }
+        if (bg != null && bg !is JSONArray) {
             throw IllegalArgumentException("balancer_groups is not an array")
         }
+        // Audit (#49): every element must be a string.
+        if (bg is JSONArray) {
+            for (i in 0 until bg.length()) {
+                if (bg.get(i) !is String) {
+                    throw IllegalArgumentException("balancer_groups element $i is not a string")
+                }
+            }
+        }
+        // Audit (#46): auto_last_pick may be a JSON object (not only
+        // a string holding one) — accept both forms.
         val picks = settings.opt("auto_last_pick")
         if (picks is String) JSONObject(picks) // throws when not an object
+        else if (picks != null && picks !== JSONObject.NULL && picks !is JSONObject) {
+            throw IllegalArgumentException("auto_last_pick is not an object")
+        } else if (picks === JSONObject.NULL) {
+            throw IllegalArgumentException("auto_last_pick is null")
+        }
+        // Audit (#50): type-only validation let invalid VALUES restore
+        // cleanly (bad ports, languages, modes). Reject them here, so
+        // the import fails before anything is written.
+        fun bad(key: String): Nothing =
+            throw IllegalArgumentException("setting $key has an invalid value")
+        settings.optString("language").takeIf { it.isNotEmpty() }?.let {
+            if (it !in setOf("auto", "fa", "en")) bad("language")
+        }
+        settings.optString("theme_mode").takeIf { it.isNotEmpty() }?.let {
+            if (it !in setOf("system", "dark", "light")) bad("theme_mode")
+        }
+        settings.optString("home_design").takeIf { it.isNotEmpty() }?.let {
+            if (it != HOME_DESIGN_DAMAVAND && it != HOME_DESIGN_PORTAL) bad("home_design")
+        }
+        settings.optString("routing_mode").takeIf { it.isNotEmpty() }?.let {
+            if (it !in setOf("global", "bypass_lan", "bypass_ir", "bypass_lan_ir", "custom")) bad("routing_mode")
+        }
+        settings.optString("perapp_mode").takeIf { it.isNotEmpty() }?.let {
+            if (it !in setOf("off", "bypass", "allow_only")) bad("perapp_mode")
+        }
+        settings.optString("socks_port").takeIf { it.isNotEmpty() }?.let {
+            if (it.toIntOrNull() !in 1..65535) bad("socks_port")
+        }
+        settings.optString("aether_listen_port").takeIf { it.isNotEmpty() }?.let {
+            if (it.toIntOrNull() !in 1..65535) bad("aether_listen_port")
+        }
+        settings.optString("mtu").takeIf { it.isNotEmpty() }?.let {
+            if (it.toIntOrNull() !in 576..9000) bad("mtu")
+        }
+        settings.optString("auto_check_seconds").takeIf { it.isNotEmpty() }?.let {
+            if (it.toIntOrNull() == null || it.toInt() < 0) bad("auto_check_seconds")
+        }
+        settings.optString("core_loglevel").takeIf { it.isNotEmpty() }?.let {
+            if (it.lowercase() !in setOf("error", "warning", "info", "debug", "none")) bad("core_loglevel")
+        }
+        settings.optString("hev_loglevel").takeIf { it.isNotEmpty() }?.let {
+            if (it.lowercase() !in setOf("error", "warning", "info", "debug", "none")) bad("hev_loglevel")
+        }
+        settings.optString("domain_strategy").takeIf { it.isNotEmpty() }?.let {
+            if (it !in setOf("AsIs", "IPIfNonMatch", "IPOnDemand")) bad("domain_strategy")
+        }
+    }
+
+    /**
+     * Audit (#11): schema validation of the data sections, before
+     * anything is written. A bundle whose profiles/routing hold
+     * wrong-typed elements used to stage verbatim and wipe the data
+     * on the next load. Throws on the first bad section.
+     */
+    private fun validateDataSections(bundle: JSONObject) {
+        fun bad(section: String): Nothing =
+            throw IllegalArgumentException("backup section $section is malformed")
+        for (key in listOf("profiles", "chains", "subscriptions", "deleted_links")) {
+            val v = bundle.opt(key)
+            if (v != null && v !== JSONObject.NULL && v !is JSONArray) bad(key)
+            if (v is JSONArray) {
+                for (i in 0 until v.length()) {
+                    val el = v.get(i)
+                    when (key) {
+                        "profiles" -> if (el !is JSONObject ||
+                            el.optString("id").isEmpty() || el.optString("link").isEmpty()
+                        ) bad(key)
+                        "chains" -> if (el !is JSONObject ||
+                            el.optString("id").isEmpty() || el.optJSONArray("memberIds") == null
+                        ) bad(key)
+                        "subscriptions" -> if (el !is JSONObject ||
+                            el.optString("url").isEmpty()
+                        ) bad(key)
+                        "deleted_links" -> if (el !is String) bad(key)
+                    }
+                }
+            }
+        }
+        for (key in listOf("routing", "perapp", "usage", "aether_files")) {
+            val v = bundle.opt(key)
+            if (v != null && v !== JSONObject.NULL && v !is JSONObject) bad(key)
+        }
+        val routing = bundle.optJSONObject("routing")
+        if (routing != null) {
+            val rules = routing.opt("rules")
+            if (rules != null && rules !== JSONObject.NULL && rules !is JSONArray) bad("routing.rules")
+            if (rules is JSONArray) {
+                for (i in 0 until rules.length()) {
+                    val r = rules.get(i)
+                    if (r !is JSONObject || r.optString("id").isEmpty() ||
+                        r.optString("pattern").isEmpty() || r.optString("action").isEmpty()
+                    ) bad("routing.rules")
+                }
+            }
+            val mode = routing.opt("mode")
+            if (mode != null && mode !== JSONObject.NULL && mode !is String) bad("routing.mode")
+        }
+        val perapp = bundle.optJSONObject("perapp")
+        if (perapp != null) {
+            val pkgs = perapp.opt("packages")
+            if (pkgs != null && pkgs !== JSONObject.NULL && pkgs !is JSONArray) bad("perapp.packages")
+            if (pkgs is JSONArray) {
+                for (i in 0 until pkgs.length()) {
+                    if (pkgs.get(i) !is String) bad("perapp.packages")
+                }
+            }
+        }
+        val usage = bundle.optJSONObject("usage")
+        if (usage != null) {
+            val keys = usage.keys()
+            while (keys.hasNext()) {
+                val day = usage.opt(keys.next())
+                if (day != null && day !== JSONObject.NULL && day !is JSONObject) bad("usage")
+                if (day is JSONObject) {
+                    val ks = day.keys()
+                    while (ks.hasNext()) {
+                        if (day.opt(ks.next()) !is Number) bad("usage")
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -267,18 +409,29 @@ object BackupManager {
             if (!bundle.has("profiles") && !bundle.has("subscriptions")) return false
             val settings = bundle.optJSONObject("settings")
             if (settings != null) validateSettings(settings)
+            // Audit (#10, #11): wrong-typed sections and malformed
+            // data elements fail the import BEFORE anything is
+            // written, instead of staging verbatim and wiping data
+            // on the next load.
+            validateDataSections(bundle)
             val filesDir = context.filesDir
-            // 1.0.4 (C-2): the whole stage+swap runs under the
-            // process-wide lock. BackupManager never used FILE_LOCK, so
-            // a subscription refresh or a ping save could land in the
-            // middle of a restore and resurrect pre-restore data — and
-            // the staged "<file>.tmp" names collided with
-            // ProfileRepository's own temp files. (The lock is held
-            // across the whole block, so a refresh merge that re-reads
-            // under the same lock sees the restored files.)
+            // Audit (#13, #14): settings are applied FIRST, before
+            // any data file is swapped. A failing setter used to flip
+            // the whole result to false AFTER the data was already
+            // restored, leaving the UI showing pre-restore data while
+            // disk held the restore. Now a settings failure leaves
+            // the data untouched and the failure is truthful.
+            var settingsFailed = false
+            if (settings != null) {
+                settingsFailed = applySettings(context, settings)
+                if (settingsFailed) return false
+            }
+            // Audit (#13): the stage+swap AND the Aether apply run
+            // under FILE_LOCK together, so a concurrent RoutingStore
+            // write cannot interleave and resurrect pre-restore data.
+            // The swap backups are kept until the Aether apply
+            // finishes, so an Aether failure rolls the data back too.
             synchronized(ProfileRepository.FILE_LOCK) {
-                // Stage every file to a temp first; a failure here leaves
-                // the live data untouched.
                 val staged = mutableListOf<Pair<File, File>>()
                 fun stage(name: String, value: Any?) {
                     if (value == null) return
@@ -287,24 +440,23 @@ object BackupManager {
                     staged += tmp to File(filesDir, name)
                 }
                 try {
-                    stage("profiles.json", bundle.optJSONArray("profiles"))
-                    stage("chains.json", bundle.optJSONArray("chains"))
-                    stage("subscriptions.json", bundle.optJSONArray("subscriptions"))
-                    stage("routing.json", bundle.optJSONObject("routing"))
-                    stage("perapp.json", bundle.optJSONObject("perapp"))
-                    stage("usage.json", bundle.optJSONObject("usage"))
-                    stage("deleted-links.json", bundle.optJSONArray("deleted_links"))
+                    // Audit (#12): a section ABSENT from the bundle is
+                    // staged as empty, not left as the live file — a
+                    // restore is the backup, not a mix of backup and
+                    // pre-restore state. aether_files is the exception
+                    // (see #1 below): absence means "no Aether data".
+                    stage("profiles.json", bundle.optJSONArray("profiles") ?: JSONArray())
+                    stage("chains.json", bundle.optJSONArray("chains") ?: JSONArray())
+                    stage("subscriptions.json", bundle.optJSONArray("subscriptions") ?: JSONArray())
+                    stage("routing.json", bundle.optJSONObject("routing") ?: JSONObject())
+                    stage("perapp.json", bundle.optJSONObject("perapp") ?: JSONObject())
+                    stage("usage.json", bundle.optJSONObject("usage") ?: JSONObject())
+                    stage("deleted-links.json", bundle.optJSONArray("deleted_links") ?: JSONArray())
                 } catch (_: Exception) {
                     staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
                     return false
                 }
-                // All staged — swap them in. Each live file is backed up
-                // first, so a failure mid-swap rolls back to the previous
-                // generation instead of leaving mixed data (1.0.1.18, #88).
                 val swapped = mutableListOf<Pair<File, File>>()
-                // 1.0.20: files created fresh by the restore (no
-                // .bak) must be deleted on rollback too, or the
-                // restore leaves a mixed half-restored state.
                 val created = mutableListOf<File>()
                 try {
                     staged.forEach { (tmp, target) ->
@@ -320,7 +472,6 @@ object BackupManager {
                             tmp.delete()
                         }
                     }
-                    swapped.forEach { (backup, _) -> runCatching { backup.delete() } }
                 } catch (_: Exception) {
                     swapped.forEach { (backup, target) ->
                         runCatching {
@@ -332,160 +483,200 @@ object BackupManager {
                     staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
                     return false
                 }
-            }
-            // 1.0.1.2 (#87): the Aether work dir. Paths are confined
-            // to the aether dir — a crafted bundle must not write
-            // outside it.
-            bundle.optJSONObject("aether_files")?.let { obj ->
-                val dir = File(filesDir, "aether")
-                // 1.0.20: files in aether/ that the bundle does not
-                // contain are stale — deleted identities used to
-                // resurrect after a restore. Delete them (after the
-                // bundle was validated above).
-                val bundleKeys = HashSet<String>()
-                val bkeys = obj.keys()
-                while (bkeys.hasNext()) bundleKeys += bkeys.next()
-                if (dir.isDirectory) {
-                    dir.walkTopDown().filter { it.isFile }.forEach { f ->
-                        val rel = f.relativeTo(dir).path.replace(File.separatorChar, '/')
-                        if (rel !in bundleKeys) runCatching { f.delete() }
-                    }
+                // Aether, inside the same lock. Audit (#1): only a
+                // bundle that actually held Aether files (non-empty
+                // object, or the aether_had_files flag) may delete
+                // stale files — an empty object from a backup taken
+                // before Aether was used must NOT wipe the current
+                // identities. A missing key is also "no Aether data".
+                var aetherFailed = false
+                val aetherObj = bundle.optJSONObject("aether_files")
+                val aetherHadFiles = bundle.optBoolean("aether_had_files", false)
+                if (aetherObj != null && (aetherHadFiles || aetherObj.length() > 0)) {
+                    aetherFailed = !applyAetherFiles(filesDir, aetherObj)
                 }
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val rel = keys.next()
-                    val b64 = obj.optString(rel)
-                    if (b64.isEmpty()) continue
-                    try {
-                        val target = File(dir, rel)
-                        if (!target.canonicalPath.startsWith(dir.canonicalPath + File.separator)) continue
-                        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                        // 1.0.1.18 (#88): export skips files over 1 MB —
-                        // import must cap the same way, or a crafted
-                        // bundle can write unbounded data here.
-                        if (bytes.size > 1_048_576) continue
-                        target.parentFile?.mkdirs()
-                        // Stage + rename, like the data files above.
-                        val tmp = File(target.parent, target.name + ".tmp")
-                        tmp.writeBytes(bytes)
-                        if (!tmp.renameTo(target)) {
-                            tmp.copyTo(target, overwrite = true)
-                            tmp.delete()
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-            // 1.0.20: one failing setter used to skip every later
-            // setting while the restore still reported success.
-            // Apply per key, collect failures, report them.
-            var settingsFailed = false
-            if (settings != null) {
-                runCatching {
-                    val store = SettingsStore(context)
-                    suspend fun applySetting(block: suspend () -> Unit) {
-                        try { block() } catch (_: Exception) { settingsFailed = true }
-                    }
-                    if (settings.has("kill_switch")) applySetting { store.setKillSwitch(settings.getBoolean("kill_switch")) }
-                    if (settings.has("auto_connect")) applySetting { store.setAutoConnect(settings.getBoolean("auto_connect")) }
-                    if (settings.has("battery_saver")) applySetting { store.setBatterySaver(settings.getBoolean("battery_saver")) }
-                    if (settings.has("sub_auto_update")) applySetting { store.setSubAutoUpdate(settings.getBoolean("sub_auto_update")) }
-                    if (settings.has("test_url")) applySetting { store.setTestUrl(settings.getString("test_url")) }
-                    if (settings.has("dns_servers")) applySetting { store.setDnsServers(settings.getString("dns_servers")) }
-                    // 3.2.0.
-                    if (settings.has("socks_port")) applySetting { store.setSocksPort(settings.getString("socks_port")) }
-                    if (settings.has("socks_user")) applySetting { store.setSocksUser(settings.getString("socks_user")) }
-                    if (settings.has("socks_pass")) applySetting { store.setSocksPass(settings.getString("socks_pass")) }
-                    if (settings.has("socks_udp")) applySetting { store.setSocksUdp(settings.getBoolean("socks_udp")) }
-                    if (settings.has("socks_share_lan")) applySetting { store.setSocksShareLan(settings.getBoolean("socks_share_lan")) }
-                    if (settings.has("socks_dynamic_port")) applySetting { store.setSocksDynamicPort(settings.getBoolean("socks_dynamic_port")) }
-                    if (settings.has("mtu")) applySetting { store.setMtu(settings.getString("mtu")) }
-                    if (settings.has("iface_addr")) applySetting { store.setIfaceAddr(settings.getString("iface_addr")) }
-                    if (settings.has("http_proxy")) applySetting { store.setHttpProxy(settings.getBoolean("http_proxy")) }
-                    if (settings.has("fake_dns")) applySetting { store.setFakeDns(settings.getBoolean("fake_dns")) }
-                    if (settings.has("local_dns")) applySetting { store.setLocalDns(settings.getBoolean("local_dns")) }
-                    if (settings.has("route_only")) applySetting { store.setRouteOnly(settings.getBoolean("route_only")) }
-                    if (settings.has("core_loglevel")) applySetting { store.setCoreLogLevel(settings.getString("core_loglevel")) }
-                    if (settings.has("domain_strategy")) applySetting { store.setDomainStrategy(settings.getString("domain_strategy")) }
-                    if (settings.has("mux_concurrency")) applySetting { store.setMuxConcurrency(settings.getString("mux_concurrency")) }
-                    if (settings.has("mux_xudp_concurrency")) applySetting { store.setMuxXudpConcurrency(settings.getString("mux_xudp_concurrency")) }
-                    if (settings.has("mux_xudp_quic")) applySetting { store.setMuxXudpQuic(settings.getBoolean("mux_xudp_quic")) }
-                    if (settings.has("domestic_dns")) applySetting { store.setDomesticDns(settings.getString("domestic_dns")) }
-                    if (settings.has("dns_hosts")) applySetting { store.setDnsHosts(settings.getString("dns_hosts")) }
-                    if (settings.has("real_ping_concurrency")) applySetting { store.setRealPingConcurrency(settings.getString("real_ping_concurrency")) }
-                    if (settings.has("ip_api_url")) applySetting { store.setIpApiUrl(settings.getString("ip_api_url")) }
-                    if (settings.has("proxy_only")) applySetting { store.setProxyOnly(settings.getBoolean("proxy_only")) }
-                    if (settings.has("show_speed_notif")) applySetting { store.setShowSpeedNotif(settings.getBoolean("show_speed_notif")) }
-                    if (settings.has("confirm_delete")) applySetting { store.setConfirmDelete(settings.getBoolean("confirm_delete")) }
-                    if (settings.has("show_all_groups")) applySetting { store.setShowAllGroups(settings.getBoolean("show_all_groups")) }
-                    if (settings.has("language")) applySetting { store.setLanguage(settings.getString("language") ?: "auto") }
-                    if (settings.has("auto_start_boot")) applySetting { store.setAutoStartBoot(settings.getBoolean("auto_start_boot")) }
-                    if (settings.has("sub_auto_test")) applySetting { store.setSubAutoTest(settings.getBoolean("sub_auto_test")) }
-                    if (settings.has("sub_auto_sort")) applySetting { store.setSubAutoSort(settings.getBoolean("sub_auto_sort")) }
-                    if (settings.has("sub_auto_remove_invalid")) applySetting { store.setSubAutoRemoveInvalid(settings.getBoolean("sub_auto_remove_invalid")) }
-                    if (settings.has("hev_loglevel")) applySetting { store.setHevLogLevel(settings.getString("hev_loglevel")) }
-                    if (settings.has("hev_rw_timeout")) applySetting { store.setHevRwTimeout(settings.getString("hev_rw_timeout")) }
-                    // 3.2.7.
-                    if (settings.has("theme_mode")) applySetting { store.setThemeMode(settings.getString("theme_mode") ?: "system") }
-                    // 1.0.1.18 (#87): only damavand/portal are valid.
-                    if (settings.has("home_design")) applySetting {
-                        settings.optString("home_design").takeIf {
-                            it == HOME_DESIGN_DAMAVAND || it == HOME_DESIGN_PORTAL
-                        }?.let { store.setHomeDesign(it) }
-                    }
-                    if (settings.has("balancer_groups")) applySetting {
-                        val arr = settings.optJSONArray("balancer_groups")
-                        val keys = (0 until (arr?.length() ?: 0))
-                            .mapNotNull { arr?.optString(it) }.toSet()
-                        store.setBalancerGroups(keys)
-                    }
-                    if (settings.has("double_column")) applySetting { store.setDoubleColumn(settings.getBoolean("double_column")) }
-                    // 3.2.8 (Auto).
-                    if (settings.has("selected_group")) applySetting { store.setSelectedGroup(settings.optString("selected_group").takeIf { it.isNotEmpty() }) }
-                    if (settings.has("auto_probe_url")) applySetting { store.setAutoProbeUrl(settings.getString("auto_probe_url")) }
-                    if (settings.has("auto_check_seconds")) applySetting { store.setAutoCheckSeconds(settings.getString("auto_check_seconds")) }
-                    if (settings.has("auto_sweep_minutes")) applySetting { store.setAutoSweepMinutes(settings.getString("auto_sweep_minutes")) }
-                    if (settings.has("auto_switch_margin")) applySetting { store.setAutoSwitchMargin(settings.getString("auto_switch_margin")) }
-                    if (settings.has("auto_retry")) applySetting { store.setAutoRetry(settings.getBoolean("auto_retry")) }
-                    // 3.2.9.
-                    if (settings.has("dynamic_color")) applySetting { store.setDynamicColor(settings.getBoolean("dynamic_color")) }
-                    // 1.0.16 (audit DATA-3): the palette, the ads
-                    // toggle and the subscription interval.
-                    if (settings.has("accent_palette")) applySetting { store.setAccentPalette(settings.optString("accent_palette") ?: "") }
-                    if (settings.has("block_ads")) applySetting { store.setBlockAds(settings.getBoolean("block_ads")) }
-                    if (settings.has("sub_update_interval")) applySetting { store.setSubUpdateIntervalHours(settings.optInt("sub_update_interval", 12)) }
-                    if (settings.has("local_proxy")) applySetting { store.setLocalProxy(settings.getBoolean("local_proxy")) }
-                    if (settings.has("use_hev_tun")) applySetting { store.setUseHev(settings.getBoolean("use_hev_tun")) }
-                    if (settings.has("root_mode")) applySetting { store.setRootMode(settings.getBoolean("root_mode")) }
-                    if (settings.has("root_lan_share")) applySetting { store.setRootLanShare(settings.getBoolean("root_lan_share")) }
-                    // 1.0.1.2 (#87).
-                    if (settings.has("selected_profile_id")) applySetting { store.setSelectedProfileId(settings.optString("selected_profile_id").takeIf { it.isNotEmpty() }) }
-                    if (settings.has("last_winner_link")) applySetting { store.setLastWinnerLink(settings.optString("last_winner_link").takeIf { it.isNotEmpty() }) }
-                    if (settings.has("auto_last_pick")) applySetting {
-                        val picks = JSONObject(settings.optString("auto_last_pick") ?: "{}")
-                        val keys = picks.keys()
-                        while (keys.hasNext()) {
-                            val id = keys.next()
-                            store.setAutoLastPick(id, picks.optString(id))
+                if (aetherFailed) {
+                    swapped.forEach { (backup, target) ->
+                        runCatching {
+                            target.delete()
+                            backup.renameTo(target)
                         }
                     }
-                    if (settings.has("mux")) applySetting { store.setMux(settings.getBoolean("mux")) }
-                    if (settings.has("sniffing")) applySetting { store.setSniffing(settings.getBoolean("sniffing")) }
-                    if (settings.has("fragment")) applySetting { store.setFragment(settings.getBoolean("fragment")) }
-                    if (settings.has("routing_mode")) applySetting { store.setRoutingMode(settings.getString("routing_mode") ?: "bypass_lan") }
-                    if (settings.has("perapp_mode")) applySetting { RoutingStore(context).setPerAppMode(settings.getString("perapp_mode") ?: "bypass") }
-                    if (settings.has("ipv6_enabled")) applySetting { store.setIpv6Enabled(settings.getBoolean("ipv6_enabled")) }
-                    if (settings.has("prefer_ipv6")) applySetting { store.setPreferIpv6(settings.getBoolean("prefer_ipv6")) }
-                    if (settings.has("aether_listen_port")) applySetting { store.setAetherListenPort(settings.getString("aether_listen_port")) }
-                    if (settings.has("aether_keys_settings")) applySetting { store.setAetherKeysSettings(settings.getString("aether_keys_settings")) }
-                    if (settings.has("asset_geoip_url")) applySetting { store.setAssetGeoipUrl(settings.getString("asset_geoip_url")) }
-                    if (settings.has("asset_geosite_url")) applySetting { store.setAssetGeositeUrl(settings.getString("asset_geosite_url")) }
-                    if (settings.has("asset_psiphon_url")) applySetting { store.setAssetPsiphonUrl(settings.getString("asset_psiphon_url")) }
+                    created.forEach { target -> runCatching { target.delete() } }
+                    staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
+                    return false
                 }
+                swapped.forEach { (backup, _) -> runCatching { backup.delete() } }
+                // The restored files are a new generation: any corrupt
+                // flag held from the pre-restore files must not block
+                // future saves of the restored data.
+                runCatching { ProfileRepository(context).clearCorruptFlags() }
+                true
             }
-            !settingsFailed
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** Apply the bundle's Aether files; false when any file failed. */
+    private fun applyAetherFiles(filesDir: File, obj: JSONObject): Boolean {
+        var ok = true
+        val dir = File(filesDir, "aether")
+        // Audit (#51): stale *.tmp / *.bak files in the Aether dir
+        // (left by a crash mid-restore) are never cleaned — drop them.
+        if (dir.isDirectory) {
+            dir.walkTopDown().filter { it.isFile &&
+                (it.name.endsWith(".tmp") || it.name.endsWith(".bak"))
+            }.forEach { runCatching { it.delete() } }
+        }
+        val bundleKeys = HashSet<String>()
+        val bkeys = obj.keys()
+        while (bkeys.hasNext()) bundleKeys += bkeys.next()
+        if (dir.isDirectory) {
+            dir.walkTopDown().filter { it.isFile }.forEach { f ->
+                val rel = f.relativeTo(dir).path.replace(File.separatorChar, '/')
+                if (rel !in bundleKeys) runCatching { f.delete() }
+            }
+        }
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val rel = keys.next()
+            val b64 = obj.optString(rel)
+            if (b64.isEmpty()) continue
+            try {
+                val target = File(dir, rel)
+                if (!target.canonicalPath.startsWith(dir.canonicalPath + File.separator)) continue
+                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                if (bytes.size > 1_048_576) continue
+                target.parentFile?.mkdirs()
+                // Audit (#51): a unique staging name — a bundle
+                // holding both a/b and a/b.tmp used to collide on
+                // "<name>.tmp" and corrupt the first file.
+                val tmp = File(target.parent, target.name + "." + System.nanoTime() + ".tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+                ok = false
+            }
+        }
+        return ok
+    }
+
+    /**
+     * Apply the bundle's settings through the DataStore, per key.
+     * Returns true when any setter failed (the caller then reports
+     * failure before any data file is touched).
+     */
+    private suspend fun applySettings(context: Context, settings: JSONObject): Boolean {
+        var settingsFailed = false
+        runCatching {
+            val store = SettingsStore(context)
+            suspend fun applySetting(block: suspend () -> Unit) {
+                try { block() } catch (_: Exception) { settingsFailed = true }
+            }
+            if (settings.has("kill_switch")) applySetting { store.setKillSwitch(settings.getBoolean("kill_switch")) }
+            if (settings.has("auto_connect")) applySetting { store.setAutoConnect(settings.getBoolean("auto_connect")) }
+            if (settings.has("battery_saver")) applySetting { store.setBatterySaver(settings.getBoolean("battery_saver")) }
+            if (settings.has("sub_auto_update")) applySetting { store.setSubAutoUpdate(settings.getBoolean("sub_auto_update")) }
+            if (settings.has("test_url")) applySetting { store.setTestUrl(settings.getString("test_url")) }
+            if (settings.has("dns_servers")) applySetting { store.setDnsServers(settings.getString("dns_servers")) }
+            if (settings.has("socks_port")) applySetting { store.setSocksPort(settings.getString("socks_port")) }
+            if (settings.has("socks_user")) applySetting { store.setSocksUser(settings.getString("socks_user")) }
+            if (settings.has("socks_pass")) applySetting { store.setSocksPass(settings.getString("socks_pass")) }
+            if (settings.has("socks_udp")) applySetting { store.setSocksUdp(settings.getBoolean("socks_udp")) }
+            if (settings.has("socks_share_lan")) applySetting { store.setSocksShareLan(settings.getBoolean("socks_share_lan")) }
+            if (settings.has("socks_dynamic_port")) applySetting { store.setSocksDynamicPort(settings.getBoolean("socks_dynamic_port")) }
+            if (settings.has("mtu")) applySetting { store.setMtu(settings.getString("mtu")) }
+            if (settings.has("iface_addr")) applySetting { store.setIfaceAddr(settings.getString("iface_addr")) }
+            if (settings.has("http_proxy")) applySetting { store.setHttpProxy(settings.getBoolean("http_proxy")) }
+            if (settings.has("fake_dns")) applySetting { store.setFakeDns(settings.getBoolean("fake_dns")) }
+            if (settings.has("local_dns")) applySetting { store.setLocalDns(settings.getBoolean("local_dns")) }
+            if (settings.has("route_only")) applySetting { store.setRouteOnly(settings.getBoolean("route_only")) }
+            if (settings.has("core_loglevel")) applySetting { store.setCoreLogLevel(settings.getString("core_loglevel")) }
+            if (settings.has("domain_strategy")) applySetting { store.setDomainStrategy(settings.getString("domain_strategy")) }
+            if (settings.has("mux_concurrency")) applySetting { store.setMuxConcurrency(settings.getString("mux_concurrency")) }
+            if (settings.has("mux_xudp_concurrency")) applySetting { store.setMuxXudpConcurrency(settings.getString("mux_xudp_concurrency")) }
+            if (settings.has("mux_xudp_quic")) applySetting { store.setMuxXudpQuic(settings.getBoolean("mux_xudp_quic")) }
+            if (settings.has("domestic_dns")) applySetting { store.setDomesticDns(settings.getString("domestic_dns")) }
+            if (settings.has("dns_hosts")) applySetting { store.setDnsHosts(settings.getString("dns_hosts")) }
+            if (settings.has("real_ping_concurrency")) applySetting { store.setRealPingConcurrency(settings.getString("real_ping_concurrency")) }
+            if (settings.has("ip_api_url")) applySetting { store.setIpApiUrl(settings.getString("ip_api_url")) }
+            if (settings.has("proxy_only")) applySetting { store.setProxyOnly(settings.getBoolean("proxy_only")) }
+            if (settings.has("show_speed_notif")) applySetting { store.setShowSpeedNotif(settings.getBoolean("show_speed_notif")) }
+            if (settings.has("confirm_delete")) applySetting { store.setConfirmDelete(settings.getBoolean("confirm_delete")) }
+            if (settings.has("show_all_groups")) applySetting { store.setShowAllGroups(settings.getBoolean("show_all_groups")) }
+            if (settings.has("language")) applySetting { store.setLanguage(settings.getString("language") ?: "auto") }
+            if (settings.has("auto_start_boot")) applySetting { store.setAutoStartBoot(settings.getBoolean("auto_start_boot")) }
+            if (settings.has("sub_auto_test")) applySetting { store.setSubAutoTest(settings.getBoolean("sub_auto_test")) }
+            if (settings.has("sub_auto_sort")) applySetting { store.setSubAutoSort(settings.getBoolean("sub_auto_sort")) }
+            if (settings.has("sub_auto_remove_invalid")) applySetting { store.setSubAutoRemoveInvalid(settings.getBoolean("sub_auto_remove_invalid")) }
+            if (settings.has("hev_loglevel")) applySetting { store.setHevLogLevel(settings.getString("hev_loglevel")) }
+            if (settings.has("hev_rw_timeout")) applySetting { store.setHevRwTimeout(settings.getString("hev_rw_timeout")) }
+            if (settings.has("theme_mode")) applySetting { store.setThemeMode(settings.getString("theme_mode") ?: "system") }
+            if (settings.has("home_design")) applySetting {
+                settings.optString("home_design").takeIf {
+                    it == HOME_DESIGN_DAMAVAND || it == HOME_DESIGN_PORTAL
+                }?.let { store.setHomeDesign(it) }
+            }
+            if (settings.has("balancer_groups")) applySetting {
+                val arr = settings.optJSONArray("balancer_groups")
+                if (arr != null) {
+                    val keys = (0 until arr.length())
+                        .mapNotNull { if (arr.get(it) is String) arr.getString(it) else null }.toSet()
+                    store.setBalancerGroups(keys)
+                }
+            }
+            if (settings.has("double_column")) applySetting { store.setDoubleColumn(settings.getBoolean("double_column")) }
+            if (settings.has("selected_group")) applySetting { store.setSelectedGroup(settings.optString("selected_group").takeIf { it.isNotEmpty() }) }
+            if (settings.has("auto_probe_url")) applySetting { store.setAutoProbeUrl(settings.getString("auto_probe_url")) }
+            if (settings.has("auto_check_seconds")) applySetting { store.setAutoCheckSeconds(settings.getString("auto_check_seconds")) }
+            if (settings.has("auto_sweep_minutes")) applySetting { store.setAutoSweepMinutes(settings.getString("auto_sweep_minutes")) }
+            if (settings.has("auto_switch_margin")) applySetting { store.setAutoSwitchMargin(settings.getString("auto_switch_margin")) }
+            if (settings.has("auto_retry")) applySetting { store.setAutoRetry(settings.getBoolean("auto_retry")) }
+            if (settings.has("dynamic_color")) applySetting { store.setDynamicColor(settings.getBoolean("dynamic_color")) }
+            if (settings.has("accent_palette")) applySetting { store.setAccentPalette(settings.optString("accent_palette") ?: "") }
+            if (settings.has("block_ads")) applySetting { store.setBlockAds(settings.getBoolean("block_ads")) }
+            if (settings.has("sub_update_interval")) applySetting { store.setSubUpdateIntervalHours(settings.optInt("sub_update_interval", 12)) }
+            if (settings.has("sub_refresh_actions_pending")) applySetting { store.setSubActionsPending(settings.getBoolean("sub_refresh_actions_pending")) }
+            if (settings.has("local_proxy")) applySetting { store.setLocalProxy(settings.getBoolean("local_proxy")) }
+            if (settings.has("use_hev_tun")) applySetting { store.setUseHev(settings.getBoolean("use_hev_tun")) }
+            if (settings.has("root_mode")) applySetting { store.setRootMode(settings.getBoolean("root_mode")) }
+            if (settings.has("root_lan_share")) applySetting { store.setRootLanShare(settings.getBoolean("root_lan_share")) }
+            if (settings.has("selected_profile_id")) applySetting { store.setSelectedProfileId(settings.optString("selected_profile_id").takeIf { it.isNotEmpty() }) }
+            if (settings.has("last_winner_link")) applySetting { store.setLastWinnerLink(settings.optString("last_winner_link").takeIf { it.isNotEmpty() }) }
+            if (settings.has("auto_last_pick")) applySetting {
+                // Audit (#46): accept a JSON-object value as well as
+                // a string holding one, and REPLACE the whole map —
+                // picks for ids absent from the bundle used to linger.
+                val picksObj = when (val v = settings.opt("auto_last_pick")) {
+                    is JSONObject -> v
+                    is String -> JSONObject(v)
+                    else -> JSONObject()
+                }
+                val map = mutableMapOf<String, String>()
+                val keys = picksObj.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    map[id] = picksObj.optString(id)
+                }
+                store.setAutoLastPickMap(map)
+            }
+            if (settings.has("mux")) applySetting { store.setMux(settings.getBoolean("mux")) }
+            if (settings.has("sniffing")) applySetting { store.setSniffing(settings.getBoolean("sniffing")) }
+            if (settings.has("fragment")) applySetting { store.setFragment(settings.getBoolean("fragment")) }
+            if (settings.has("routing_mode")) applySetting { store.setRoutingMode(settings.getString("routing_mode") ?: "bypass_lan") }
+            if (settings.has("perapp_mode")) applySetting { RoutingStore(context).setPerAppMode(settings.getString("perapp_mode") ?: "bypass") }
+            if (settings.has("ipv6_enabled")) applySetting { store.setIpv6Enabled(settings.getBoolean("ipv6_enabled")) }
+            if (settings.has("prefer_ipv6")) applySetting { store.setPreferIpv6(settings.getBoolean("prefer_ipv6")) }
+            if (settings.has("aether_listen_port")) applySetting { store.setAetherListenPort(settings.getString("aether_listen_port")) }
+            if (settings.has("aether_keys_settings")) applySetting { store.setAetherKeysSettings(settings.getString("aether_keys_settings")) }
+            if (settings.has("asset_geoip_url")) applySetting { store.setAssetGeoipUrl(settings.getString("asset_geoip_url")) }
+            if (settings.has("asset_geosite_url")) applySetting { store.setAssetGeositeUrl(settings.getString("asset_geosite_url")) }
+            if (settings.has("asset_psiphon_url")) applySetting { store.setAssetPsiphonUrl(settings.getString("asset_psiphon_url")) }
+        }.onFailure { settingsFailed = true }
+        return settingsFailed
     }
 }

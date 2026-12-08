@@ -59,14 +59,25 @@ data class Subscription(
 ) {
     val displayName: String
         get() = name.ifBlank {
+            // Audit (#43): strip embedded userinfo — a token or
+            // password in the subscription URL used to show as the
+            // card title.
             url.substringAfter("://").substringBefore("/").substringBefore("?")
+                .substringAfterLast('@', "")
+                .ifBlank { url.substringAfter("://").substringBefore("/").substringBefore("?") }
                 .ifBlank { url }
         }
     /** Bytes used in total (upload + download), per the panel —
      * null when the panel reported neither. */
     val used: Long?
         get() = if (upload == null && download == null) null
-        else (upload ?: 0L) + (download ?: 0L)
+        // Audit (#43): saturate instead of overflowing on absurd
+        // panel figures.
+        else {
+            val u = upload ?: 0L
+            val d = download ?: 0L
+            if (u > 0 && d > Long.MAX_VALUE - u) Long.MAX_VALUE else u + d
+        }
     /** A manual group, not a fetchable subscription. */
     val isGroup: Boolean get() = url.isBlank() || url.startsWith("group://")
 }
@@ -90,6 +101,12 @@ data class SubUserInfo(
     val websiteUrl: String = "",
     val supportUrl: String = "",
     val title: String = "",
+    /**
+     * Audit (#38b): true when the response actually carried a
+     * subscription-userinfo header — withMeta clears usage/expiry
+     * only then; a missing header must not zero stored figures.
+     */
+    val userinfoReported: Boolean = false,
 ) {
     val isEmpty: Boolean
         get() = upload == null && download == null && total == null &&

@@ -35,8 +35,35 @@ object CertPinFetcher {
         return host.contains(":")
     }
 
-    fun fetchSha256(host: String, port: Int, sni: String?, timeoutMs: Int = 5000): String? {
-        if (host.isBlank() || port !in 1..65535) return null
+    /** True when the host looks like a dotted quad but is out of range (audit #84). */
+    private fun isInvalidDottedQuad(host: String): Boolean {
+        val parts = host.split(".")
+        if (parts.size != 4) return false
+        if (!parts.all { it.isNotEmpty() && it.all(Char::isDigit) }) return false
+        return parts.any { (it.toIntOrNull() ?: 256) !in 0..255 }
+    }
+
+    fun fetchSha256(host: String, port: Int, sni: String?, timeoutMs: Int = 5000): String? =
+        fetchSha256Detailed(host, port, sni, timeoutMs).first
+
+    /**
+     * Audit (#85): the same fetch, plus a failure reason — every
+     * failure used to return bare null, so callers could only show a
+     * generic "fetch failed".
+     */
+    fun fetchSha256Detailed(
+        host: String, port: Int, sni: String?, timeoutMs: Int = 5000,
+    ): Pair<String?, String?> {
+        // Audit (#85a): trim — 'example.com ' failed DNS.
+        val cleanHost = host.trim()
+        val cleanSni = sni?.trim()
+        if (cleanHost.isBlank() || port !in 1..65535) return null to "invalid host or port"
+        // Audit (#84): a mistyped IP fails fast as invalid, instead
+        // of going to DNS and failing generically.
+        if (isInvalidDottedQuad(cleanHost)) return null to "invalid IP address"
+        // Audit (#83): strip brackets — InetSocketAddress does not,
+        // so '[::1]' was resolved as a hostname and always failed.
+        val connectHost = cleanHost.removeSurrounding("[", "]")
         return try {
             val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
@@ -52,22 +79,42 @@ object CertPinFetcher {
             // the serverNames when the host is an IP.
             val socket = ssl.socketFactory.createSocket() as SSLSocket
             socket.use {
-                it.connect(InetSocketAddress(host, port), timeoutMs)
+                it.connect(InetSocketAddress(connectHost, port), timeoutMs)
                 it.soTimeout = timeoutMs
-                val serverName = sni?.takeIf { it.isNotBlank() } ?: host
+                val serverName = cleanSni?.takeIf { it.isNotBlank() } ?: cleanHost
                 if (!isIpLiteral(serverName)) {
                     val params = SSLParameters()
-                    params.serverNames = listOf(SNIHostName(serverName))
+                    params.serverNames = listOf(SNIHostName(serverName.removeSurrounding("[", "]")))
                     it.sslParameters = params
                 }
-                it.startHandshake()
+                // Audit (#85c): soTimeout is per read, so a slow
+                // server could stretch the handshake far past
+                // timeoutMs — run it on a worker thread and bound
+                // the whole handshake to timeoutMs.
+                var handshakeError: Exception? = null
+                val handshake = Thread({
+                    try {
+                        it.startHandshake()
+                    } catch (e: Exception) {
+                        handshakeError = e
+                    }
+                }, "certpin-handshake")
+                handshake.isDaemon = true
+                handshake.start()
+                handshake.join(timeoutMs.toLong())
+                if (handshake.isAlive) {
+                    runCatching { it.close() }
+                    handshake.join(1000)
+                    return null to "handshake timed out"
+                }
+                handshakeError?.let { return null to (it.message ?: it.javaClass.simpleName) }
                 val cert = it.session.peerCertificates.firstOrNull() as? X509Certificate
-                    ?: return null
+                    ?: return null to "no certificate presented"
                 val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-                digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+                digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) } to null
             }
-        } catch (_: Exception) {
-            null
+        } catch (e: Exception) {
+            null to (e.message ?: e.javaClass.simpleName)
         }
     }
 }
