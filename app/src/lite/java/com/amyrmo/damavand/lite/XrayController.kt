@@ -68,6 +68,17 @@ object XrayController {
     }
 
     /**
+     * Drop the retained VpnService handle (1.0.20 audit): the
+     * service calls this when it is destroyed, so a recreated
+     * service never hands a stale, destroyed instance to the
+     * next core. The application context is kept — it is safe
+     * to retain.
+     */
+    fun clearVpnService() {
+        vpnService = null
+    }
+
+    /**
      * The MTU the core and the VPN interface must share: the rust lib
      * only runs 1280..9000, so a smaller setting is raised to 1280.
      * Same value for the interface (setMtu) and the core (tunMtu).
@@ -86,16 +97,25 @@ object XrayController {
      */
     @Synchronized
     fun start(configJson: String, tunFd: Int = 0, mtu: Int = XrayTunInterface.MTU): Boolean {
-        stopQuietly()
         lastError = null
         val ctx = appContext
         if (ctx == null) {
+            // 1.0.20 (audit): the old order stopped the previous
+            // core FIRST and only then found there was no context
+            // — a working tunnel was torn down for a connect that
+            // could never start. Validate before touching it.
             lastError = "no app context"
             return false
         }
-        return try {
-            val geoDir = File(ctx.filesDir, "assets").apply { mkdirs() }
-            val c = XrayCore.create(
+        stopQuietly()
+        val geoDir = File(ctx.filesDir, "assets").apply { mkdirs() }
+        // 1.0.20 (audit): create() and start() are separate steps
+        // now — when start() throws, the created core is stopped
+        // and closed here instead of leaking (the old catch called
+        // stopQuietly, which saw core == null and did nothing,
+        // leaving a half-started native core with no handle).
+        val c = try {
+            XrayCore.create(
                 configJson = configJson,
                 vpnService = vpnService,
                 tunFileDescriptor = if (tunFd != 0) {
@@ -111,6 +131,12 @@ object XrayController {
                     XrayTunInterface.MIN_MTU, XrayTunInterface.MAX_MTU,
                 ),
             )
+        } catch (e: Exception) {
+            AppLog.e(TAG, "DMcore create failed", e)
+            lastError = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+            return false
+        }
+        return try {
             c.start()
             core = c
             running = true
@@ -120,7 +146,8 @@ object XrayController {
         } catch (e: Exception) {
             AppLog.e(TAG, "DMcore start failed", e)
             lastError = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
-            stopQuietly()
+            runCatching { c.stop() }.onFailure { AppLog.e(TAG, "leaked core stop failed", it) }
+            runCatching { c.close() }.onFailure { AppLog.e(TAG, "leaked core close failed", it) }
             false
         }
     }
@@ -134,11 +161,18 @@ object XrayController {
         core = null
         running = false
         if (c == null) return
+        // 1.0.20 (audit): no stop path ever cancelled in-flight
+        // probes — end them with the core they belong to. A selector
+        // override is cleared too, so it can never leak into the
+        // next core's first session.
+        runCatching { c.cancelOutboundProbes() }
+        runCatching { c.clearOutboundSelectorOverride("proxy") }
         runCatching { c.stop() }.onFailure { AppLog.e(TAG, "core stop failed", it) }
         runCatching { c.close() }.onFailure { AppLog.e(TAG, "core close failed", it) }
     }
 
     /** The raw stats string (for diagnostics in AppLog). */
+    @Synchronized
     fun rawStats(): String {
         val snap = runCatching { core?.outboundAccountingSnapshot() }.getOrNull() ?: return ""
         return snap.outbounds.joinToString("; ") { e ->
@@ -170,6 +204,7 @@ object XrayController {
     }
 
     /** Delay in ms for fetching [url] through the running core, -1 on failure. */
+    @Synchronized
     fun measureDelay(url: String): Long =
         runCatching { core?.probeOutboundUrl(url, timeoutMs = 5_000)?.delayMs ?: -1L }
             .getOrDefault(-1L)
@@ -180,25 +215,31 @@ object XrayController {
     // member, and reports network changes. No core restart on a switch.
 
     /** Raw autoselect status JSON (array of groups), null when unavailable. */
+    @Synchronized
     fun autoselectStatusJson(): String? =
         runCatching { core?.autoselectStatusJson() }.getOrNull()
 
     /** Pin a group to one member; "" returns to automatic selection. */
+    @Synchronized
     fun autoselectPin(groupTag: String, memberTag: String): Boolean =
         runCatching { core?.autoselectPin(groupTag, memberTag) ?: false }
             .getOrDefault(false)
 
     /** Tell every autoselect group the network changed. */
+    @Synchronized
     fun autoselectNetworkChanged() {
         runCatching { core?.autoselectNetworkChanged() }
     }
 
+    @Synchronized
     fun outboundHealthSnapshot(): XrayOutboundHealthSnapshot? =
         runCatching { core?.outboundHealthSnapshot() }.getOrNull()
 
+    @Synchronized
     fun outboundSelectionSnapshot(): XrayOutboundSelectionSnapshot? =
         runCatching { core?.outboundSelectionSnapshot() }.getOrNull()
 
+    @Synchronized
     fun setOutboundSelectorOverride(groupTag: String, outboundTag: String): Boolean =
         // 1.0.20: the old body returned true with no core running
         // (the safe call skipped, no error) — a caller believed the
@@ -207,31 +248,36 @@ object XrayController {
             core?.let { it.setOutboundSelectorOverride(groupTag, outboundTag); true } ?: false
         }.getOrDefault(false)
 
+    @Synchronized
     fun clearOutboundSelectorOverride(groupTag: String) {
         runCatching { core?.clearOutboundSelectorOverride(groupTag) }
     }
 
     /** Delay in ms for fetching [url] through one member, -1 on failure. */
+    @Synchronized
     fun probeOutbound(url: String, timeoutMs: Long = 5_000, outboundTag: String? = null): Long =
         runCatching { probeOutboundResult(url, timeoutMs, outboundTag)?.delayMs ?: -1L }
             .getOrDefault(-1L)
 
     /**
      * Full probe result for one member (delay or typed failure kind).
-     * Null only when the core is not running. A missing probe
-     * capability throws (IllegalStateException) — the caller treats
-     * that as "probing is unavailable", not as a member failure.
+     * Null when the core is not running or probing fails — a missing
+     * probe capability is "probing is unavailable", not a member
+     * failure, and never throws (the old body let native throws
+     * propagate despite the doc promising null on failure).
      */
+    @Synchronized
     fun probeOutboundResult(
         url: String,
         timeoutMs: Long = 5_000,
         outboundTag: String? = null,
     ): org.xrayrust.mobile.XrayOutboundProbeResult? {
         val c = core ?: return null
-        return c.probeOutboundUrl(url, timeoutMs, outboundTag)
+        return runCatching { c.probeOutboundUrl(url, timeoutMs, outboundTag) }.getOrNull()
     }
 
     /** (down, up) payload bytes per outbound tag, completed + active. */
+    @Synchronized
     fun trafficByTag(): Map<String, Pair<Long, Long>> {
         val snap = runCatching { core?.outboundAccountingSnapshot() }.getOrNull()
             ?: return emptyMap()
@@ -243,6 +289,7 @@ object XrayController {
     }
 
     /** Live connection counts per outbound tag (0 when unavailable). */
+    @Synchronized
     fun activeConnectionsByTag(): Map<String, Int> {
         val snap = runCatching { core?.connectionSnapshot() }.getOrNull()
             ?: return emptyMap()
@@ -251,6 +298,7 @@ object XrayController {
     }
 
     /** Ends the probeOutboundUrl calls already running on this core. */
+    @Synchronized
     fun cancelProbes() {
         runCatching { core?.cancelOutboundProbes() }
     }
