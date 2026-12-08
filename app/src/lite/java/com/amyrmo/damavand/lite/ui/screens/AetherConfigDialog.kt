@@ -213,45 +213,64 @@ private fun AetherConfigEditor(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var name by remember { mutableStateOf(initialName) }
-    var protocol by remember { mutableStateOf(initial.protocol.orEmpty()) }
-    var transport by remember { mutableStateOf(initial.transport.orEmpty()) }
-    var masqueSni by remember { mutableStateOf(initial.masqueSni.orEmpty()) }
-    var scanMode by remember { mutableStateOf(initial.scanMode.orEmpty()) }
-    var obfuscation by remember { mutableStateOf(initial.obfuscation.orEmpty()) }
-    var fingerprint by remember { mutableStateOf(initial.fingerprint.orEmpty()) }
-    var ipVersion by remember { mutableStateOf(initial.ipVersion.orEmpty()) }
-    var wiwOuter by remember { mutableStateOf(initial.wiwOuter.orEmpty()) }
-    var wiwInner by remember { mutableStateOf(initial.wiwInner.orEmpty()) }
-    var fragment by remember { mutableStateOf(initial.fragment ?: false) }
-    var fragmentSize by remember { mutableStateOf(initial.fragmentSize.orEmpty()) }
-    var fragmentDelay by remember { mutableStateOf(initial.fragmentDelay.orEmpty()) }
-    var ech by remember { mutableStateOf(initial.ech ?: false) }
-    var echDns by remember { mutableStateOf(initial.echDns.orEmpty()) }
-    var echDomain by remember { mutableStateOf(initial.echDomain.orEmpty()) }
-    var dns by remember { mutableStateOf(initial.dns.orEmpty()) }
-    var exitLoc by remember { mutableStateOf(initial.exitLoc.orEmpty()) }
-    var exitNode by remember { mutableStateOf(initial.exitNode.orEmpty()) }
-    var finalMask by remember { mutableStateOf(initial.finalMask.orEmpty()) }
-    var dialMode by remember { mutableStateOf(initial.dialMode.orEmpty()) }
-    var psiphon by remember { mutableStateOf(initial.psiphon.orEmpty()) }
-    var psiphonMode by remember { mutableStateOf(initial.psiphonMode.orEmpty()) }
-    var psiphonCdnIps by remember { mutableStateOf(initial.psiphonCdnIps.orEmpty()) }
-    var psiphonCdnSni by remember { mutableStateOf(initial.psiphonCdnSni.orEmpty()) }
-    var cdnSets by remember { mutableStateOf(AetherPsiphonCdnSet.parse(initial.psiphonCdnSets)) }
-    var psiphonRegion by remember { mutableStateOf(initial.psiphonRegion.orEmpty().trim().uppercase(Locale.ROOT)) }
-    var psiphonBundledList by remember { mutableStateOf(initial.psiphonBundledList ?: true) }
-    var tor by remember { mutableStateOf(initial.tor.orEmpty()) }
-    var torBridges by remember { mutableStateOf(initial.torBridges.orEmpty()) }
-    var torRelays by remember { mutableStateOf(initial.torRelays.orEmpty()) }
-    var torBridgeLines by remember { mutableStateOf(initial.torBridgeLines.orEmpty()) }
-    var command by remember { mutableStateOf(initial.command.orEmpty()) }
-    var server by remember { mutableStateOf(initial.server.orEmpty()) }
-    var serverPort by remember { mutableStateOf(initial.serverPort.orEmpty()) }
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var protocol by rememberSaveable { mutableStateOf(initial.protocol.orEmpty()) }
+    var transport by rememberSaveable { mutableStateOf(initial.transport.orEmpty()) }
+    var masqueSni by rememberSaveable { mutableStateOf(initial.masqueSni.orEmpty()) }
+    var scanMode by rememberSaveable { mutableStateOf(initial.scanMode.orEmpty()) }
+    var obfuscation by rememberSaveable { mutableStateOf(initial.obfuscation.orEmpty()) }
+    var fingerprint by rememberSaveable { mutableStateOf(initial.fingerprint.orEmpty()) }
+    var ipVersion by rememberSaveable { mutableStateOf(initial.ipVersion.orEmpty()) }
+    var wiwOuter by rememberSaveable { mutableStateOf(initial.wiwOuter.orEmpty()) }
+    var wiwInner by rememberSaveable { mutableStateOf(initial.wiwInner.orEmpty()) }
+    var fragment by rememberSaveable { mutableStateOf(initial.fragment ?: false) }
+    var fragmentSize by rememberSaveable { mutableStateOf(initial.fragmentSize.orEmpty()) }
+    var fragmentDelay by rememberSaveable { mutableStateOf(initial.fragmentDelay.orEmpty()) }
+    var ech by rememberSaveable { mutableStateOf(initial.ech ?: false) }
+    var echDns by rememberSaveable { mutableStateOf(initial.echDns.orEmpty()) }
+    var echDomain by rememberSaveable { mutableStateOf(initial.echDomain.orEmpty()) }
+    var dns by rememberSaveable { mutableStateOf(initial.dns.orEmpty()) }
+    var exitLoc by rememberSaveable { mutableStateOf(initial.exitLoc.orEmpty()) }
+    var exitNode by rememberSaveable { mutableStateOf(initial.exitNode.orEmpty()) }
+    // 1.0.20 (audit UI): the exit node is keyed by profile id
+    // inside this dialog, not by display name — names are
+    // editable and non-unique. The stored value is still the
+    // profile's NAME (LiteVpnService / AetherKeys resolve it by
+    // name, outside this dialog), so the id is re-resolved to the
+    // current name on save below; the picker itself selects by id
+    // and disambiguates duplicate names with the address.
+    var exitNodeId by rememberSaveable {
+        mutableStateOf(
+            profiles.firstOrNull { it.name == initial.exitNode.orEmpty() && !it.isAether }?.id
+        )
+    }
+    var finalMask by rememberSaveable { mutableStateOf(initial.finalMask.orEmpty()) }
+    var dialMode by rememberSaveable { mutableStateOf(initial.dialMode.orEmpty()) }
+    var psiphon by rememberSaveable { mutableStateOf(initial.psiphon.orEmpty()) }
+    var psiphonMode by rememberSaveable { mutableStateOf(initial.psiphonMode.orEmpty()) }
+    var psiphonCdnIps by rememberSaveable { mutableStateOf(initial.psiphonCdnIps.orEmpty()) }
+    var psiphonCdnSni by rememberSaveable { mutableStateOf(initial.psiphonCdnSni.orEmpty()) }
+    // 1.0.20 (audit UI, rotation): the CDN-set list is a list of
+    // enums, which rememberSaveable cannot store — keep the
+    // saveable list of their type strings and derive the enums.
+    var cdnSetTypes by rememberSaveable {
+        mutableStateOf(AetherPsiphonCdnSet.parse(initial.psiphonCdnSets).map { it.type })
+    }
+    val cdnSets: List<AetherPsiphonCdnSet> =
+        cdnSetTypes.mapNotNull { t -> AetherPsiphonCdnSet.entries.find { it.type == t } }
+    var psiphonRegion by rememberSaveable { mutableStateOf(initial.psiphonRegion.orEmpty().trim().uppercase(Locale.ROOT)) }
+    var psiphonBundledList by rememberSaveable { mutableStateOf(initial.psiphonBundledList ?: true) }
+    var tor by rememberSaveable { mutableStateOf(initial.tor.orEmpty()) }
+    var torBridges by rememberSaveable { mutableStateOf(initial.torBridges.orEmpty()) }
+    var torRelays by rememberSaveable { mutableStateOf(initial.torRelays.orEmpty()) }
+    var torBridgeLines by rememberSaveable { mutableStateOf(initial.torBridgeLines.orEmpty()) }
+    var command by rememberSaveable { mutableStateOf(initial.command.orEmpty()) }
+    var server by rememberSaveable { mutableStateOf(initial.server.orEmpty()) }
+    var serverPort by rememberSaveable { mutableStateOf(initial.serverPort.orEmpty()) }
     // 3.2.11 (PattNG ServerAetherKeysActivity): the WARP keys page opens
     // from the Aether editor, as in PattNG — a dialog, not a new screen,
     // so the Summit UI stays.
-    var showKeys by remember { mutableStateOf(false) }
+    var showKeys by rememberSaveable { mutableStateOf(false) }
     var showOther by rememberSaveable { mutableStateOf(dns.isNotBlank() || exitLoc.isNotBlank()) }
     var showCdnSets by rememberSaveable { mutableStateOf(cdnSets.isNotEmpty()) }
 
@@ -269,7 +288,6 @@ private fun AetherConfigEditor(
     val freedom = exitNode.isBlank()
     val isPsiphonAvailable = remember { AetherEngine.isPsiphonSupported(context) }
     val isTorTransportsAvailable = remember { AetherEngine.isTorTransportsSupported(context) }
-    val exitNames = profiles.filter { !it.isAether }.map { it.name }
 
     // 3.2.25 (PattNG AetherRegionField): the Exit country list —
     // regions the bundled Psiphon list offers plus what the core
@@ -305,7 +323,8 @@ private fun AetherConfigEditor(
         echDomain = echDomain.ifEmpty { null },
         dns = dns.ifEmpty { null },
         exitLoc = exitLoc.ifEmpty { null },
-        exitNode = exitNode.ifEmpty { null },
+        exitNode = (exitNodeId?.let { id -> profiles.firstOrNull { it.id == id }?.name }
+            ?: exitNode).ifEmpty { null },
         finalMask = finalMask.ifEmpty { null },
         dialMode = dialMode.ifEmpty { null },
         psiphon = psiphon.ifEmpty { null },
@@ -471,13 +490,17 @@ private fun AetherConfigEditor(
                     }
                 }
 
-                AetherPickerRow(
+                AetherExitNodePicker(
                     labelRes = R.string.aether_exit_node,
-                    options = exitNames,
-                    selected = exitNode,
+                    profiles = profiles,
+                    selectedId = exitNodeId,
+                    selectedName = exitNode,
                     noneLabel = stringResource(R.string.aether_exit_node_freedom),
                     supportingText = if (exitNode.isNotBlank()) stringResource(R.string.aether_hint_exit_node) else null,
-                    onSelect = { exitNode = it },
+                    onSelect = { id ->
+                        exitNodeId = id
+                        exitNode = id?.let { pid -> profiles.firstOrNull { it.id == pid }?.name }.orEmpty()
+                    },
                 )
                 AetherPresetField(
                     labelRes = R.string.aether_keys_final_mask,
@@ -578,7 +601,7 @@ private fun AetherConfigEditor(
                                     label = AETHER_CDN_SET_LABELS[set.ordinal],
                                     checked = set in cdnSets,
                                     onCheckedChange = { checked ->
-                                        cdnSets = if (checked) cdnSets + set else cdnSets - set
+                                        cdnSetTypes = if (checked) cdnSetTypes + set.type else cdnSetTypes - set.type
                                     },
                                 )
                             }
@@ -967,14 +990,21 @@ private fun AetherKeysDialog(vm: LiteViewModel, profiles: List<Profile>, onDismi
                     enabled = enabled,
                     onSelect = { vm.setAetherKeysSettings(settings.copy(fingerprint = AetherFingerprint.fromString(it))) },
                 )
-                AetherPickerRow(
+                AetherExitNodePicker(
                     labelRes = R.string.aether_exit_node,
-                    options = profiles.filter { !it.isAether }.map { it.name },
-                    selected = settings.exitNode,
+                    profiles = profiles,
+                    selectedId = profiles.firstOrNull { it.name == settings.exitNode && !it.isAether }?.id,
+                    selectedName = settings.exitNode,
                     noneLabel = stringResource(R.string.aether_exit_node_freedom),
                     supportingText = if (settings.exitNode.isNotBlank()) stringResource(R.string.aether_hint_exit_node) else null,
                     enabled = enabled,
-                    onSelect = { vm.setAetherKeysSettings(settings.copy(exitNode = it)) },
+                    onSelect = { id ->
+                        vm.setAetherKeysSettings(
+                            settings.copy(
+                                exitNode = id?.let { pid -> profiles.firstOrNull { it.id == pid }?.name }.orEmpty()
+                            )
+                        )
+                    },
                 )
                 AetherPresetField(
                     labelRes = R.string.aether_keys_final_mask,
@@ -1519,6 +1549,101 @@ private fun AetherPickerRow(
     }
 }
 
+/**
+ * Exit-node picker (1.0.20, audit UI): like [AetherPickerRow] but
+ * keyed by profile id, not display name — names are editable and
+ * non-unique, so a name-keyed picker cannot tell two same-named
+ * profiles apart and a rename silently dangles the stored value.
+ * Rows are disambiguated with the profile's address; the selection
+ * is the profile's id ([selectedId], null = freedom) and the caller
+ * re-resolves it to the profile's current name for storage, because
+ * the resolvers downstream (LiteVpnService, AetherKeys renewal)
+ * still look the exit node up by name. A stored name that matches
+ * no profile is shown as-is, so a dangling reference is visible
+ * instead of silently reading as freedom.
+ */
+@Composable
+private fun AetherExitNodePicker(
+    labelRes: Int,
+    profiles: List<Profile>,
+    selectedId: String?,
+    selectedName: String,
+    onSelect: (String?) -> Unit,
+    noneLabel: String? = null,
+    supportingText: String? = null,
+    enabled: Boolean = true,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val none = noneLabel ?: stringResource(R.string.aether_default, "—")
+    val candidates = profiles.filter { !it.isAether }
+    val selectedProfile = selectedId?.let { id -> candidates.firstOrNull { it.id == id } }
+        ?: candidates.firstOrNull { it.name == selectedName }
+    fun labelOf(p: Profile): String =
+        if (p.address.isBlank()) p.name
+        else p.name + " · " + p.address + if (p.port > 0) ":${p.port}" else ""
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, onClick = { expanded = true }),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(labelRes),
+                fontSize = 13.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = selectedProfile?.let(::labelOf) ?: selectedName.ifEmpty { none },
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) LiteColors.accent else LiteColors.textMuted,
+                fontFamily = Vazirmatn
+            )
+        }
+        if (supportingText != null) {
+            Text(
+                text = supportingText,
+                fontSize = 12.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = none,
+                        fontSize = 13.sp,
+                        fontFamily = Vazirmatn,
+                        color = LiteColors.text
+                    )
+                },
+                onClick = { onSelect(null); expanded = false }
+            )
+            candidates.forEach { profile ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = labelOf(profile),
+                            fontSize = 13.sp,
+                            fontFamily = Vazirmatn,
+                            color = LiteColors.text
+                        )
+                    },
+                    onClick = { onSelect(profile.id); expanded = false }
+                )
+            }
+        }
+    }
+}
+
 /** Label + switch row, with an optional summary line under the label. */
 @Composable
 private fun AetherSwitchRow(
@@ -1556,7 +1681,10 @@ private fun AetherSwitchRow(
             onCheckedChange = onChange,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = LiteColors.accent,
+                // 1.0.20 (audit UI): same accent-on-accent-track
+                // contrast flaw as the manual editor's switch —
+                // the thumb takes onAccent.
+                checkedThumbColor = LiteColors.onAccent,
                 checkedTrackColor = LiteColors.accent.copy(alpha = 0.5f)
             )
         )
