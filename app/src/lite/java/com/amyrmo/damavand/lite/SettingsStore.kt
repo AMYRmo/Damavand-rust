@@ -8,13 +8,21 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.liteDataStore: DataStore<Preferences> by preferencesDataStore(name = "lite_settings")
+// Audit (#28): a torn lite_settings.preferences_pb used to throw
+// CorruptionException out of every data.first() and brick the app
+// at launch. Replace a corrupt file with empty preferences (settings
+// reset to defaults) instead of crashing — data files are untouched.
+private val Context.liteDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "lite_settings",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /** Home interface choice (1.0.1.9 Portal port): "damavand" is the
  *  current Summit home, "portal" is the old v1 Portal home design. */
@@ -114,7 +122,7 @@ class SettingsStore(private val context: Context) {
         val KEY_ROOT_LAN_SHARE = booleanPreferencesKey("root_lan_share")
         // 3.2.11 (PattNG full parity): IPv6 (PattNG PREF_IPV6_ENABLED,
         // default true) + prefer-IPv6 (default false) + the Aether
-        // listen port (PattNG title_pref_aether_listen_port, 10819).
+        // listen port (PattNG title_pref_aether_listen_port, 10829).
         val KEY_IPV6_ENABLED = booleanPreferencesKey("ipv6_enabled")
         val KEY_PREFER_IPV6 = booleanPreferencesKey("prefer_ipv6")
         val KEY_AETHER_LISTEN_PORT = stringPreferencesKey("aether_listen_port")
@@ -152,15 +160,32 @@ class SettingsStore(private val context: Context) {
     // and the two apps install side by side, so sharing the port made
     // the rust core fail at startup with "Address already in use"
     // whenever Damavand's service was alive (seen on-device 1.0.0).
-    val socksPort: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_PORT] ?: if (XrayConfig.RUST_CORE) "1082" else "1080" }
+    // Audit (#74, #77): the Flow exposes the COERCED value the
+    // connection builder actually uses, not the raw stored string —
+    // 'abc' showed in Settings while 1082 was used. A stored 1080
+    // from the Go variant is migrated to 1082 in this variant, or
+    // the rust core hits the same port conflict the default was
+    // introduced to prevent.
+    val socksPort: Flow<String> = context.liteDataStore.data.map {
+        val raw = it[KEY_SOCKS_PORT]?.toIntOrNull()?.coerceIn(1, 65535)
+        when {
+            raw == null -> if (XrayConfig.RUST_CORE) "1082" else "1080"
+            raw == 1080 && XrayConfig.RUST_CORE -> "1082"
+            else -> raw.toString()
+        }
+    }
     // 1.0.1.9 (Portal): persisted home-interface choice, default Damavand.
-    val homeDesign: Flow<String> = context.liteDataStore.data.map { it[KEY_HOME_DESIGN] ?: HOME_DESIGN_DAMAVAND }
+    val homeDesign: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_HOME_DESIGN]?.takeIf { v -> v == HOME_DESIGN_DAMAVAND || v == HOME_DESIGN_PORTAL } ?: HOME_DESIGN_DAMAVAND
+    }
     val socksUser: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_USER] ?: "" }
     val socksPass: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_PASS] ?: "" }
     val socksUdp: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SOCKS_UDP] ?: true }
     val socksShareLan: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SOCKS_SHARE_LAN] ?: false }
     val socksDynamicPort: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SOCKS_DYNAMIC_PORT] ?: false }
-    val mtu: Flow<String> = context.liteDataStore.data.map { it[KEY_MTU] ?: "1500" }
+    val mtu: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_MTU]?.toIntOrNull()?.coerceIn(576, 9000)?.toString() ?: "1500"
+    }
     val ifaceAddr: Flow<String> = context.liteDataStore.data.map { it[KEY_IFACE_ADDR] ?: "10.8.0.2" }
     val httpProxy: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_HTTP_PROXY] ?: false }
     val fakeDns: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_FAKE_DNS] ?: false }
@@ -169,14 +194,24 @@ class SettingsStore(private val context: Context) {
     // 1.0.5 (ZedSecure): ads blocking toggle; default true preserves
     // the previous always-on behaviour.
     val blockAds: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_BLOCK_ADS] ?: true }
-    val coreLogLevel: Flow<String> = context.liteDataStore.data.map { it[KEY_CORE_LOGLEVEL] ?: "warning" }
-    val domainStrategy: Flow<String> = context.liteDataStore.data.map { it[KEY_DOMAIN_STRATEGY] ?: "IPIfNonMatch" }
-    val muxConcurrency: Flow<String> = context.liteDataStore.data.map { it[KEY_MUX_CONCURRENCY] ?: "8" }
-    val muxXudpConcurrency: Flow<String> = context.liteDataStore.data.map { it[KEY_MUX_XUDP_CONCURRENCY] ?: "8" }
+    val coreLogLevel: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_CORE_LOGLEVEL]?.lowercase()?.takeIf { v -> v in setOf("error", "warning", "info", "debug", "none") } ?: "warning"
+    }
+    val domainStrategy: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_DOMAIN_STRATEGY]?.takeIf { v -> v in setOf("AsIs", "IPIfNonMatch", "IPOnDemand") } ?: "IPIfNonMatch"
+    }
+    val muxConcurrency: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_MUX_CONCURRENCY]?.toIntOrNull()?.coerceIn(1, 1024)?.toString() ?: "8"
+    }
+    val muxXudpConcurrency: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_MUX_XUDP_CONCURRENCY]?.toIntOrNull()?.coerceIn(1, 1024)?.toString() ?: "8"
+    }
     val muxXudpQuic: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_MUX_XUDP_QUIC] ?: false }
     val domesticDns: Flow<String> = context.liteDataStore.data.map { it[KEY_DOMESTIC_DNS] ?: "" }
     val dnsHosts: Flow<String> = context.liteDataStore.data.map { it[KEY_DNS_HOSTS] ?: "" }
-    val realPingConcurrency: Flow<String> = context.liteDataStore.data.map { it[KEY_REAL_PING_CONCURRENCY] ?: "5" }
+    val realPingConcurrency: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_REAL_PING_CONCURRENCY]?.toIntOrNull()?.coerceIn(1, 20)?.toString() ?: "5"
+    }
     val ipApiUrl: Flow<String> = context.liteDataStore.data.map { it[KEY_IP_API_URL] ?: "https://ipinfo.io/json" }
     val proxyOnly: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_PROXY_ONLY] ?: false }
     val showSpeedNotif: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SHOW_SPEED_NOTIF] ?: true }
@@ -187,15 +222,23 @@ class SettingsStore(private val context: Context) {
     val doubleColumn: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_DOUBLE_COLUMN] ?: false }
 
     // 3.2.0: app language — "auto" (system), "fa" or "en".
-    val language: Flow<String> = context.liteDataStore.data.map { it[KEY_LANGUAGE] ?: "auto" }
+    val language: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_LANGUAGE]?.takeIf { v -> v in setOf("auto", "fa", "en") } ?: "auto"
+    }
     // 3.2.5: day/night theme — "system" (follow the device), "dark" or "light".
-    val themeMode: Flow<String> = context.liteDataStore.data.map { it[KEY_THEME_MODE] ?: "system" }
+    val themeMode: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_THEME_MODE]?.takeIf { v -> v in setOf("system", "dark", "light") } ?: "system"
+    }
     val autoStartBoot: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_AUTO_START_BOOT] ?: false }
     val subAutoTest: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SUB_AUTO_TEST] ?: true }
     val subAutoSort: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SUB_AUTO_SORT] ?: false }
     val subAutoRemoveInvalid: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SUB_AUTO_REMOVE_INVALID] ?: false }
-    val hevLogLevel: Flow<String> = context.liteDataStore.data.map { it[KEY_HEV_LOGLEVEL] ?: "warning" }
-    val hevRwTimeout: Flow<String> = context.liteDataStore.data.map { it[KEY_HEV_RW_TIMEOUT] ?: "0" }
+    val hevLogLevel: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_HEV_LOGLEVEL]?.lowercase()?.takeIf { v -> v in setOf("error", "warning", "info", "debug", "none") } ?: "warning"
+    }
+    val hevRwTimeout: Flow<String> = context.liteDataStore.data.map {
+        it[KEY_HEV_RW_TIMEOUT]?.toIntOrNull()?.takeIf { v -> v >= 0 }?.toString() ?: "0"
+    }
     // 3.2.0 (PattNG): groups flagged as leastPing balancers (keys are
     // subscription URLs; "" is the manual group).
     val balancerGroups: Flow<Set<String>> =
@@ -205,18 +248,31 @@ class SettingsStore(private val context: Context) {
     suspend fun balancerGroupsNow(): Set<String> = balancerGroups.first()
 
     // 3.2.8 (Auto): the selected group, shared by Servers + Home.
+    // Audit (#76): null, "" and "__all__" all meant "all groups"
+    // depending on the writer — normalise all three to null on read.
     val selectedGroup: Flow<String?> =
-        context.liteDataStore.data.map { it[KEY_SELECTED_GROUP] }
+        context.liteDataStore.data.map {
+            when (val v = it[KEY_SELECTED_GROUP]) {
+                null, "", "__all__" -> null
+                else -> v
+            }
+        }
     // 3.2.8 (Auto tuning — Damavand's defaults: check 30 s, sweep
     // 10 min, switch margin 30%, retry on).
     val autoProbeUrl: Flow<String> =
         context.liteDataStore.data.map { it[KEY_AUTO_PROBE_URL] ?: "" }
     val autoCheckSeconds: Flow<String> =
-        context.liteDataStore.data.map { it[KEY_AUTO_CHECK_SECONDS] ?: "30" }
+        context.liteDataStore.data.map {
+            it[KEY_AUTO_CHECK_SECONDS]?.toIntOrNull()?.coerceIn(10, 600)?.toString() ?: "30"
+        }
     val autoSweepMinutes: Flow<String> =
-        context.liteDataStore.data.map { it[KEY_AUTO_SWEEP_MINUTES] ?: "10" }
+        context.liteDataStore.data.map {
+            it[KEY_AUTO_SWEEP_MINUTES]?.toIntOrNull()?.coerceIn(1, 120)?.toString() ?: "10"
+        }
     val autoSwitchMargin: Flow<String> =
-        context.liteDataStore.data.map { it[KEY_AUTO_SWITCH_MARGIN] ?: "30" }
+        context.liteDataStore.data.map {
+            it[KEY_AUTO_SWITCH_MARGIN]?.toIntOrNull()?.coerceIn(5, 90)?.toString() ?: "30"
+        }
     val autoRetry: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_AUTO_RETRY] ?: true }
 
@@ -237,13 +293,15 @@ class SettingsStore(private val context: Context) {
     val rootMode: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_ROOT_MODE] ?: false }
     // 3.2.11 (PattNG full parity): IPv6 on by default (PattNG's
-    // DEFAULT_IPV6_ENABLED), prefer-IPv6 off, Aether listen port 10819.
+    // DEFAULT_IPV6_ENABLED), prefer-IPv6 off, Aether listen port 10829.
     val ipv6Enabled: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_IPV6_ENABLED] ?: true }
     val preferIpv6: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_PREFER_IPV6] ?: false }
     val aetherListenPort: Flow<String> =
-        context.liteDataStore.data.map { it[KEY_AETHER_LISTEN_PORT] ?: "10819" }
+        context.liteDataStore.data.map {
+            it[KEY_AETHER_LISTEN_PORT]?.toIntOrNull()?.coerceIn(1024, 65535)?.toString() ?: "10829"
+        }
     val aetherKeysSettings: Flow<String> =
         context.liteDataStore.data.map { it[KEY_AETHER_KEYS_SETTINGS] ?: "" }
     val assetGeoipUrl: Flow<String> =
@@ -275,36 +333,86 @@ class SettingsStore(private val context: Context) {
     }
 
     // 3.1.0 (PattNG): connection settings.
-    suspend fun setTestUrl(v: String) = context.liteDataStore.edit { it[KEY_TEST_URL] = v }
+    // Audit (#73): string setters validate (or coerce) instead of
+    // storing any garbage verbatim — a corrupt/restored value used
+    // to flow straight into the Xray config or the UI. Invalid
+    // input is ignored, keeping the previous good value.
+    suspend fun setTestUrl(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.startsWith("http://") || t.startsWith("https://")) {
+            context.liteDataStore.edit { it[KEY_TEST_URL] = v }
+        }
+    }
     suspend fun setMux(v: Boolean) = context.liteDataStore.edit { it[KEY_MUX] = v }
     suspend fun setSniffing(v: Boolean) = context.liteDataStore.edit { it[KEY_SNIFFING] = v }
     suspend fun setFragment(v: Boolean) = context.liteDataStore.edit { it[KEY_FRAGMENT] = v }
     suspend fun setDnsServers(v: String) = context.liteDataStore.edit { it[KEY_DNS_SERVERS] = v }
-    suspend fun setRoutingMode(v: String) = context.liteDataStore.edit { it[KEY_ROUTING_MODE] = v }
+    suspend fun setRoutingMode(v: String) {
+        if (v in setOf("global", "bypass_lan", "bypass_ir", "bypass_lan_ir", "custom")) {
+            context.liteDataStore.edit { it[KEY_ROUTING_MODE] = v }
+        }
+    }
     suspend fun setBlockAds(v: Boolean) = context.liteDataStore.edit { it[KEY_BLOCK_ADS] = v }
 
     // 3.2.0 (PattNG parity).
-    suspend fun setSocksPort(v: String) = context.liteDataStore.edit { it[KEY_SOCKS_PORT] = v }
-    suspend fun setHomeDesign(v: String) = context.liteDataStore.edit { it[KEY_HOME_DESIGN] = v }
+    suspend fun setSocksPort(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.toIntOrNull() in 1..65535) {
+            context.liteDataStore.edit { it[KEY_SOCKS_PORT] = v }
+        }
+    }
+    suspend fun setHomeDesign(v: String) {
+        if (v == HOME_DESIGN_DAMAVAND || v == HOME_DESIGN_PORTAL) {
+            context.liteDataStore.edit { it[KEY_HOME_DESIGN] = v }
+        }
+    }
     suspend fun setSocksUser(v: String) = context.liteDataStore.edit { it[KEY_SOCKS_USER] = v }
     suspend fun setSocksPass(v: String) = context.liteDataStore.edit { it[KEY_SOCKS_PASS] = v }
     suspend fun setSocksUdp(v: Boolean) = context.liteDataStore.edit { it[KEY_SOCKS_UDP] = v }
     suspend fun setSocksShareLan(v: Boolean) = context.liteDataStore.edit { it[KEY_SOCKS_SHARE_LAN] = v }
     suspend fun setSocksDynamicPort(v: Boolean) = context.liteDataStore.edit { it[KEY_SOCKS_DYNAMIC_PORT] = v }
-    suspend fun setMtu(v: String) = context.liteDataStore.edit { it[KEY_MTU] = v }
+    suspend fun setMtu(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.toIntOrNull() in 576..9000) {
+            context.liteDataStore.edit { it[KEY_MTU] = v }
+        }
+    }
     suspend fun setIfaceAddr(v: String) = context.liteDataStore.edit { it[KEY_IFACE_ADDR] = v }
     suspend fun setHttpProxy(v: Boolean) = context.liteDataStore.edit { it[KEY_HTTP_PROXY] = v }
     suspend fun setFakeDns(v: Boolean) = context.liteDataStore.edit { it[KEY_FAKE_DNS] = v }
     suspend fun setLocalDns(v: Boolean) = context.liteDataStore.edit { it[KEY_LOCAL_DNS] = v }
     suspend fun setRouteOnly(v: Boolean) = context.liteDataStore.edit { it[KEY_ROUTE_ONLY] = v }
-    suspend fun setCoreLogLevel(v: String) = context.liteDataStore.edit { it[KEY_CORE_LOGLEVEL] = v }
-    suspend fun setDomainStrategy(v: String) = context.liteDataStore.edit { it[KEY_DOMAIN_STRATEGY] = v }
-    suspend fun setMuxConcurrency(v: String) = context.liteDataStore.edit { it[KEY_MUX_CONCURRENCY] = v }
-    suspend fun setMuxXudpConcurrency(v: String) = context.liteDataStore.edit { it[KEY_MUX_XUDP_CONCURRENCY] = v }
+    suspend fun setCoreLogLevel(v: String) {
+        if (v.lowercase() in setOf("error", "warning", "info", "debug", "none")) {
+            context.liteDataStore.edit { it[KEY_CORE_LOGLEVEL] = v.lowercase() }
+        }
+    }
+    suspend fun setDomainStrategy(v: String) {
+        if (v in setOf("AsIs", "IPIfNonMatch", "IPOnDemand")) {
+            context.liteDataStore.edit { it[KEY_DOMAIN_STRATEGY] = v }
+        }
+    }
+    suspend fun setMuxConcurrency(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.toIntOrNull() in 1..1024) {
+            context.liteDataStore.edit { it[KEY_MUX_CONCURRENCY] = v }
+        }
+    }
+    suspend fun setMuxXudpConcurrency(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.toIntOrNull() in 1..1024) {
+            context.liteDataStore.edit { it[KEY_MUX_XUDP_CONCURRENCY] = v }
+        }
+    }
     suspend fun setMuxXudpQuic(v: Boolean) = context.liteDataStore.edit { it[KEY_MUX_XUDP_QUIC] = v }
     suspend fun setDomesticDns(v: String) = context.liteDataStore.edit { it[KEY_DOMESTIC_DNS] = v }
     suspend fun setDnsHosts(v: String) = context.liteDataStore.edit { it[KEY_DNS_HOSTS] = v }
-    suspend fun setRealPingConcurrency(v: String) = context.liteDataStore.edit { it[KEY_REAL_PING_CONCURRENCY] = v }
+    suspend fun setRealPingConcurrency(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.toIntOrNull() in 1..20) {
+            context.liteDataStore.edit { it[KEY_REAL_PING_CONCURRENCY] = v }
+        }
+    }
     suspend fun setIpApiUrl(v: String) = context.liteDataStore.edit { it[KEY_IP_API_URL] = v }
     suspend fun setProxyOnly(v: Boolean) = context.liteDataStore.edit { it[KEY_PROXY_ONLY] = v }
     suspend fun setShowSpeedNotif(v: Boolean) = context.liteDataStore.edit { it[KEY_SHOW_SPEED_NOTIF] = v }
@@ -312,14 +420,31 @@ class SettingsStore(private val context: Context) {
     suspend fun setShowAllGroups(v: Boolean) = context.liteDataStore.edit { it[KEY_SHOW_ALL_GROUPS] = v }
     suspend fun setDoubleColumn(v: Boolean) = context.liteDataStore.edit { it[KEY_DOUBLE_COLUMN] = v }
 
-    suspend fun setLanguage(v: String) = context.liteDataStore.edit { it[KEY_LANGUAGE] = v }
-    suspend fun setThemeMode(v: String) = context.liteDataStore.edit { it[KEY_THEME_MODE] = v }
+    suspend fun setLanguage(v: String) {
+        if (v in setOf("auto", "fa", "en")) {
+            context.liteDataStore.edit { it[KEY_LANGUAGE] = v }
+        }
+    }
+    suspend fun setThemeMode(v: String) {
+        if (v in setOf("system", "dark", "light")) {
+            context.liteDataStore.edit { it[KEY_THEME_MODE] = v }
+        }
+    }
     suspend fun setAutoStartBoot(v: Boolean) = context.liteDataStore.edit { it[KEY_AUTO_START_BOOT] = v }
     suspend fun setSubAutoTest(v: Boolean) = context.liteDataStore.edit { it[KEY_SUB_AUTO_TEST] = v }
     suspend fun setSubAutoSort(v: Boolean) = context.liteDataStore.edit { it[KEY_SUB_AUTO_SORT] = v }
     suspend fun setSubAutoRemoveInvalid(v: Boolean) = context.liteDataStore.edit { it[KEY_SUB_AUTO_REMOVE_INVALID] = v }
-    suspend fun setHevLogLevel(v: String) = context.liteDataStore.edit { it[KEY_HEV_LOGLEVEL] = v }
-    suspend fun setHevRwTimeout(v: String) = context.liteDataStore.edit { it[KEY_HEV_RW_TIMEOUT] = v }
+    suspend fun setHevLogLevel(v: String) {
+        if (v.lowercase() in setOf("error", "warning", "info", "debug", "none")) {
+            context.liteDataStore.edit { it[KEY_HEV_LOGLEVEL] = v.lowercase() }
+        }
+    }
+    suspend fun setHevRwTimeout(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || (t.toIntOrNull() ?: -1) >= 0) {
+            context.liteDataStore.edit { it[KEY_HEV_RW_TIMEOUT] = v }
+        }
+    }
     suspend fun setBalancerGroup(key: String, on: Boolean) {
         context.liteDataStore.edit {
             val cur = (it[KEY_BALANCER_GROUPS] ?: emptySet()).toMutableSet()
@@ -330,15 +455,32 @@ class SettingsStore(private val context: Context) {
 
     // 3.2.8 (Auto).
     suspend fun setSelectedGroup(v: String?) {
+        // Audit (#76): "" and "__all__" normalise to null ("all").
         context.liteDataStore.edit {
-            if (v == null) it.remove(KEY_SELECTED_GROUP) else it[KEY_SELECTED_GROUP] = v
+            if (v == null || v.isEmpty() || v == "__all__") it.remove(KEY_SELECTED_GROUP)
+            else it[KEY_SELECTED_GROUP] = v
         }
     }
 
     suspend fun setAutoProbeUrl(v: String) = context.liteDataStore.edit { it[KEY_AUTO_PROBE_URL] = v }
-    suspend fun setAutoCheckSeconds(v: String) = context.liteDataStore.edit { it[KEY_AUTO_CHECK_SECONDS] = v }
-    suspend fun setAutoSweepMinutes(v: String) = context.liteDataStore.edit { it[KEY_AUTO_SWEEP_MINUTES] = v }
-    suspend fun setAutoSwitchMargin(v: String) = context.liteDataStore.edit { it[KEY_AUTO_SWITCH_MARGIN] = v }
+    suspend fun setAutoCheckSeconds(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || (t.toIntOrNull() ?: -1) >= 0) {
+            context.liteDataStore.edit { it[KEY_AUTO_CHECK_SECONDS] = v }
+        }
+    }
+    suspend fun setAutoSweepMinutes(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.toIntOrNull() in 1..120) {
+            context.liteDataStore.edit { it[KEY_AUTO_SWEEP_MINUTES] = v }
+        }
+    }
+    suspend fun setAutoSwitchMargin(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.toIntOrNull() in 5..90) {
+            context.liteDataStore.edit { it[KEY_AUTO_SWITCH_MARGIN] = v }
+        }
+    }
     suspend fun setAutoRetry(v: Boolean) = context.liteDataStore.edit { it[KEY_AUTO_RETRY] = v }
     // 3.2.9 (PattNG, the rest).
     suspend fun setDynamicColor(v: Boolean) = context.liteDataStore.edit { it[KEY_DYNAMIC_COLOR] = v }
@@ -352,7 +494,12 @@ class SettingsStore(private val context: Context) {
     // 3.2.11 (PattNG full parity).
     suspend fun setIpv6Enabled(v: Boolean) = context.liteDataStore.edit { it[KEY_IPV6_ENABLED] = v }
     suspend fun setPreferIpv6(v: Boolean) = context.liteDataStore.edit { it[KEY_PREFER_IPV6] = v }
-    suspend fun setAetherListenPort(v: String) = context.liteDataStore.edit { it[KEY_AETHER_LISTEN_PORT] = v }
+    suspend fun setAetherListenPort(v: String) {
+        val t = v.trim()
+        if (t.isEmpty() || t.toIntOrNull() in 1..65535) {
+            context.liteDataStore.edit { it[KEY_AETHER_LISTEN_PORT] = v }
+        }
+    }
     suspend fun setAetherKeysSettings(v: String) = context.liteDataStore.edit { it[KEY_AETHER_KEYS_SETTINGS] = v }
     suspend fun setAssetGeoipUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_GEOIP_URL] = v }
     suspend fun setAssetGeositeUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_GEOSITE_URL] = v }
@@ -368,10 +515,53 @@ class SettingsStore(private val context: Context) {
             val cur = try {
                 org.json.JSONObject(it[KEY_AUTO_LAST_PICK] ?: "{}")
             } catch (_: Exception) {
-                org.json.JSONObject()
+                // Audit (#75): a corrupt entry used to wipe the whole
+                // map on the next save — salvage the intact pairs.
+                salvageAutoPicks(it[KEY_AUTO_LAST_PICK])
             }
             cur.put(autoId, profileId)
             it[KEY_AUTO_LAST_PICK] = cur.toString()
+        }
+    }
+
+    private fun salvageAutoPicks(raw: String?): org.json.JSONObject {
+        val out = org.json.JSONObject()
+        if (raw.isNullOrBlank()) return out
+        val regex = Regex("\"([^\"]+)\"\\s*:\\s*\"([^\"]*)\"")
+        for (m in regex.findAll(raw)) {
+            runCatching { out.put(m.groupValues[1], m.groupValues[2]) }
+        }
+        return out
+    }
+
+    /** Replace the whole auto-pick map (backup restore, audit #46). */
+    suspend fun setAutoLastPickMap(map: Map<String, String>) {
+        context.liteDataStore.edit {
+            val obj = org.json.JSONObject()
+            map.forEach { (k, v) -> obj.put(k, v) }
+            it[KEY_AUTO_LAST_PICK] = obj.toString()
+        }
+    }
+
+    /** Drop every auto pick pointing at one of [profileIds] (audit #9). */
+    suspend fun removeAutoLastPickValues(profileIds: Set<String>) {
+        if (profileIds.isEmpty()) return
+        context.liteDataStore.edit {
+            val raw = it[KEY_AUTO_LAST_PICK] ?: return@edit
+            val cur = try {
+                org.json.JSONObject(raw)
+            } catch (_: Exception) {
+                salvageAutoPicks(raw)
+            }
+            var changed = false
+            val keys = cur.keys()
+            val toRemove = mutableListOf<String>()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (cur.optString(k) in profileIds) toRemove += k
+            }
+            toRemove.forEach { cur.remove(it); changed = true }
+            if (changed) it[KEY_AUTO_LAST_PICK] = cur.toString()
         }
     }
 
@@ -416,7 +606,7 @@ class SettingsStore(private val context: Context) {
     suspend fun ipv6EnabledNow(): Boolean = ipv6Enabled.first()
     suspend fun preferIpv6Now(): Boolean = preferIpv6.first()
     suspend fun aetherListenPortNow(): Int =
-        aetherListenPort.first().toIntOrNull()?.coerceIn(1024, 65535) ?: 10819
+        aetherListenPort.first().toIntOrNull()?.coerceIn(1024, 65535) ?: 10829
     suspend fun aetherKeysSettingsNow(): AetherKeysSettings =
         AetherKeysSettings.fromJson(aetherKeysSettings.first()) ?: AetherKeysSettings()
     suspend fun showSpeedNotifNow(): Boolean = showSpeedNotif.first()
@@ -439,13 +629,18 @@ class SettingsStore(private val context: Context) {
         context.liteDataStore.data.first()[KEY_AUTO_LAST_PICK] ?: "{}"
 
     /** The Auto tuning snapshot for one connection build. */
-    suspend fun autoTuningNow(): AutoSelectTuning = AutoSelectTuning(
-        probeUrl = autoProbeUrl.first().trim(),
-        activeIntervalSec = autoCheckSeconds.first().toIntOrNull()?.coerceIn(10, 600) ?: 30,
-        sweepIntervalMin = autoSweepMinutes.first().toIntOrNull()?.coerceIn(1, 120) ?: 10,
-        switchMarginPercent = autoSwitchMargin.first().toIntOrNull()?.coerceIn(5, 90) ?: 30,
-        retry = autoRetry.first(),
-    )
+    suspend fun autoTuningNow(): AutoSelectTuning {
+        // Audit (#27): ONE DataStore read — five separate reads used
+        // to let an edit land mid-build and produce a torn mix.
+        val prefs = context.liteDataStore.data.first()
+        return AutoSelectTuning(
+            probeUrl = (prefs[KEY_AUTO_PROBE_URL] ?: "").trim(),
+            activeIntervalSec = prefs[KEY_AUTO_CHECK_SECONDS]?.toIntOrNull()?.coerceIn(10, 600) ?: 30,
+            sweepIntervalMin = prefs[KEY_AUTO_SWEEP_MINUTES]?.toIntOrNull()?.coerceIn(1, 120) ?: 10,
+            switchMarginPercent = prefs[KEY_AUTO_SWITCH_MARGIN]?.toIntOrNull()?.coerceIn(5, 90) ?: 30,
+            retry = prefs[KEY_AUTO_RETRY] ?: true,
+        )
+    }
 
     suspend fun languageNow(): String = language.first()
 
@@ -469,48 +664,51 @@ class SettingsStore(private val context: Context) {
 
     /** The full Xray settings snapshot for one connection build. */
     suspend fun xraySettingsNow(routingStore: RoutingStore): XrayConfig.XraySettings {
+        // Audit (#27): ONE DataStore read for the whole snapshot —
+        // the old code called .first() ~25 times, so an edit landing
+        // mid-build produced a torn mix (new SOCKS port with old mux,
+        // fragment and DNS) in a single connection.
+        val prefs = context.liteDataStore.data.first()
         val routing = routingStore.loadRouting()
-        val hosts = dnsHosts.first().split(",").mapNotNull { entry ->
+        val hosts = (prefs[KEY_DNS_HOSTS] ?: "").split(",").mapNotNull { entry ->
             val parts = entry.split("=").map { it.trim() }
             if (parts.size == 2 && parts[0].isNotEmpty() && parts[1].isNotEmpty()) parts[0] to parts[1] else null
         }.toMap()
+        val socksPortRaw = prefs[KEY_SOCKS_PORT]?.toIntOrNull()?.coerceIn(1, 65535)
+        val socksPort = when {
+            socksPortRaw == null -> if (XrayConfig.RUST_CORE) 1082 else 1080
+            socksPortRaw == 1080 && XrayConfig.RUST_CORE -> 1082
+            else -> socksPortRaw
+        }
         return XrayConfig.XraySettings(
-            muxEnabled = mux.first(),
-            sniffingEnabled = sniffing.first(),
-            fragmentEnabled = fragment.first(),
-            dnsServers = dnsServers.first().split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            muxEnabled = prefs[KEY_MUX] ?: false,
+            sniffingEnabled = prefs[KEY_SNIFFING] ?: true,
+            fragmentEnabled = prefs[KEY_FRAGMENT] ?: false,
+            dnsServers = (prefs[KEY_DNS_SERVERS] ?: "8.8.8.8,1.1.1.1").split(",").map { it.trim() }.filter { it.isNotEmpty() }
                 .ifEmpty { listOf("8.8.8.8", "1.1.1.1") },
-            routingMode = routingMode.first(),
+            routingMode = prefs[KEY_ROUTING_MODE]?.takeIf { it in setOf("global", "bypass_lan", "bypass_ir", "bypass_lan_ir", "custom") } ?: "bypass_lan",
             customRules = routing.rules,
-            socksPort = socksPortNow(),
-            socksUser = socksUser.first().trim(),
-            socksPass = socksPass.first(),
-            socksUdp = socksUdp.first(),
-            socksShareLan = socksShareLan.first(),
-            httpProxyEnabled = httpProxy.first(),
-            fakeDnsEnabled = fakeDns.first(),
-            routeOnly = routeOnly.first(),
-            blockAds = blockAds.first(),
-            coreLogLevel = coreLogLevel.first(),
-            domainStrategy = domainStrategy.first(),
-            muxConcurrency = muxConcurrency.first().toIntOrNull()?.coerceIn(1, 1024) ?: 8,
-            muxXudpConcurrency = muxXudpConcurrency.first().toIntOrNull()?.coerceIn(1, 1024) ?: 8,
-            muxXudpQuic = muxXudpQuic.first(),
-            domesticDns = domesticDns.first().trim(),
+            socksPort = socksPort,
+            socksUser = (prefs[KEY_SOCKS_USER] ?: "").trim(),
+            socksPass = prefs[KEY_SOCKS_PASS] ?: "",
+            socksUdp = prefs[KEY_SOCKS_UDP] ?: true,
+            socksShareLan = prefs[KEY_SOCKS_SHARE_LAN] ?: false,
+            httpProxyEnabled = prefs[KEY_HTTP_PROXY] ?: false,
+            fakeDnsEnabled = prefs[KEY_FAKE_DNS] ?: false,
+            routeOnly = prefs[KEY_ROUTE_ONLY] ?: false,
+            blockAds = prefs[KEY_BLOCK_ADS] ?: true,
+            coreLogLevel = prefs[KEY_CORE_LOGLEVEL]?.lowercase()?.takeIf { it in setOf("error", "warning", "info", "debug", "none") } ?: "warning",
+            domainStrategy = prefs[KEY_DOMAIN_STRATEGY]?.takeIf { it in setOf("AsIs", "IPIfNonMatch", "IPOnDemand") } ?: "IPIfNonMatch",
+            muxConcurrency = prefs[KEY_MUX_CONCURRENCY]?.toIntOrNull()?.coerceIn(1, 1024) ?: 8,
+            muxXudpConcurrency = prefs[KEY_MUX_XUDP_CONCURRENCY]?.toIntOrNull()?.coerceIn(1, 1024) ?: 8,
+            muxXudpQuic = prefs[KEY_MUX_XUDP_QUIC] ?: false,
+            domesticDns = (prefs[KEY_DOMESTIC_DNS] ?: "").trim(),
             dnsHosts = hosts,
-            mtu = mtuNow(),
-            ifaceAddr = ifaceAddrNow(),
-            // 3.2.11 (PattNG full parity): IPv6 gates the WG IPv6
-            // addresses + the tun's IPv6 side (CoreOutboundBuilder).
-            ipv6Enabled = ipv6EnabledNow(),
-            // 1.0.4 (C-8): the two switches the snapshot used to drop —
-            // tun mode is Xray-tun (no HEV) and the local proxy switch.
-            // connectWinner still overrides both with the full rule
-            // (proxy-only / root / HEV), and realTest forces its own
-            // values, so this only makes the snapshot truthful for the
-            // callers that use it as-is (test-all, key renewal).
-            tunMode = !useHevNow(),
-            localProxyEnabled = localProxyNow(),
+            mtu = prefs[KEY_MTU]?.toIntOrNull()?.coerceIn(576, 9000) ?: 1500,
+            ifaceAddr = (prefs[KEY_IFACE_ADDR] ?: "").trim().ifEmpty { "10.8.0.2" },
+            ipv6Enabled = prefs[KEY_IPV6_ENABLED] ?: true,
+            tunMode = !(prefs[KEY_USE_HEV] ?: true),
+            localProxyEnabled = prefs[KEY_LOCAL_PROXY] ?: true,
         )
     }
 }
