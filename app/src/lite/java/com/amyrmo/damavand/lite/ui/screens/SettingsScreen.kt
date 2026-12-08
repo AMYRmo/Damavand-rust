@@ -45,6 +45,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -170,10 +171,10 @@ fun SettingsScreen(
     // 3.2.11 (PattNG full parity): IPv6 + prefer-IPv6 + Aether listen port.
     val ipv6Enabled by vm.ipv6Enabled.collectAsState(initial = true)
     val preferIpv6 by vm.preferIpv6.collectAsState(initial = false)
-    val aetherListenPort by vm.aetherListenPort.collectAsState(initial = "10819")
-    var editField by remember { mutableStateOf<String?>(null) } // see the dialog below
+    val aetherListenPort by vm.aetherListenPort.collectAsState(initial = "10829")
+    var editField by rememberSaveable { mutableStateOf<String?>(null) } // see the dialog below
     // 3.2.11 (PattNG UserAssetUrlActivity): which asset's URL dialog is open, if any.
-    var assetUrlKind by remember { mutableStateOf<String?>(null) }
+    var assetUrlKind by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -955,7 +956,12 @@ fun SettingsScreen(
                                 if (st.updateAvailable) {
                                     stringResource(
                                         R.string.update_check_available,
-                                        LiteFormat.toPersian(st.tag.removePrefix("lite-v"))
+                                        // 1.0.20 (audit UI): the tag is
+                                        // rust-vX.Y.Z — strip that prefix
+                                        // too, not just lite-v.
+                                        LiteFormat.toPersian(
+                                            st.tag.removePrefix("lite-v").removePrefix("rust-v")
+                                        )
                                     )
                                 } else {
                                     stringResource(R.string.update_check_latest)
@@ -1072,7 +1078,15 @@ fun SettingsScreen(
                 // looked empty. Show the effective URL; saving stores
                 // it as an explicit override (same behaviour).
                 autoProbeUrl.ifBlank { AutoSelect.DEFAULT_PROBE_URL },
-                { v: String -> vm.setAutoProbeUrl(v); true }
+                { v: String ->
+                    // 1.0.20 (audit UI): saving the dialog unchanged
+                    // stored the literal default, freezing it — a
+                    // later built-in default change was then ignored
+                    // on this install. The literal default saves back
+                    // as blank (i.e. "use the built-in default").
+                    vm.setAutoProbeUrl(if (v.trim() == AutoSelect.DEFAULT_PROBE_URL) "" else v)
+                    true
+                }
             )
             else -> Quadruple(
                 R.string.test_url_title, R.string.test_url_desc, testUrl,
@@ -1095,6 +1109,7 @@ fun SettingsScreen(
             descRes = descRes,
             initial = initial,
             numericRange = numericRange,
+            trimOnSave = field != "socks_pass",
             // 1.0.16 (audit UI-27): blank is a legitimate stored state
             // for the auth/DNS/hosts/probe-URL fields (and the HEV
             // timeout, which falls back to 300/60) — without this the
@@ -1176,10 +1191,15 @@ private fun TextEditDialog(
     numericRange: IntRange? = null,
     allowBlank: Boolean = false,
     customValid: ((String) -> Boolean)? = null,
+    // 1.0.20 (audit UI): the SOCKS password is saved verbatim —
+    // a leading/trailing space is part of the password, and
+    // trimming it stored a password that looks identical but
+    // fails auth. Every other field still trims.
+    trimOnSave: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
-    var value by remember { mutableStateOf(initial) }
+    var value by rememberSaveable { mutableStateOf(initial) }
     // 1.0.16 (audit UI-27/UI-30): see the call site — blank is allowed
     // for the clearable fields, and hev_rw_timeout has its own shape.
     val valid = (allowBlank || value.isNotBlank()) &&
@@ -1251,7 +1271,7 @@ private fun TextEditDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { if (valid) onSave(value.trim()) },
+                onClick = { if (valid) onSave(if (trimOnSave) value.trim() else value) },
                 enabled = valid
             ) {
                 Text(
@@ -1558,7 +1578,7 @@ private fun SettingsGroup(labelRes: Int, content: @Composable ColumnScope.() -> 
     // sits inside the surface + hairline card, only the content
     // is hidden. (The clickable stays on the header row only, so
     // tapping a switch inside never collapses the section.)
-    var collapsed by remember { mutableStateOf(true) }
+    var collapsed by rememberSaveable { mutableStateOf(true) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1991,7 +2011,7 @@ private fun AssetUrlDialog(
     onSave: (String) -> Unit,
     onDownload: (String) -> Unit
 ) {
-    var url by remember { mutableStateOf(initial) }
+    var url by rememberSaveable { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
