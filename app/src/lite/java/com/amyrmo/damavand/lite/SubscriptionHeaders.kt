@@ -28,7 +28,7 @@ object SubscriptionHeaders {
      * lowercased first). */
     fun parse(headers: Map<String, String>): SubUserInfo {
         val byName = headers.entries.associate { (k, v) -> k.trim().lowercase() to v }
-        val info = byName["subscription-userinfo"]?.let(::parseUserInfo)
+        val info = byName["subscription-userinfo"]?.let { parseUserInfo(it).copy(userinfoReported = true) }
         return SubUserInfo(
             upload = info?.upload,
             download = info?.download,
@@ -48,9 +48,15 @@ object SubscriptionHeaders {
                 val eq = part.indexOf('=')
                 if (eq <= 0) return@mapNotNull null
                 val key = part.substring(0, eq).trim().lowercase()
-                val number = part.substring(eq + 1).trim().toDoubleOrNull()
-                    ?.takeIf { !it.isNaN() && it >= 0 && it < Long.MAX_VALUE.toDouble() }
-                    ?.toLong() ?: return@mapNotNull null
+                val raw = part.substring(eq + 1).trim()
+                // Audit (#45): parse integers as Long first — Double
+                // loses exactness above 2^53 — and reject absurd
+                // values instead of letting them wrap later.
+                val number = raw.toLongOrNull()?.takeIf { it >= 0 }
+                    ?: raw.toDoubleOrNull()
+                        ?.takeIf { !it.isNaN() && it >= 0 && it < Long.MAX_VALUE.toDouble() }
+                        ?.toLong()
+                    ?: return@mapNotNull null
                 key to number
             }
             .toMap()
@@ -60,7 +66,10 @@ object SubscriptionHeaders {
             total = fields["total"]?.takeIf { it > 0 },
             expireAt = fields["expire"]?.takeIf { it > 0 }?.let { seconds ->
                 // A value ≥ 100_000_000_000 is already milliseconds.
-                if (seconds >= 100_000_000_000L) seconds else seconds * 1000
+                // Audit (#45): seconds * 1000 must not wrap negative.
+                if (seconds >= 100_000_000_000L) seconds
+                else if (seconds > Long.MAX_VALUE / 1000) Long.MAX_VALUE
+                else seconds * 1000
             },
         )
     }
@@ -96,12 +105,30 @@ object SubscriptionHeaders {
         } else {
             raw
         }
-        return decoded.trim().replace(Regex("\\s+"), " ").replace("\uFFFD", "")
-            .take(MAX_TITLE).takeIf { it.isNotEmpty() }
+        val cleaned = decoded.trim().replace(Regex("\\s+"), " ").replace("\uFFFD", "")
+        // Audit (#44): .take(60) can split a surrogate pair and
+        // leave a lone surrogate in the title — truncate by code
+        // point instead.
+        val truncated = buildString {
+            var count = 0
+            var i = 0
+            while (i < cleaned.length && count < MAX_TITLE) {
+                val cp = cleaned.codePointAt(i)
+                appendCodePoint(cp)
+                i += Character.charCount(cp)
+                count++
+            }
+        }
+        return truncated.takeIf { it.isNotEmpty() }
     }
 
-    private fun parseInterval(value: String): Int? =
-        value.trim().toDoubleOrNull()?.toInt()?.takeIf { it > 0 }?.coerceAtMost(168)
+    // Audit (#44): a sub-hour interval (0.5 h) used to parse to 0
+    // and be dropped — clamp to the 1 h minimum instead.
+    private fun parseInterval(value: String): Int? {
+        val hours = value.trim().toDoubleOrNull() ?: return null
+        if (hours <= 0) return null
+        return if (hours < 1) 1 else hours.toInt().coerceAtMost(168)
+    }
 
     private fun httpUrlOrNull(value: String): String? {
         val v = value.trim()
