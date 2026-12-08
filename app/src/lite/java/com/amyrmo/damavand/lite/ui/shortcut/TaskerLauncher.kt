@@ -35,6 +35,13 @@ object TaskerLauncher {
     const val TASKER_EXTRA_BUNDLE_GUID = "tasker_extra_bundle_guid"
     const val TASKER_DEFAULT_GUID = "Default"
 
+    // 1.0.20 (audit): no connect debounce — a Tasker task firing
+    // twice (or a double shortcut tap) spawned two ACTION_STARTs
+    // and tore the in-flight connect down. Static: the launcher
+    // is an object, so one timestamp covers every caller.
+    @Volatile
+    private var lastTaskerStartAt = 0L
+
     /**
      * Whether the tunnel is up. The tile prefs ("lite_tile") used to
      * be the only source — but a service that stops without updating
@@ -46,11 +53,24 @@ object TaskerLauncher {
      */
     fun isRunning(context: Context): Boolean = LiteVpnService.tunnelRunning
 
+    /**
+     * Whether the tunnel passed its real test and is carrying
+     * traffic (1.0.20 audit): isRunning is true while merely
+     * connecting, so the Start shortcut did nothing while a connect
+     * to a different server was in flight and the Switch shortcut
+     * aborted a connect in progress instead of connecting.
+     */
+    fun isConnected(context: Context): Boolean = LiteVpnService.tunnelConnected
+
     /** Starts the profile [guid] names, or the selected one for a null or default guid; false when nothing starts. */
     // 1.0.7 (D-1): suspend — the DataStore reads used to runBlocking
     // on the caller's thread (the Tasker receiver's ~10 s onReceive
     // budget, and the shortcut activities' main thread).
     suspend fun start(context: Context, guid: String?): Boolean {
+        // 1.0.20 (audit): debounce — see lastTaskerStartAt above.
+        val now = System.currentTimeMillis()
+        if (now - lastTaskerStartAt < 3_000) return false
+        lastTaskerStartAt = now
         val store = SettingsStore(context)
         val repo = ProfileRepository(context)
         val (rootMode, testUrl, killSwitch) =
@@ -63,27 +83,62 @@ object TaskerLauncher {
             openApp(context, guid)
             return false
         }
+        // 1.0.20 (audit): a task naming a chain or an Auto entry
+        // (TaskerActivity offers them now) resolves through
+        // StartIntent, like the tile — it is not a single profile.
+        if (guid != null && guid != TASKER_DEFAULT_GUID &&
+            (guid.startsWith("chain:") || com.amyrmo.damavand.lite.AutoSelectIds.isAuto(guid))
+        ) {
+            val intent = StartIntent.build(context, guid) ?: run {
+                AppLog.w("TaskerLauncher", "Tasker entry $guid is gone; refusing")
+                return false
+            }
+            return try {
+                context.startForegroundService(intent)
+                true
+            } catch (_: Exception) {
+                openApp(context, guid)
+                false
+            }
+        }
         val profiles = repo.loadProfiles()
         // 1.0.1.2 (#105): a task naming a profile that was deleted used
         // to do nothing at all. Fall back to the selected profile
         // (the Default path) and log why — the automation keeps
         // working instead of silently failing.
+        // 1.0.20 (audit): that fallback is the bug now — a deleted
+        // Tasker profile silently ended up on the selected server,
+        // then on the fastest five. A named profile that is gone is
+        // a failed task, not a different server: refuse it.
         val named = if (guid != null && guid != TASKER_DEFAULT_GUID) {
             profiles.firstOrNull { it.id == guid }.also {
                 if (it == null) AppLog.w(
                     "TaskerLauncher",
-                    "Tasker profile $guid is gone; using the selected profile",
+                    "Tasker profile $guid is gone; refusing the task",
                 )
             }
         } else {
             null
         }
+        if (guid != null && guid != TASKER_DEFAULT_GUID && named == null) return false
         val intent: Intent = if (named != null) {
             val profile = named
+            // 1.0.20 (audit): a named Aether profile used to bypass
+            // the root-mode refusal the UI enforces — the service
+            // silently downgraded to the tun path instead. Refuse
+            // it here, like connect() does.
+            if (profile.isAether && rootMode) {
+                AppLog.w("TaskerLauncher", "Tasker Aether profile refused in root mode")
+                return false
+            }
             Intent(context, LiteVpnService::class.java).apply {
                 action = LiteVpnService.ACTION_START
                 putExtra(LiteVpnService.EXTRA_LINK, profile.link)
                 if (profile.isAether) putExtra(LiteVpnService.EXTRA_AETHER, true)
+                // 1.0.20 (audit #20): a Tasker-named profile is a
+                // manual pick — mark it, with its identity.
+                putExtra(LiteVpnService.EXTRA_MANUAL, true)
+                putExtra(LiteVpnService.EXTRA_PROFILE_ID, profile.id)
                 putExtra(LiteVpnService.EXTRA_TEST_URL, testUrl)
                 putExtra(LiteVpnService.EXTRA_KILL_SWITCH, killSwitch)
             }
@@ -94,7 +149,20 @@ object TaskerLauncher {
             StartIntent.build(context, selectedId)
                 ?: Intent(context, LiteVpnService::class.java).apply {
                     action = LiteVpnService.ACTION_START
-                    val candidates = profiles.filter { it.lastPingMs > 0 }
+                    // 1.0.20 (audit): the build()==null fallback is
+                    // only correct when nothing was ever selected —
+                    // a dangling selection refuses instead of
+                    // silently becoming the fastest five.
+                    if (!selectedId.isNullOrEmpty()) {
+                        AppLog.w("TaskerLauncher", "selected entry is gone; refusing")
+                        return false
+                    }
+                    // 1.0.20 (audit): the candidates used to include
+                    // Aether profiles (no !isAether filter, unlike
+                    // the tile and the ViewModel) — a stale positive
+                    // ping sent an aether:// link to the Xray test
+                    // path. Exclude them here too.
+                    val candidates = profiles.filter { !it.isAether && it.lastPingMs > 0 }
                         .sortedBy { it.lastPingMs }.take(5).map { it.link }
                     if (candidates.isNotEmpty()) {
                         putStringArrayListExtra(LiteVpnService.EXTRA_CANDIDATES, ArrayList(candidates))
@@ -112,7 +180,11 @@ object TaskerLauncher {
             context.startForegroundService(intent)
             true
         } catch (_: Exception) {
-            openApp(context)
+            // 1.0.20 (audit): the catch used to open the app with no
+            // guid — the Tasker-named profile was lost on exactly
+            // this detour, the loss the 1.0.20 fix was meant to
+            // prevent. Carry it along.
+            openApp(context, guid)
             false
         }
     }
