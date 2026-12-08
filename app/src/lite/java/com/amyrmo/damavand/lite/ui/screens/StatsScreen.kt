@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +69,7 @@ fun StatsScreen(vm: LiteViewModel, connection: ConnectionUiState, scrollState: S
     val usageDays by vm.usageDays.collectAsState()
     val range by vm.statsRange.collectAsState()
     val profiles by vm.profiles.collectAsState()
-    var showResetConfirm by remember { mutableStateOf(false) }
+    var showResetConfirm by rememberSaveable { mutableStateOf(false) }
     val connected = connection.state == ConnState.CONNECTED
 
     // 1.0.1.2 (#99): re-read the usage file while the tab is open —
@@ -168,32 +169,37 @@ fun StatsScreen(vm: LiteViewModel, connection: ConnectionUiState, scrollState: S
                 }
             }
             Spacer(Modifier.height(8.dp))
-            // X-axis labels (1.0.20, audit): the old "60s / 30s / now"
-            // lied until 60 samples existed — 5 samples do not span
-            // 60 seconds. The labels now span the samples present
-            // (one per second), so a fresh chart reads "4s ago".
-            Row(modifier = Modifier.fillMaxWidth()) {
-                val span = (chart.size - 1).coerceAtLeast(0)
-                Text(
-                    text = stringResource(R.string.stats_axis_ago, LiteFormat.toPersian(span.toString())),
-                    fontSize = 11.sp,
-                    color = LiteColors.textMuted,
-                    fontFamily = Vazirmatn
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = stringResource(R.string.stats_axis_ago, LiteFormat.toPersian((span / 2).toString())),
-                    fontSize = 11.sp,
-                    color = LiteColors.textMuted,
-                    fontFamily = Vazirmatn
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = stringResource(R.string.stats_axis_now),
-                    fontSize = 11.sp,
-                    color = LiteColors.textMuted,
-                    fontFamily = Vazirmatn
-                )
+            // 1.0.20 (audit UI): the axis labels are drawn only when
+            // the chart has data — under an empty or disconnected
+            // chart they read "0 seconds ago ... now" beneath nothing.
+            if (chart.isNotEmpty()) {
+                // X-axis labels (1.0.20, audit): the old "60s / 30s / now"
+                // lied until 60 samples existed — 5 samples do not span
+                // 60 seconds. The labels now span the samples present
+                // (one per second), so a fresh chart reads "4s ago".
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    val span = (chart.size - 1).coerceAtLeast(0)
+                    Text(
+                        text = stringResource(R.string.stats_axis_ago, LiteFormat.toPersian(span.toString())),
+                        fontSize = 11.sp,
+                        color = LiteColors.textMuted,
+                        fontFamily = Vazirmatn
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = stringResource(R.string.stats_axis_ago, LiteFormat.toPersian((span / 2).toString())),
+                        fontSize = 11.sp,
+                        color = LiteColors.textMuted,
+                        fontFamily = Vazirmatn
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = stringResource(R.string.stats_axis_now),
+                        fontSize = 11.sp,
+                        color = LiteColors.textMuted,
+                        fontFamily = Vazirmatn
+                    )
+                }
             }
         }
 
