@@ -59,6 +59,11 @@ class GeoDownloader(private val context: Context) {
     private val geositeFile: File get() = File(geoDir, "geosite.dat")
     private val metaFile: File get() = File(context.filesDir, "geo-meta.json")
 
+    // Audit (#25): the swap lock. Every swapIn/cleanup path holds it;
+    // the declaration was dropped in the audit fix round, leaving
+    // three unresolved references.
+    private val downloadLock = Any()
+
     // Audit (#65): one shared cancel flag was reset by ANY new
     // download (un-cancelling an in-flight one) and one download's
     // cancel killed an unrelated concurrent download. Each download
