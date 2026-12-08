@@ -90,6 +90,13 @@ object AutoSelect {
     @Volatile
     private var pending: Session? = null
 
+    // 1.0.20 (audit): activate/end/poll race — end() between
+    // poll()'s read and its write re-published the just-ended
+    // session. All session publishes go through this lock, and
+    // poll() only writes back when the session is still the one
+    // it read.
+    private val sessionLock = Any()
+
     fun prepare(
         profileId: String,
         memberProfiles: Map<String, String>,
@@ -106,19 +113,23 @@ object AutoSelect {
     }
 
     fun activate(): Boolean {
-        val next = pending ?: return false
-        pending = null
-        _session.value = next
-        return true
+        synchronized(sessionLock) {
+            val next = pending ?: return false
+            pending = null
+            _session.value = next
+            return true
+        }
     }
 
     fun end() {
-        _session.value = null
-        // 1.0.20: a stale pending session survived end() and could
-        // be activated by the NEXT connect (wrong members/initial
-        // tag) when prepare() failed before running.
-        pending = null
-        seenEventKeys = emptySet()
+        synchronized(sessionLock) {
+            _session.value = null
+            // 1.0.20: a stale pending session survived end() and could
+            // be activated by the NEXT connect (wrong members/initial
+            // tag) when prepare() failed before running.
+            pending = null
+            seenEventKeys = emptySet()
+        }
     }
 
     /**
@@ -129,7 +140,8 @@ object AutoSelect {
     fun poll(): List<Event> {
         val current = _session.value ?: return emptyList()
         if (!XrayController.isRunning) return emptyList()
-        val status = parse(XrayController.autoselectStatusJson())
+        val rawStatus = XrayController.autoselectStatusJson()
+        val status = parse(rawStatus)
             .firstOrNull { it.tag == GROUP_TAG }
             // The ago fields change every poll; zero them so an
             // unchanged status does not republish (ZedSecure parity).
@@ -138,24 +150,52 @@ object AutoSelect {
                     it.copy(lastProbeAgoMs = -1, lastSuccessAgoMs = -1)
                 })
             }
-            ?: return emptyList()
+            ?: run {
+                // 1.0.20 (audit): a status with no "proxy" group
+                // used to leave the session frozen on the previous
+                // member with nothing logged. Say so, instead of
+                // silently showing the wrong exit.
+                if (!rawStatus.isNullOrBlank()) {
+                    AppLog.w("AutoSelect", "autoselect status has no proxy group")
+                }
+                return emptyList()
+            }
         val previous = current.status
-        if (status != previous) _session.value = current.copy(status = status)
-        // With no previous events there is no baseline — the core's
-        // historic events would be reported as new. Skipping one
-        // poll's events is the honest price; the status itself is
-        // already saved above.
+        // 1.0.20 (audit): a core tag the session does not know used
+        // to leave the displayed exit frozen with nothing logged.
+        if (status.selected.isNotBlank() && status.selected !in current.memberProfiles) {
+            AppLog.w("AutoSelect", "autoselect selected unknown tag: ${status.selected}")
+        }
+        // 1.0.20 (audit): only publish when this session is still
+        // live — end() between the read above and this write used
+        // to resurrect the ended session in the UI.
+        if (status != previous) {
+            synchronized(sessionLock) {
+                if (_session.value === current) _session.value = current.copy(status = status)
+            }
+        }
+        // The core just started, so its events ARE this session's —
+        // the startup pick included. The old baseline seeded the
+        // keys and returned nothing, so the pick never reached the
+        // log. Report them once, then dedup by identity below.
         val previousEvents = previous?.events.orEmpty()
-        if (previous == null || previousEvents.isEmpty()) {
-            seenEventKeys = status.events.map { it.key }.toSet()
+        if (previous == null) {
+            seenEventKeys = status.events.mapIndexed { i, e -> "${e.key}#$i" }.toSet()
+            return status.events
+        }
+        if (previousEvents.isEmpty()) {
+            seenEventKeys = status.events.mapIndexed { i, e -> "${e.key}#$i" }.toSet()
             return emptyList()
         }
         // 1.0.20: dedup by event identity, not by max atMs — two
         // switches in the same wall-clock millisecond (startup pick
         // + immediate failover, pin + failover) used to lose the
         // second one, and a clock moving backwards lost events too.
-        val fresh = status.events.filter { it.key !in seenEventKeys }
-        seenEventKeys = status.events.map { it.key }.toSet()
+        // The list index rides with the key, so two genuine
+        // switches with the same endpoints in the same millisecond
+        // no longer collapse into one.
+        val fresh = status.events.filterIndexed { i, e -> "${e.key}#$i" !in seenEventKeys }
+        seenEventKeys = status.events.mapIndexed { i, e -> "${e.key}#$i" }.toSet()
         return fresh
     }
 
@@ -165,14 +205,26 @@ object AutoSelect {
     private var seenEventKeys: Set<String> = emptySet()
 
     /** Pin every new connection onto one member; "" returns to automatic selection. */
-    fun pin(memberTag: String): Boolean =
+    fun pin(memberTag: String): Boolean {
+        // 1.0.20 (audit): pin used to fire unconditionally and
+        // discard the result — with no Auto session (or after the
+        // core died) it silently did nothing while the UI showed a
+        // pinned state, and in a manual session the plain "proxy"
+        // outbound is not an autoselect group at all. Refuse
+        // unless an Auto session is live.
+        if (_session.value == null || !XrayController.isRunning) return false
         // 1.0.20: no poll() here — the old call advanced the event
         // baseline past the pin's own switch event, so pinning never
         // logged its switch. The service poller picks it up ~1 s later.
-        XrayController.autoselectPin(GROUP_TAG, memberTag)
+        return XrayController.autoselectPin(GROUP_TAG, memberTag)
+    }
 
     /** The network changed: the core re-measures every member now. */
     fun networkChanged() {
+        // 1.0.20 (audit): fire-and-forget with no session check —
+        // a report with no core running vanished silently. Only
+        // report into a live Auto session.
+        if (_session.value == null || !XrayController.isRunning) return
         XrayController.autoselectNetworkChanged()
     }
 
