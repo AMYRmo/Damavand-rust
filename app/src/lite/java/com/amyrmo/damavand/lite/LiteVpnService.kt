@@ -78,6 +78,15 @@ class LiteVpnService : VpnService() {
         @Volatile
         var tunnelRunning = false
 
+        /**
+         * Whether the tunnel passed its real test and is carrying
+         * traffic (1.0.20 audit: tunnelRunning is true while merely
+         * connecting, so Tasker/the tile could not tell the two
+         * apart). Synced in [LiteVpnService.broadcastStatus].
+         */
+        @Volatile
+        var tunnelConnected = false
+
         // 3.2.26 (Oblivion GeoService._providers/_ispProviders): the
         // location chain — Cloudflare trace first, then ipwho.is,
         // ipinfo.io, ipapi.co, ip-api.com. One endpoint is not
@@ -110,6 +119,17 @@ class LiteVpnService : VpnService() {
         // 3.2.10 (Aether): the single link is an Aether profile
         // ("aether://<uuid>") — no pre-test, the core measures itself.
         const val EXTRA_AETHER = "aether"
+        // 1.0.20 (audit #19/#20): a manual single pick — the user
+        // tapped one named server — plus its profile id, so the
+        // service can tell it from a fastest-fallback single link,
+        // a single-member Auto link, a tile pick and a Tasker pick.
+        // A manual pick never falls back to other servers: after
+        // one retry it fails with conn_server_no_response.
+        const val EXTRA_MANUAL = "manual"
+        const val EXTRA_PROFILE_ID = "profile_id"
+        // 1.0.20 (audit): the chain id behind an EXTRA_LINKS chain,
+        // so the service need not re-resolve identity by link text.
+        const val EXTRA_CHAIN_ID = "chain_id"
         // 3.2.0: the display name for a group (notification title).
         const val EXTRA_NAME = "name"
         /** 3.1.0: the URL a real tunnel test fetches. */
@@ -237,6 +257,12 @@ class LiteVpnService : VpnService() {
     // Auto mode (3.2.8, Damavand): the links are an autoselect group.
     @Volatile private var autoMode: Boolean = false
     @Volatile private var autoId: String? = null
+    // 1.0.20 (audit #19/#20): a manual single pick — see EXTRA_MANUAL.
+    // Carried across kill-switch reconnects, so a dropped manual
+    // session retries the same server instead of falling back.
+    @Volatile private var manualMode: Boolean = false
+    @Volatile private var currentProfileId: String? = null
+    @Volatile private var currentChainId: String? = null
     // Aether mode (3.2.10, PattNG): the link is an Aether profile;
     // the config is buildAether and the core process runs beside Xray.
     @Volatile private var aetherMode: Boolean = false
@@ -400,6 +426,10 @@ class LiteVpnService : VpnService() {
                 val autoId = intent.getStringExtra(EXTRA_AUTO_ID)
                 // 3.2.10 (Aether): the link is an Aether profile.
                 val aether = intent.getBooleanExtra(EXTRA_AETHER, false)
+                // 1.0.20 (audit #20): the manual marker + identity.
+                val manual = intent.getBooleanExtra(EXTRA_MANUAL, false)
+                val profileId = intent.getStringExtra(EXTRA_PROFILE_ID)
+                val chainId = intent.getStringExtra(EXTRA_CHAIN_ID)
                 displayName = intent.getStringExtra(EXTRA_NAME)
                 // 1.0.1.2 (#94): a start request while a session runs
                 // switches to it (V2rayNG: connect → stop → start)
@@ -412,7 +442,7 @@ class LiteVpnService : VpnService() {
                 // in onDestroy(). The switch teardown must not terminate
                 // the service; the new session owns it now.
                 if (running) stopTunnel(stopService = false)
-                startTunnel(links ?: emptyList(), candidates, testUrl, autoSelect, autoId, aether)
+                startTunnel(links ?: emptyList(), candidates, testUrl, autoSelect, autoId, aether, manual, profileId, chainId)
             }
             ACTION_STOP -> {
                 intentionalStop = true
@@ -602,6 +632,7 @@ class LiteVpnService : VpnService() {
         // 1.0.7 (U-18): keep the static tunnel flag in step — it is
         // the in-process truth for Tasker/the tile.
         tunnelRunning = running
+        tunnelConnected = running && connected
         val state = when {
             !running -> STATE_DISCONNECTED
             connected -> STATE_CONNECTED
@@ -617,6 +648,14 @@ class LiteVpnService : VpnService() {
                 .putExtra("ip", ip)
                 .putExtra("isp", isp)
                 .putExtra("ping", pingMs)
+                // 1.0.20 (audit): the connected identity — which
+                // profile/Auto entry traffic actually exits through
+                // — so the UI, tile and widget can show it instead
+                // of the pre-tap selection.
+                .putExtra("profileId", usageProfileId ?: currentProfileId ?: "")
+                .putExtra("profileName", currentProfileName)
+                .putExtra("autoId", autoId ?: "")
+                .putExtra("manual", manualMode)
                 .putExtra("downSpeed", downSpeed)
                 .putExtra("upSpeed", upSpeed)
                 .putExtra("totalDown", totalDown)
@@ -690,13 +729,21 @@ class LiteVpnService : VpnService() {
         autoSelect: Boolean = false,
         autoId: String? = null,
         aether: Boolean = false,
+        manual: Boolean = false,
+        profileId: String? = null,
+        chainId: String? = null,
         // 1.0.20: a kill-switch reconnect must refuse when the gate
         // was closed after its claim; a user connect opens the gate.
         fromReconnect: Boolean = false,
     ) {
         // 3.2.23: never overlap two connects (see the field comment).
         if (!connectInFlight.compareAndSet(false, true)) {
+            // 1.0.20 (audit): the refusal used to be a log line
+            // only — a second rapid tap looked like nothing
+            // happened. Surface it on the status broadcast too.
             broadcastLog("connect already in progress — ignoring")
+            lastDetail = getString(R.string.conn_service_start_failed)
+            broadcastStatus()
             return
         }
         // 1.0.20: gate decision + session flags are one atomic step
@@ -722,6 +769,12 @@ class LiteVpnService : VpnService() {
         autoMode = autoSelect
         this.autoId = autoId
         aetherMode = aether
+        // 1.0.20 (audit #19/#20): a manual pick is manual only for
+        // a single non-Auto, non-chain link; Auto/chain/candidates
+        // sessions never carry it (their callers do not set it).
+        manualMode = manual && !autoSelect && chainId == null
+        currentProfileId = profileId
+        currentChainId = chainId
         autoSessionActive = false
         AutoSelect.end()
         location = ""
@@ -843,8 +896,11 @@ class LiteVpnService : VpnService() {
         rootMode = root && !aetherMode
         // 3.2.8 (Auto): the members are the config — no pre-test, the
         // autoselect group measures them itself and keeps switching.
+        // 1.0.20 (audit): one member is enough — buildAutoSelect
+        // already emits a direct config for a single survivor, so a
+        // 1-member Auto group connects as Auto, not as a manual pick.
         if (autoMode) {
-            if (links.size < 2) {
+            if (links.isEmpty()) {
                 lastDetail = getString(R.string.auto_no_members)
                 broadcastStatus()
                 stopTunnel()
@@ -931,6 +987,34 @@ class LiteVpnService : VpnService() {
             val profiles = repo.loadProfiles()
             chosen.any { link -> profiles.firstOrNull { it.link == link }?.isAether == true }
         }.getOrDefault(false)
+        // 1.0.20 (audit): the no-links default pick (fastest-pinged
+        // profile from the repo) used to go straight to connectWinner
+        // with no realTest — a dead tunnel showed Connected, then
+        // died ~30 s later. Test it like any other pick; on failure
+        // it is a fastest-style pick, so the fallback may run.
+        if (links.isEmpty() && candidates.isEmpty() && chosen.size == 1 && !chainHasAether) {
+            if (!realTest(chosen, testUrl, gen)) {
+                var winner: List<String>? = null
+                lastDetail = getString(R.string.fastest_retry)
+                broadcastStatus()
+                broadcastLog(lastDetail)
+                if (sessionLive(gen) && realTest(chosen, testUrl, gen)) {
+                    winner = chosen
+                }
+                if (winner == null) {
+                    winner = tryFallback(chosen.toSet(), testUrl, gen)
+                    if (!sessionLive(gen)) return
+                }
+                if (winner == null) {
+                    lastDetail = getString(R.string.conn_server_no_response)
+                    broadcastStatus()
+                    stopTunnel()
+                    return
+                }
+                chosen = winner
+                currentLinks = winner
+            }
+        }
         if (links.isNotEmpty() && !chainHasAether && !realTest(chosen, testUrl, gen)) {
             if (links.size > 1) {
                 // A chain is the user's explicit route — it never
@@ -940,16 +1024,13 @@ class LiteVpnService : VpnService() {
                 stopTunnel()
                 return
             }
-            // 1.0.14: the chosen server pings but its tunnel test
-            // failed — on this network the operator kills TLS
-            // handshakes to Cloudflare IPs while plain TCP connects,
-            // so the fastest-pinged member can fail the test again
-            // and again while other members work (Auto proves it:
-            // its sessions carry traffic on other members). One
-            // flaky failure must not end the connect: retry the
-            // chosen server once, then try the other ping-ranked
-            // servers in order, before giving up with the old
-            // "Server did not respond".
+            // 1.0.20 (audit #19): a MANUAL single pick is the user's
+            // explicit server — one retry, then fail with
+            // conn_server_no_response. It must never fall back to
+            // the 10 fastest other profiles (that is fastest mode's
+            // behaviour, not a manual pick's). The same holds on a
+            // kill-switch reconnect, which re-enters this branch
+            // with manualMode still set.
             var winner: List<String>? = null
             lastDetail = getString(R.string.fastest_retry)
             broadcastStatus()
@@ -957,7 +1038,7 @@ class LiteVpnService : VpnService() {
             if (sessionLive(gen) && realTest(chosen, testUrl, gen)) {
                 winner = chosen
             }
-            if (winner == null) {
+            if (winner == null && !manualMode) {
                 winner = tryFallback(chosen.toSet(), testUrl, gen)
                 if (!sessionLive(gen)) return
             }
@@ -1598,7 +1679,13 @@ class LiteVpnService : VpnService() {
             resolveProfilePing(links)
         }
         // Live per-server usage (3.2.0): resolve the exit profile once.
-        usageProfileId = try {
+        // 1.0.20 (audit): prefer the profile id the caller sent over
+        // a link-equality lookup — two profiles can share one link.
+        usageProfileId = currentProfileId?.takeIf { id ->
+            runCatching {
+                ProfileRepository(applicationContext).loadProfiles().any { it.id == id }
+            }.getOrDefault(false)
+        } ?: try {
             val exitLink = links.lastOrNull()
             ProfileRepository(applicationContext).loadProfiles()
                 .firstOrNull { it.link == exitLink }?.id
@@ -2113,7 +2200,12 @@ class LiteVpnService : VpnService() {
                             // 1.0.7 (B-10): re-check the gate inside
                             // the work — a stop that closed it after
                             // the claim must not revive the service.
-                            startTunnel(currentLinks, currentCandidates, currentTestUrl, autoMode, autoId, aetherMode, fromReconnect = true)
+                            // 1.0.20 (audit #19): the reconnect
+                            // re-enters with the session's own mode
+                            // flags — manualMode included — so a
+                            // dropped manual session retries the SAME
+                            // server instead of falling back to others.
+                            startTunnel(currentLinks, currentCandidates, currentTestUrl, autoMode, autoId, aetherMode, manualMode, currentProfileId, currentChainId, fromReconnect = true)
                         },
                     )
                 } catch (_: Exception) {
@@ -2183,6 +2275,9 @@ class LiteVpnService : VpnService() {
             wasRunning = running || tun != null
             running = false
             connected = false
+            manualMode = false
+            currentProfileId = null
+            currentChainId = null
             sessionGen.incrementAndGet()
         }
         if (!wasRunning) {
@@ -2266,7 +2361,12 @@ class LiteVpnService : VpnService() {
         }
         if (descriptor != null) {
             if (tun === descriptor) tun = null
-            try { descriptor.close() } catch (_: Exception) {}
+            // 1.0.20 (audit): a newer session is running — the old
+            // worker may already have started HevTunCore on this
+            // descriptor, so close it only once hev has really
+            // stopped (closeTunAfterHev), never directly under a
+            // live reader.
+            closeTunAfterHev(descriptor, false)
         }
     }
 
@@ -2292,6 +2392,13 @@ class LiteVpnService : VpnService() {
         // it is killed without a clean stopTunnel.
         try { AetherEngine.stop() } catch (_: Exception) {}
         aetherMode = false
+        manualMode = false
+        currentProfileId = null
+        currentChainId = null
+        // 1.0.20 (audit): drop the controller's retained VpnService
+        // handle with the service, or a recreated service hands a
+        // stale, destroyed instance to the next core.
+        XrayController.clearVpnService()
         // 3.2.10 (PattNG root mode): rules out before the core dies,
         // even when the service is killed without a clean stopTunnel.
         if (rootMode) {

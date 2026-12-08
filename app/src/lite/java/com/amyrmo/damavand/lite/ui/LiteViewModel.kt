@@ -93,6 +93,14 @@ data class ConnectionUiState(
     val upSpeed: Long = 0,
     val totalDown: Long = 0,
     val totalUp: Long = 0,
+    // 1.0.20 (audit): the connected identity — which profile (or
+    // Auto entry) traffic actually exits through, as the service
+    // broadcasts it. Without it the UI could show one server as
+    // selected while traffic exited through another, with no way
+    // to tell which was live.
+    val connectedProfileId: String? = null,
+    val connectedProfileName: String? = null,
+    val connectedAutoId: String? = null,
     // 1.0.1.9 (Portal): seconds since this CONNECTED session started
     // (the door timer); 0 while disconnected.
     val elapsedSeconds: Int = 0,
@@ -166,11 +174,26 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Pin one Auto member as the exit ("" = back to automatic). */
     fun pinAutoMember(tag: String) {
-        viewModelScope.launch(Dispatchers.IO) { AutoSelect.pin(tag) }
+        viewModelScope.launch(Dispatchers.IO) {
+            // 1.0.20 (audit): AutoSelect.pin returns false with no
+            // live Auto session (or a dead core) — the old call
+            // discarded it, so the UI could show a pinned state the
+            // core never applied. Only pin into a live session.
+            if (AutoSelect.session.value == null) {
+                AppLog.w("LiteViewModel", "pin ignored: no live Auto session")
+                return@launch
+            }
+            if (!AutoSelect.pin(tag)) {
+                AppLog.w("LiteViewModel", "pin failed: core not running")
+            }
+        }
     }
 
     fun unpinAutoMember() {
-        viewModelScope.launch(Dispatchers.IO) { AutoSelect.pin("") }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (AutoSelect.session.value == null) return@launch
+            AutoSelect.pin("")
+        }
     }
 
     // ---- chains (3.0.0, PattNG PROXYCHAIN) ----
@@ -336,15 +359,19 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settings.setSelectedGroup(key) }
 
     /**
-     * The group fastest-connect (and Auto) works on: the stored group
-     * when the user picked one, else the selected profile's
-     * subscription, else every config ("__all__").
+     * The group fastest-connect (and Auto) works on: the selected
+     * profile's subscription first — picking a profile from
+     * subscription B while the group picker still says A must
+     * sweep B, not A — then the stored group, else every config
+     * ("__all__"). 1.0.20 (audit): the old order put the stored
+     * group first, so the ring and the fastest button could sweep
+     * different groups for the same on-screen selection.
      */
     fun effectiveGroupKey(): String {
-        selectedGroupKey.value?.let { return it }
         val id = _selectedId.value
         val profile = _profiles.value.firstOrNull { it.id == id }
         if (profile != null) return profile.subscriptionId
+        selectedGroupKey.value?.let { return it }
         return "__all__"
     }
 
@@ -719,6 +746,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     upSpeed = intent.getLongExtra("upSpeed", 0),
                     totalDown = intent.getLongExtra("totalDown", 0),
                     totalUp = intent.getLongExtra("totalUp", 0),
+                    // 1.0.20 (audit): the live exit identity, from
+                    // the service — cleared when the tunnel is down.
+                    connectedProfileId = intent.getStringExtra("profileId")
+                        ?.takeIf { s -> s.isNotBlank() },
+                    connectedProfileName = intent.getStringExtra("profileName")
+                        ?.takeIf { s -> s.isNotBlank() },
+                    connectedAutoId = intent.getStringExtra("autoId")
+                        ?.takeIf { s -> s.isNotBlank() },
                     elapsedSeconds = elapsedSeconds,
                 )
             }
@@ -861,6 +896,16 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectProfile(id: String) {
+        // 1.0.20 (audit): the old code persisted any id, so a Tasker
+        // task naming a deleted profile stored a bogus selection
+        // that fed the dangling-selection fallback. Refuse an id
+        // the loaded list does not know — unless the list is still
+        // empty (profiles not loaded yet), when the id cannot be
+        // judged and is kept for connect() to validate.
+        if (_profiles.value.isNotEmpty() && _profiles.value.none { it.id == id }) {
+            AppLog.w("LiteViewModel", "selectProfile ignored: unknown id $id")
+            return
+        }
         _selectedId.value = id
         viewModelScope.launch { settings.setSelectedProfileId(id) }
     }
@@ -923,11 +968,42 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         displayName: String? = null,
         // 3.2.10 (Aether): the single link is an Aether profile.
         aether: Boolean = false,
+        // 1.0.20 (audit #20): a manual single pick — the user tapped
+        // one named server — plus its identity, so the service can
+        // refuse to fall back to other servers on failure.
+        manual: Boolean = false,
+        profileId: String? = null,
+        chainId: String? = null,
     ) {
+        // 1.0.20 (audit): contradictory inputs at the single choke
+        // point all connect paths share — candidates were silently
+        // dropped when links were also passed, and an empty start
+        // was sent bare and fell back to the service's fastest repo
+        // pick. Refuse both instead of sending a bare intent.
+        if (links.isNotEmpty() && candidates.isNotEmpty()) {
+            AppLog.w("LiteViewModel", "startService: links and candidates both given; dropping candidates")
+        }
+        if (links.isEmpty() && candidates.isEmpty() && !autoSelect) {
+            setConnectionError(strings.getString(R.string.conn_no_server))
+            return
+        }
         if (_connection.value.state == ConnState.CONNECTING &&
             System.currentTimeMillis() - lastConnectAt < 30_000
-        ) return
-        lastConnectAt = System.currentTimeMillis()
+        ) {
+            // 1.0.20 (audit): the old silent return left a second
+            // rapid tap looking like nothing happened.
+            AppLog.w("LiteViewModel", "connect ignored: already connecting")
+            return
+        }
+        // 1.0.20 (audit): the attempt timestamp is captured HERE,
+        // synchronously, before the async launch — the old code
+        // captured it inside the launch after cancelAndJoin, so
+        // two rapid connects could share one timestamp and the
+        // watchdog could not tell them apart. The dedup check and
+        // this write are one synchronous step, so two racing taps
+        // cannot send their intents out of order.
+        val attemptAt = System.currentTimeMillis()
+        lastConnectAt = attemptAt
         // Optimistic CONNECTING now (not inside the launch below), so
         // a second tap in the same frame already sees it.
         _connection.update { it.copy(state = ConnState.CONNECTING, detail = "") }
@@ -959,6 +1035,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 // 3.2.10 (Aether): the service builds the Aether
                 // config and starts the core beside Xray.
                 if (aether) putExtra(LiteVpnService.EXTRA_AETHER, true)
+                if (manual) putExtra(LiteVpnService.EXTRA_MANUAL, true)
+                profileId?.let { putExtra(LiteVpnService.EXTRA_PROFILE_ID, it) }
+                chainId?.let { putExtra(LiteVpnService.EXTRA_CHAIN_ID, it) }
                 displayName?.let { putExtra(LiteVpnService.EXTRA_NAME, it) }
             }
             // 1.0.7 (A-15): startForegroundService, like the tile,
@@ -971,7 +1050,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             // newer attempt moves lastConnectAt, so only this attempt
             // can trip it; a live-but-slow service keeps broadcasting,
             // which also holds the watchdog off.
-            val attemptAt = lastConnectAt
             val started = runCatching { context.startForegroundService(intent) }
                 .recoverCatching { context.startService(intent) }
                 .isSuccess
@@ -990,6 +1068,20 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                         setConnectionError(strings.getString(R.string.conn_service_start_failed))
                     }
                 }
+                // 1.0.20 (audit): the 30 s watchdog above is held
+                // off indefinitely by ANY status broadcast, so a
+                // service stuck broadcasting while looping its
+                // fallback never tripped it. An absolute cap: no
+                // connect may sit on CONNECTING past 90 s, alive
+                // broadcasts or not.
+                viewModelScope.launch {
+                    delay(90_000)
+                    if (_connection.value.state == ConnState.CONNECTING &&
+                        lastConnectAt == attemptAt
+                    ) {
+                        setConnectionError(strings.getString(R.string.conn_service_start_failed))
+                    }
+                }
             }
         }
     }
@@ -1001,6 +1093,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      * back to the fastest tested candidates.
      */
     fun connect() {
+        // 1.0.20 (audit): no CONNECTED guard — a widget, tile or
+        // Tasker connect while already connected silently switched
+        // servers via the service's stop-and-start. Already
+        // connected means there is nothing to connect to.
+        if (_connection.value.state == ConnState.CONNECTED) {
+            AppLog.w("LiteViewModel", "connect ignored: already connected")
+            return
+        }
         val autoId = selectedAutoId
         if (autoId != null) {
             connectToAuto(autoId)
@@ -1016,9 +1116,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // profile — the user tapped a chain and got a random server.
         // Report it and clear the stale selection instead.
         if (_selectedId.value?.startsWith("chain:") == true) {
-            val next = _profiles.value.firstOrNull()?.id
-            _selectedId.value = next
-            viewModelScope.launch { settings.setSelectedProfileId(next) }
+            clearSelection()
             setConnectionError(strings.getString(R.string.err_generic))
             return
         }
@@ -1032,13 +1130,31 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     setConnectionError(strings.getString(R.string.aether_root_unsupported))
                     return
                 }
-                startService(listOf(profile.link), aether = true)
+                startService(listOf(profile.link), aether = true, manual = true, profileId = profile.id)
                 return
             }
-            startService(listOf(profile.link))
+            startService(listOf(profile.link), manual = true, profileId = profile.id)
             return
         }
-        val candidates = _profiles.value
+        // 1.0.20 (audit #21): the same shape for a dangling PROFILE
+        // selection — deleted by a refresh or dedupe, id renamed, or
+        // a Tasker id that never existed. Error and clear the stale
+        // selection instead of connecting the fastest profile. (This
+        // runs after the live-profile branch above, so a selection
+        // naming a profile that still exists never reaches it.)
+        // The old else branch below was dead code (profile is null
+        // here whenever the selection names a profile that is gone).
+        if (_selectedId.value != null) {
+            clearSelection()
+            setConnectionError(strings.getString(R.string.conn_profile_gone))
+            return
+        }
+        // Nothing selected: fastest candidates, scoped to the
+        // effective group like connectFastest (1.0.20 audit: the
+        // old code swept ALL profiles here while connectFastest
+        // swept only the group, so the two could connect different
+        // groups for the same on-screen selection).
+        val candidates = profilesForGroup(effectiveGroupKey())
             .filter { !it.isAether && it.lastPingMs > 0 }
             .sortedBy { it.lastPingMs }
             // 1.0.14: ten candidates, not five — the top five by TCP
@@ -1050,11 +1166,22 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         if (candidates.isNotEmpty()) {
             startService(emptyList(), candidates)
         } else {
-            // 3.2.10 (Aether): never the fallback pick — it has no
-            // ping and no server to test.
-            val link = profile?.takeIf { !it.isAether }?.link ?: fastestProfile?.link ?: return
-            startService(listOf(link))
+            // 1.0.20 (audit): the old fall-through returned
+            // silently when nothing could be picked — the user
+            // tapped connect and nothing happened.
+            setConnectionError(strings.getString(R.string.fastest_none))
         }
+    }
+
+    /**
+     * Clear the stored selection (1.0.20 audit): a dangling or
+     * deleted selection is cleared to nothing — the old sites
+     * re-selected the first profile in list order, so the next
+     * ring tap connected an arbitrary server the user never picked.
+     */
+    private fun clearSelection() {
+        _selectedId.value = null
+        viewModelScope.launch { settings.setSelectedProfileId(null) }
     }
 
     /**
@@ -1198,13 +1325,19 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Connect through an Auto entry: the core measures the group's
-     * members itself and keeps switching to the healthiest one. One
-     * member is just a direct connect (no group to measure).
+     * members itself and keeps switching to the healthiest one.
+     * One member still connects as Auto (1.0.20 audit B-4): the
+     * service's Auto branch accepts a single member now, so the
+     * group keeps its Auto identity and never falls back to other
+     * servers outside the group.
      */
     fun connectToAuto(autoId: String) {
         val groupKey = try {
             AutoSelectIds.groupKeyOf(autoId)
         } catch (_: IllegalArgumentException) {
+            // 1.0.20 (audit): an invalid Auto id silently did
+            // nothing — the user tapped Auto and nothing happened.
+            setConnectionError(strings.getString(R.string.err_generic))
             return
         }
         // Only profiles that can be an autoselect member outbound: an
@@ -1214,14 +1347,28 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // in "All" (or a sub) made every Auto connect fail.
         val members = profilesForGroup(groupKey).filter { !it.isAether && it.proto != "custom" }
         if (members.isEmpty()) {
+            // 1.0.20 (audit): a group holding only Aether profiles
+            // used to report fastest_none ("no server") — the lone
+            // Aether member connects fine through the Aether path.
+            val aetherOnly = profilesForGroup(groupKey).filter { it.isAether }
+            if (aetherOnly.size == 1) {
+                selectAuto(autoId)
+                startService(
+                    listOf(aetherOnly[0].link),
+                    aether = true,
+                    profileId = aetherOnly[0].id,
+                    displayName = strings.getString(R.string.auto_card_title, groupLabel(groupKey)),
+                )
+                return
+            }
+            if (aetherOnly.size > 1) {
+                setConnectionError(strings.getString(R.string.conn_auto_aether_multi))
+                return
+            }
             setConnectionError(strings.getString(R.string.fastest_none))
             return
         }
         selectAuto(autoId)
-        if (members.size == 1) {
-            startService(listOf(members[0].link))
-            return
-        }
         startService(
             members.map { it.link },
             autoSelect = true,
@@ -1241,10 +1388,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 setConnectionError(strings.getString(R.string.aether_root_unsupported))
                 return
             }
-            startService(listOf(profile.link), aether = true)
+            startService(listOf(profile.link), aether = true, manual = true, profileId = profile.id)
             return
         }
-        startService(listOf(profile.link))
+        startService(listOf(profile.link), manual = true, profileId = profile.id)
     }
 
     /** Connect to a chain: its member links, in entry-first order.
@@ -1258,7 +1405,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             _profiles.value.firstOrNull { it.id == id }
         }
         if (members.any { it == null }) {
-            setConnectionError(strings.getString(R.string.err_generic))
+            setConnectionError(strings.getString(R.string.chain_broken))
             return
         }
         val links = members.filterNotNull().map { it.link }
@@ -1266,7 +1413,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             setConnectionError(strings.getString(R.string.err_generic))
             return
         }
-        startService(links)
+        // 1.0.20 (audit): the chain path never checked root mode
+        // for an Aether hop, unlike connect() and connectTo() — an
+        // Aether hop in root mode is refused the same way.
+        if (members.filterNotNull().any { it.isAether } && isRootModeNow()) {
+            setConnectionError(strings.getString(R.string.aether_root_unsupported))
+            return
+        }
+        startService(links, chainId = chain.id, displayName = chain.name)
     }
 
     fun disconnect() {
@@ -1286,6 +1440,8 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 state = ConnState.DISCONNECTED, detail = "", elapsedSeconds = 0,
                 pingMs = -1, downSpeed = 0, upSpeed = 0, totalDown = 0, totalUp = 0,
                 location = "", countryCode = "", ip = "", isp = "",
+                connectedProfileId = null, connectedProfileName = null,
+                connectedAutoId = null,
             )
         }
         val intent = Intent(context, LiteVpnService::class.java).apply {
@@ -1321,10 +1477,21 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 kotlinx.coroutines.delay(100)
             }
             autoConnectTried = true
-            if (_profiles.value.isEmpty()) return@launch
+            // 1.0.20 (audit): the old code silently gave up when
+            // profiles were still empty after the 5 s cap and
+            // consumed the once-flag — auto-connect on with no
+            // servers said nothing at all.
+            if (_profiles.value.isEmpty()) {
+                setConnectionError(strings.getString(R.string.fastest_none))
+                return@launch
+            }
             if (LiteVpnService.tunnelRunning) return@launch
             if (_connection.value.state != ConnState.DISCONNECTED) return@launch
-            connectFastest()
+            // 1.0.20 (audit): the old code unconditionally called
+            // connectFastest, ignoring a deliberately selected
+            // profile, chain or Auto entry on launch. Honour the
+            // selection the way the ring does.
+            connect()
         }
     }
 
@@ -1577,7 +1744,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             // stopped broadcast, then reconnect unconditionally: a
             // failed reconnect reports itself through the connection
             // state, so there is always feedback now.
-            disconnectAndWait()
+            // 1.0.20 (audit): the wait result was discarded — on an
+            // 8 s stop timeout it reconnected while the old tunnel
+            // might still be stopping. Refuse instead of stacking
+            // two sessions.
+            if (!disconnectAndWait()) {
+                setConnectionError(strings.getString(R.string.conn_service_start_failed))
+                return@launch
+            }
             connect()
         }
     }
@@ -1708,18 +1882,18 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             repo.deleteProfile(profile.id)
             withContext(Dispatchers.Main) {
                 if (isSelected) {
-                    val next = repo.loadProfiles().firstOrNull()?.id
-                    _selectedId.value = next
-                    viewModelScope.launch { settings.setSelectedProfileId(next) }
+                    // 1.0.20 (audit): deleting the selected profile
+                    // used to re-select the first profile in list
+                    // order — the next ring tap connected a server
+                    // the user never picked. Clear it instead.
+                    clearSelection()
                 }
                 refreshProfiles()
                 refreshChains()
                 // The selected chain may have lost a member (or been
                 // deleted by the prune); clear a stale chain selection.
                 if (_selectedId.value?.startsWith("chain:") == true && selectedChain == null) {
-                    val next = _profiles.value.firstOrNull()?.id
-                    _selectedId.value = next
-                    viewModelScope.launch { settings.setSelectedProfileId(next) }
+                    clearSelection()
                 }
             }
         }
@@ -1735,8 +1909,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             repo.deleteChain(id)
             withContext(Dispatchers.Main) {
                 if (isSelected) {
-                    _selectedId.value = _profiles.value.firstOrNull()?.id
-                    viewModelScope.launch { settings.setSelectedProfileId(_selectedId.value) }
+                    clearSelection()
                 }
                 refreshChains()
             }
@@ -2074,8 +2247,37 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     /** Re-fetch every auto-update subscription from the network. */
     // 1.0.20 (audit UI-31): refresh-all had no single-flight guard —
     // a double tap (or a widget + Home tap racing) ran two full
-    // refreshes that raced on profiles.json.
+    // refreshes that raced on profiles.json. The same guard now
+    // covers the due-check loop too (see runDueSubscriptions) —
+    // the manual refresh-all, the 15-minute loop and the
+    // after-connect trigger are one flight, not three.
     private val refreshAllRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * After any refresh, a selection naming something the refresh
+     * pruned is dangling — clear it instead of leaving it to feed
+     * the silent fastest fallback on the next ring tap (1.0.20
+     * audit). An Auto entry is only cleared when its subscription
+     * itself is gone; an empty group stays selectable and reports
+     * its own error on connect.
+     */
+    private fun validateSelectionAfterRefresh() {
+        val sel = _selectedId.value ?: return
+        when {
+            AutoSelectIds.isAuto(sel) -> {
+                val key = runCatching { AutoSelectIds.groupKeyOf(sel) }.getOrNull() ?: return
+                if (key == "__all__" || key == "") return
+                val subGone = _subscriptions.value.none { it.id == key || it.url == key }
+                if (subGone) clearSelection()
+            }
+            sel.startsWith("chain:") -> {
+                if (selectedChain == null) clearSelection()
+            }
+            else -> {
+                if (_profiles.value.none { it.id == sel }) clearSelection()
+            }
+        }
+    }
 
     fun refreshAllSubscriptions() {
         if (!refreshAllRunning.compareAndSet(false, true)) return
@@ -2086,6 +2288,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) {
                     refreshProfiles()
                     refreshSubscriptions()
+                    validateSelectionAfterRefresh()
                     // 1.0.11 (§12): auto-actions run only when at least
                     // one subscription refreshed successfully — an
                     // all-failed update-all must not auto-test, auto-sort
@@ -2103,6 +2306,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 } else if (result.perSub.values.any { it !is ProfileRepository.FetchResult.Ok }) {
                     AppNotificationManager.show(context.getString(R.string.subs_failed))
+                } else {
+                    // 1.0.20 (audit): a fully successful refresh that
+                    // adds nothing used to produce no feedback at all.
+                    AppNotificationManager.show(context.getString(R.string.subs_updated_none))
                 }
             } finally {
                 refreshAllRunning.set(false)
@@ -2142,6 +2349,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // this sub is already refreshing is ignored — the spinner
         // already shows. The set update is atomic, so two racing
         // taps cannot both pass the guard.
+        // 1.0.20 (audit): a full refresh-all running at the same
+        // time races this one on profiles.json — wait for it by
+        // refusing the single refresh while it runs (the spinner
+        // never started, so nothing looks stuck).
+        if (refreshAllRunning.get()) {
+            AppLog.w("LiteViewModel", "updateSubscription $id deferred: refresh-all running")
+            return
+        }
         var alreadyRunning = false
         _updatingSubs.update { cur ->
             if (id in cur) {
@@ -2173,6 +2388,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 refreshProfiles()
                 refreshSubscriptions()
+                validateSelectionAfterRefresh()
                 // 1.0.11 (§12): auto-actions run only after a
                 // successful refresh — a failed one must not
                 // auto-test, auto-sort or auto-remove anything.
@@ -2241,21 +2457,30 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      * after-connect trigger.
      */
     private suspend fun runDueSubscriptions() {
-        runCatching {
-            if (!settings.subAutoUpdateNow()) return
-            // A background worker refresh may have landed while the
-            // app was alive — run its deferred auto-actions first.
-            runPendingSubActionsIfAny()
-            val interval = settings.subUpdateIntervalHoursNow()
-            val result = withContext(Dispatchers.IO) {
-                repo.refreshAllDetailed(onlyDue = true, globalHours = interval)
+        // 1.0.20 (audit): the due-check loop ran refreshAllDetailed
+        // with no coordination against a manual refresh-all — share
+        // its single-flight guard instead of racing it.
+        if (!refreshAllRunning.compareAndSet(false, true)) return
+        try {
+            runCatching {
+                if (!settings.subAutoUpdateNow()) return
+                // A background worker refresh may have landed while the
+                // app was alive — run its deferred auto-actions first.
+                runPendingSubActionsIfAny()
+                val interval = settings.subUpdateIntervalHoursNow()
+                val result = withContext(Dispatchers.IO) {
+                    repo.refreshAllDetailed(onlyDue = true, globalHours = interval)
+                }
+                result.perSub.forEach { (id, fetch) -> recordSubResult(id, fetch) }
+                withContext(Dispatchers.Main) {
+                    refreshProfiles()
+                    refreshSubscriptions()
+                    validateSelectionAfterRefresh()
+                }
+                if (result.added > 0) runSubscriptionAutoActions()
             }
-            result.perSub.forEach { (id, fetch) -> recordSubResult(id, fetch) }
-            withContext(Dispatchers.Main) {
-                refreshProfiles()
-                refreshSubscriptions()
-            }
-            if (result.added > 0) runSubscriptionAutoActions()
+        } finally {
+            refreshAllRunning.set(false)
         }
     }
 
@@ -2339,8 +2564,24 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         val isActive = _connection.value.state == ConnState.CONNECTED ||
             _connection.value.state == ConnState.CONNECTING
         val selected = _selectedId.value
-        val selectedIsGone = selected != null &&
-            _profiles.value.firstOrNull { it.id == selected }?.subscriptionId == sub.id
+        // 1.0.20 (audit UI-53): selectedIsGone only checked whether
+        // the selected profile belonged to the deleted subscription —
+        // a selection of auto:sub:<deleted-id> (or a chain whose
+        // members were pruned) was left behind, and the next connect
+        // ran connectToAuto on an empty group. All three shapes are
+        // gone with the subscription.
+        val selectedIsGone = when {
+            selected == null -> false
+            AutoSelectIds.isAuto(selected) ->
+                runCatching { AutoSelectIds.groupKeyOf(selected) }.getOrNull() == id
+            selected.startsWith("chain:") ->
+                _chains.value.firstOrNull { "chain:${it.id}" == selected }
+                    ?.memberIds?.any { mid ->
+                        _profiles.value.firstOrNull { it.id == mid }?.subscriptionId == id
+                    } == true
+            else ->
+                _profiles.value.firstOrNull { it.id == selected }?.subscriptionId == sub.id
+        }
         viewModelScope.launch {
             // 1.0.7 (U-8): same wait as the profile deletes — the
             // tunnel must be down before its subscription goes.
@@ -2355,9 +2596,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     // subscription left a stale group key — "Test all"
                     // then silently tested nothing. Fall back to All.
                     if (selectedGroupKey.value == id) selectGroup("__all__")
-                    if (selectedIsGone) {
-                        _selectedId.value = _profiles.value.firstOrNull()?.id
-                        viewModelScope.launch { settings.setSelectedProfileId(_selectedId.value) }
+                    // A chain that lost a member to the delete is
+                    // pruned by refreshChains; a dangling chain (or
+                    // Auto entry) left over is cleared, not
+                    // re-pointed at the first profile (1.0.20 audit).
+                    val chainGone = _selectedId.value?.startsWith("chain:") == true &&
+                        selectedChain == null
+                    if (selectedIsGone || chainGone) {
+                        clearSelection()
                     }
                 }
             }
@@ -2414,8 +2660,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                         // 1.0.7 (U-8): the old pick read the STALE list
                         // (refresh runs after), so the "first" profile
                         // could be one just deleted. Exclude them.
-                        _selectedId.value = _profiles.value.firstOrNull { it.id !in ids }?.id
-                        viewModelScope.launch { settings.setSelectedProfileId(_selectedId.value) }
+                        // 1.0.20 (audit): and a deleted selection is
+                        // cleared to nothing, not re-pointed at the
+                        // first surviving profile.
+                        clearSelection()
                     }
                     refreshProfiles()
                     refreshChains()
@@ -2491,6 +2739,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun moveRoutingRule(fromId: String, toId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             routingStore.moveRule(fromId, toId)
+            withContext(Dispatchers.Main) { refreshRouting() }
+        }
+    }
+
+    /** Persist a drag-reorder drop onto the last slot (audit UI #65). */
+    fun moveRoutingRuleToEnd(fromId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            routingStore.moveRuleToEnd(fromId)
             withContext(Dispatchers.Main) { refreshRouting() }
         }
     }

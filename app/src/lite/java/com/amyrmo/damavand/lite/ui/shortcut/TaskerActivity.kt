@@ -65,6 +65,11 @@ class TaskerActivity : ComponentActivity() {
 
     private var switchState by mutableStateOf(false)
     private var selectedPosition by mutableStateOf(-1)
+    // 1.0.20 (audit): the selection was restored as a list INDEX —
+    // if the profile list changed order or size between creations
+    // (refresh, delete), the index pointed at a different profile
+    // or past the end (confirmFinish crashed). Restore by guid.
+    private var selectedGuid: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,14 +86,57 @@ class TaskerActivity : ComponentActivity() {
         // the user's edits instead when they exist.
         if (savedInstanceState != null) {
             switchState = savedInstanceState.getBoolean(KEY_SWITCH_STATE, false)
+            selectedGuid = savedInstanceState.getString(KEY_SELECTED_GUID, null)
             selectedPosition = savedInstanceState.getInt(KEY_SELECTED_POSITION, -1)
         }
         items.add(TaskerItem(label = "Default", guid = TaskerLauncher.TASKER_DEFAULT_GUID))
         lifecycleScope.launch(Dispatchers.IO) {
-            ProfileRepository(applicationContext).loadProfiles()
-                .forEach { items.add(TaskerItem(label = it.name, guid = it.id)) }
+            val repo = ProfileRepository(applicationContext)
+            val profiles = repo.loadProfiles()
+            profiles.forEach { items.add(TaskerItem(label = it.name, guid = it.id)) }
+            // 1.0.20 (audit): the picker listed single profiles only
+            // — a Tasker task for Auto or a chain could only rely on
+            // "Default" (whatever was selected at fire time). Offer
+            // the Auto entries and the chains as tasks of their own.
+            items.add(
+                TaskerItem(
+                    label = getString(
+                        R.string.auto_card_title,
+                        getString(R.string.servers_group_all),
+                    ),
+                    guid = com.amyrmo.damavand.lite.AutoSelectIds.ALL,
+                )
+            )
+            repo.loadSubscriptions().forEach { sub ->
+                items.add(
+                    TaskerItem(
+                        label = getString(R.string.auto_card_title, sub.displayName),
+                        guid = com.amyrmo.damavand.lite.AutoSelectIds.ofGroup(sub.id),
+                    )
+                )
+            }
+            if (profiles.any { it.subscriptionId.isEmpty() }) {
+                items.add(
+                    TaskerItem(
+                        label = getString(
+                            R.string.auto_card_title,
+                            getString(R.string.servers_group_manual),
+                        ),
+                        guid = com.amyrmo.damavand.lite.AutoSelectIds.MANUAL,
+                    )
+                )
+            }
+            repo.loadChains().forEach { chain ->
+                items.add(TaskerItem(label = chain.name, guid = "chain:${chain.id}"))
+            }
             withContext(Dispatchers.Main) {
                 if (savedInstanceState == null) initSelection()
+                else if (selectedGuid != null) {
+                    // Re-resolve the restored guid against the
+                    // freshly loaded list — the saved index may
+                    // point elsewhere now.
+                    selectedPosition = items.indexOfFirst { it.guid == selectedGuid }
+                }
                 setContent { TaskerScreen() }
             }
         }
@@ -98,11 +146,16 @@ class TaskerActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean(KEY_SWITCH_STATE, switchState)
         outState.putInt(KEY_SELECTED_POSITION, selectedPosition)
+        outState.putString(
+            KEY_SELECTED_GUID,
+            items.getOrNull(selectedPosition)?.guid ?: selectedGuid,
+        )
     }
 
     companion object {
         private const val KEY_SWITCH_STATE = "tasker_switch_state"
         private const val KEY_SELECTED_POSITION = "tasker_selected_position"
+        private const val KEY_SELECTED_GUID = "tasker_selected_guid"
     }
 
     private fun initSelection() {
@@ -115,7 +168,14 @@ class TaskerActivity : ComponentActivity() {
                 return
             } else {
                 switchState = switch
+                selectedGuid = guid.toString()
                 selectedPosition = items.indexOfFirst { it.guid == guid.toString() }
+                // 1.0.20 (audit): a saved guid that no longer exists
+                // silently cleared the selection with no explanation.
+                // Say the profile is gone instead.
+                if (selectedPosition < 0) {
+                    Toast.makeText(this, R.string.tasker_profile_gone, Toast.LENGTH_SHORT).show()
+                }
             }
         } catch (e: Exception) {
             AppLog.w("TaskerActivity", "failed to initialize Tasker settings: ${e.message}")
@@ -124,10 +184,11 @@ class TaskerActivity : ComponentActivity() {
 
     private fun confirmFinish() {
         val position = selectedPosition
-        if (position < 0) {
-            // 1.0.1.2 (#105): Save with nothing selected used to do
-            // nothing at all — say so (the Save button is also disabled
-            // until a row is picked, so this is the backstop).
+        if (position < 0 || position >= items.size) {
+            // 1.0.20 (audit): only position < 0 was guarded — a
+            // restored index past the end crashed on items[position].
+            // The Save button's enabled check has the same hole, so
+            // this backstop guards both.
             Toast.makeText(this, R.string.tasker_select_profile, Toast.LENGTH_SHORT).show()
             return
         }
@@ -168,7 +229,10 @@ class TaskerActivity : ComponentActivity() {
                 Spacer(modifier = Modifier.weight(1f))
                 TextButton(
                     onClick = { confirmFinish() },
-                    enabled = selectedPosition >= 0,
+                    // 1.0.20 (audit): the old check (position >= 0)
+                    // did not guard >= size — a stale restored index
+                    // enabled Save into the confirmFinish crash.
+                    enabled = selectedPosition >= 0 && selectedPosition < items.size,
                 ) {
                     Text(
                         text = stringResource(R.string.server_edit_save),
@@ -207,13 +271,13 @@ class TaskerActivity : ComponentActivity() {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedPosition = index }
+                            .clickable { selectedPosition = index; selectedGuid = item.guid }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RadioButton(
                             selected = selectedPosition == index,
-                            onClick = { selectedPosition = index },
+                            onClick = { selectedPosition = index; selectedGuid = item.guid },
                             colors = RadioButtonDefaults.colors(selectedColor = LiteColors.accent)
                         )
                         Spacer(modifier = Modifier.width(8.dp))

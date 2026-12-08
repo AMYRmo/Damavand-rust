@@ -12,7 +12,11 @@ import android.content.Intent
  * single server — a privacy surprise) and a selected Auto entry did
  * nothing at boot. Returns null when the selection cannot be
  * resolved; callers keep their own fallback (tile/Tasker: fastest
- * five, boot: do nothing).
+ * five, boot: do nothing) — but ONLY when nothing was ever
+ * selected (selectedId null/empty). A non-null selection that
+ * resolves to null is dangling (deleted profile/chain/Auto
+ * group) and must NOT fall back to other servers: the caller
+ * errors or opens the app instead (1.0.20 audit C-1).
  *
  * The Auto branch mirrors LiteViewModel.connectToAuto exactly: the
  * group's members minus Aether/custom profiles (buildAutoSelect
@@ -38,6 +42,12 @@ object StartIntent {
         var autoId: String? = null
         var aether = false
         var displayName: String? = null
+        // 1.0.20 (audit #20): the identity of the selection, carried
+        // to the service so it can tell a manual pick from a fastest
+        // fallback link, a single-member Auto link and a tile pick.
+        var manual = false
+        var profileId: String? = null
+        var chainId: String? = null
         when {
             selectedId.startsWith("chain:") -> {
                 val chain = repo.loadChains()
@@ -52,6 +62,13 @@ object StartIntent {
                 }
                 links = resolved
                 if (links.size < 2) return null
+                chainId = chain.id
+                displayName = chain.name
+                // 1.0.20 (audit): no EXTRA_AETHER here on purpose —
+                // the service must NOT take the standalone-Aether
+                // path for a chain; it resolves the Aether hop
+                // itself in buildChainAetherConfig. The chain id
+                // above is what carries the identity now.
             }
             AutoSelectIds.isAuto(selectedId) -> {
                 val groupKey = try {
@@ -84,11 +101,32 @@ object StartIntent {
                     if (aetherOnly.size == 1) {
                         links = listOf(aetherOnly[0].link)
                         aether = true
+                        // 1.0.20 (audit): keep the Auto identity —
+                        // the notification shows the Auto label, not
+                        // the server name, and the lone member is an
+                        // Auto pick, not a manual one.
+                        autoId = AutoSelectIds.ofGroup(resolvedKey)
+                        displayName = context.getString(
+                            R.string.auto_card_title,
+                            groupLabel(context, repo, groupKey),
+                        )
+                        profileId = aetherOnly[0].id
                     } else {
                         return null
                     }
                 } else if (members.size == 1) {
+                    // 1.0.20 (audit B-4): a single-member Auto group
+                    // used to collapse to a bare manual link — the
+                    // service then fell back to other servers outside
+                    // the group. It stays an Auto connect now.
                     links = listOf(members[0].link)
+                    autoSelect = true
+                    autoId = AutoSelectIds.ofGroup(resolvedKey)
+                    displayName = context.getString(
+                        R.string.auto_card_title,
+                        groupLabel(context, repo, groupKey),
+                    )
+                    profileId = members[0].id
                 } else {
                     links = members.map { it.link }
                     autoSelect = true
@@ -106,6 +144,12 @@ object StartIntent {
                 val profile = profiles.firstOrNull { it.id == selectedId } ?: return null
                 links = listOf(profile.link)
                 aether = profile.isAether
+                // 1.0.20 (audit #20): a tile/boot/Tasker pick of one
+                // named profile is a manual pick — mark it, with
+                // the profile id and its display name.
+                manual = true
+                profileId = profile.id
+                displayName = profile.name
             }
         }
         return Intent(context, LiteVpnService::class.java).apply {
@@ -122,6 +166,9 @@ object StartIntent {
                 autoId?.let { putExtra(LiteVpnService.EXTRA_AUTO_ID, it) }
             }
             if (aether) putExtra(LiteVpnService.EXTRA_AETHER, true)
+            if (manual) putExtra(LiteVpnService.EXTRA_MANUAL, true)
+            profileId?.let { putExtra(LiteVpnService.EXTRA_PROFILE_ID, it) }
+            chainId?.let { putExtra(LiteVpnService.EXTRA_CHAIN_ID, it) }
             displayName?.let { putExtra(LiteVpnService.EXTRA_NAME, it) }
         }
     }
