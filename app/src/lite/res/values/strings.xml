@@ -879,4 +879,19 @@
     <string name="dynamic_color_desc">رنگ‌ها از تصویر پس‌زمینه (اندروید ۱۲ به بالا)</string>
     <string name="settings_color_palette">پالت رنگی</string>
     <string name="settings_color_palette_desc">روی یک رنگ بزن تا امتحانش کنی — انتخاب رنگ، رنگ پویا را خاموش می‌کند</string>
+    <string name="tasker_profile_gone">پروفایل ذخیره‌شده در این تسک دیگر وجود ندارد</string>
+    <string name="subs_updated_none">سابسکریپشن‌ها به‌روز شدند — سرور جدیدی اضافه نشد</string>
+    <string name="conn_profile_gone">سرور انتخاب‌شده دیگر وجود ندارد — یک سرور انتخاب کنید</string>
+    <string name="chain_broken">زنجیره ناقص است — یکی از سرورهای آن حذف شده است</string>
+    <string name="conn_auto_aether_multi">این گروه خودکار فقط سرورهای Aether دارد — یک سرور Aether را مستقیم انتخاب کنید</string>
+    <string name="import_confirm_title">تأیید وارد کردن</string>
+    <string name="import_confirm_message">این کانفیگ یا اشتراک وارد برنامه شود؟</string>
+    <string name="import_confirm_backup_message">این پشتیبان بازیابی شود؟ داده‌های فعلی جایگزین می‌شوند.</string>
+    <string name="qr_permission_retry">تلاش دوباره</string>
+    <string name="qr_permission_settings">باز کردن تنظیمات برنامه</string>
+    <string name="servers_delete_dupes_body">سرورهای تکراری حذف شوند؟ این کار قابل بازگشت نیست.</string>
+    <string name="servers_delete_invalid_body">سرورهای خراب حذف شوند؟ این کار قابل بازگشت نیست.</string>
+    <string name="add_clipboard_not_link">متن کلیپ‌بورد لینک کانفیگ نیست</string>
+    <string name="perapp_bulk_filtered">فقط روی برنامه‌های دیده‌شده اعمال می‌شود</string>
+    <string name="logs_empty_filter">با این فیلتر موردی پیدا نشد</string>
 </resources>
