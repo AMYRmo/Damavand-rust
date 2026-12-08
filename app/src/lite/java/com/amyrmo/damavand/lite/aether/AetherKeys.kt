@@ -362,7 +362,15 @@ object AetherIdentityManager {
      * all go now is tried again at the next use.
      */
     internal fun settleIn(filesDir: File): Boolean {
-        if (!File(filesDir, PREVIOUS_DIR).deleteRecursively()) {
+        // 1.0.21 (audit): deleteRecursively() returns false when the
+        // directory does not exist — the normal case, since
+        // aether-previous only exists after an interrupted renewal —
+        // so the warning below fired on essentially every settle()
+        // call (every core start, every keys/status read), masking
+        // the genuine case where a stale directory really cannot be
+        // removed. Warn only when there is something to remove.
+        val previous = File(filesDir, PREVIOUS_DIR)
+        if (previous.exists() && !previous.deleteRecursively()) {
             AppLog.w("AetherIdentity", "the keys an interrupted renewal of an older version left could not all be removed; the next use tries again")
         }
         return settle(File(filesDir, WORK_DIR), File(filesDir, RENEWAL_DIR))
