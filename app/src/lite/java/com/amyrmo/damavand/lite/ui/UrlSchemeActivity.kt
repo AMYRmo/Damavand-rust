@@ -251,9 +251,9 @@ class UrlSchemeActivity : ComponentActivity() {
                             AlertDialog.Builder(this@UrlSchemeActivity)
                                 .setTitle(R.string.import_confirm_title)
                                 .setMessage(R.string.import_confirm_backup_message)
-                                .setPositiveButton(R.string.dialog_ok) { _, _ -> cont.resume(true) }
-                                .setNegativeButton(R.string.action_cancel) { _, _ -> cont.resume(false) }
-                                .setOnCancelListener { cont.resume(false) }
+                                .setPositiveButton(R.string.dialog_ok) { _, _ -> cont.resume(true, null) }
+                                .setNegativeButton(R.string.action_cancel) { _, _ -> cont.resume(false, null) }
+                                .setOnCancelListener { cont.resume(false, null) }
                                 .show()
                         }
                     }
