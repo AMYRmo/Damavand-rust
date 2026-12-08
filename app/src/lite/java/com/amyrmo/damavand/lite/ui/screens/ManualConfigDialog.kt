@@ -400,6 +400,10 @@ private fun ManualConfigEditor(
                 (f("net").isNotBlank() && f("net") != "tcp") ||
                 f("sni").isNotBlank() || f("path").isNotBlank() || f("host").isNotBlank() ||
                 f("flow").isNotBlank() || f("encryption").isNotBlank() ||
+                // 1.0.20 (audit UI): a VMess profile with a
+                // non-default scy opened with Transport closed,
+                // hiding the set value.
+                (f("vmessSecurity").isNotBlank() && f("vmessSecurity") != "auto") ||
                 f("serviceName").isNotBlank() || f("authority").isNotBlank() ||
                 f("mode").isNotBlank() || f("extra").isNotBlank() ||
                 (f("headerType").isNotBlank() && f("headerType") != "none") ||
@@ -424,7 +428,12 @@ private fun ManualConfigEditor(
     }
     var showAdvanced by remember {
         mutableStateOf(
-            f("allowedIps").isNotBlank() || f("localAddress").isNotBlank() || f("mtu").isNotBlank() ||
+            // 1.0.20 (audit UI): buildManualLink always writes the
+            // default 0.0.0.0/0,::/0 into WG links, so the bare
+            // isNotBlank check auto-opened Advanced on every WG
+            // re-edit — ignore the default value itself.
+            (f("allowedIps").replace(" ", "").let { it.isNotBlank() && it != "0.0.0.0/0,::/0" }) ||
+                f("localAddress").isNotBlank() || f("mtu").isNotBlank() ||
                 f("preSharedKey").isNotBlank() || f("reserved").isNotBlank() ||
                 f("remoteDNS").isNotBlank() ||
                 f("secretKey").isNotBlank() || f("publicKey").isNotBlank()
@@ -572,8 +581,11 @@ private fun ManualConfigEditor(
                 // 1.0.20 (audit): a plaintext config used to save
                 // with no warning anywhere — say so, plainly, before
                 // the user saves it.
+                // 1.0.20 (audit UI): an empty SS method is NOT
+                // plaintext — the field displays and saves the
+                // aes-256-gcm default, so a fresh add warned spuriously.
                 val isPlaintext = (proto in setOf("vless", "vmess", "trojan") && f("security") == "none") ||
-                    (proto == "ss" && (f("method").isEmpty() || f("method") == "none"))
+                    (proto == "ss" && f("method") == "none")
                 if (isPlaintext) {
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -701,7 +713,17 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
     fun isValidHopInterval(value: String): Boolean {
         val v = value.trim()
         if (v.isEmpty()) return true
-        return (v.toIntOrNull() ?: return false) > 0
+        // 1.0.20 (audit UI): the field filter allows '-' and
+        // Hy2Tuning.hopInterval parses start-end ranges, but this
+        // validator accepted only a single int — an imported
+        // hopinterval=5-60 profile could never be re-saved.
+        val single = v.toIntOrNull()
+        if (single != null) return single > 0
+        val parts = v.split('-')
+        if (parts.size != 2) return false
+        val start = parts[0].trim().toIntOrNull() ?: return false
+        val end = parts[1].trim().toIntOrNull() ?: return false
+        return start > 0 && end > 0 && start <= end
     }
 
     val frag = if (name.isEmpty()) "" else "#" + enc(name)
@@ -922,6 +944,12 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
             val user = f["username"].orEmpty().trim()
             val pass = f["password"].orEmpty()
             if (addr.isEmpty() || port.isEmpty()) return null
+            // 1.0.20 (audit UI): a password typed without a username
+            // used to be silently discarded (auth = ""), so the saved
+            // link carried no auth at all. Refuse the save instead —
+            // the dialog shows the generic invalid error — rather
+            // than save a config that cannot authenticate.
+            if (user.isEmpty() && pass.isNotEmpty()) return null
             val auth = if (user.isEmpty()) "" else "${enc(user)}:${enc(pass)}@"
             // 1.0.6 (PattNG P76, fbc3b76a): finalMask + TCP timeout
             // ride as query params (the parser reads them; other

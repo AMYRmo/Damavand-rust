@@ -393,7 +393,21 @@ private fun LiteRoot(
     var tab by rememberSaveable { mutableIntStateOf(0) } // 0 Home, 1 Servers, 2 Stats, 3 Settings
     // 3.1.0 (PattNG): a sub-screen opened from Settings hides the tabs.
     var subScreen by rememberSaveable { mutableStateOf<SubScreen?>(null) }
-    val connection by vm.connection.collectAsState()
+    val rawConnection by vm.connection.collectAsState()
+    // 1.0.20 (audit UI): ERROR keeps the dead session's ping,
+    // speeds, totals, location, IP and ISP in the ViewModel state
+    // (setConnectionError only copies state + detail, unlike
+    // disconnect()) — the UI layer must not show them. Zero them
+    // here, once, so every screen fed from this state (Summit,
+    // Portal, Stats) reads a dead session as empty, not stale.
+    // The ViewModel itself is untouched (another worker owns it).
+    val connection = if (rawConnection.state == ConnState.ERROR) {
+        rawConnection.copy(
+            elapsedSeconds = 0, pingMs = -1, downSpeed = 0, upSpeed = 0,
+            totalDown = 0, totalUp = 0, location = "", countryCode = "",
+            ip = "", isp = "",
+        )
+    } else rawConnection
     val profiles by vm.profiles.collectAsState()
     val selectedId by vm.selectedId.collectAsState()
     // 1.0.1.9 (Portal): which home interface the connect page shows.
@@ -404,7 +418,14 @@ private fun LiteRoot(
     // 1.0.7 (U-16): plain remember lost them on rotation — the
     // comment promised per-tab positions, but a rotate reset every
     // tab to the top. Saveable now.
-    val homeScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
+    // 1.0.20 (audit UI): one ScrollState shared by both home
+    // designs kept the other layout's offset — switching design
+    // could open the new home scrolled part-way down with the ring
+    // off-screen. Each design keeps its own offset now.
+    val summitScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
+        androidx.compose.foundation.ScrollState(0)
+    }
+    val portalScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
         androidx.compose.foundation.ScrollState(0)
     }
     val serversList = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
@@ -509,7 +530,8 @@ private fun LiteRoot(
                             onImportFile = onImportFile,
                             onImportGeo = onImportGeo,
                             onOpenQrScan = { subScreen = SubScreen.QR_SCAN },
-                            homeScroll = homeScroll,
+                            summitScroll = summitScroll,
+                            portalScroll = portalScroll,
                             serversList = serversList,
                             statsScroll = statsScroll,
                             settingsScroll = settingsScroll,
@@ -548,7 +570,8 @@ private fun TabContent(
     onImportFile: () -> Unit,
     onImportGeo: (String) -> Unit,
     onOpenQrScan: () -> Unit,
-    homeScroll: androidx.compose.foundation.ScrollState,
+    summitScroll: androidx.compose.foundation.ScrollState,
+    portalScroll: androidx.compose.foundation.ScrollState,
     serversList: androidx.compose.foundation.lazy.LazyListState,
     statsScroll: androidx.compose.foundation.ScrollState,
     settingsScroll: androidx.compose.foundation.ScrollState,
@@ -566,7 +589,7 @@ private fun TabContent(
                         selectedId = selectedId,
                         onConnectRequest = onConnectRequest,
                         onGoToServers = onGoToServers,
-                        scrollState = homeScroll,
+                        scrollState = portalScroll,
                     )
                 } else {
                     SummitHomeScreen(
@@ -578,7 +601,7 @@ private fun TabContent(
                         onFastestRequest = onFastestRequest,
                         onGoToServers = onGoToServers,
                         onGoToSettingsGeo = onGoToSettingsGeo,
-                        scrollState = homeScroll,
+                        scrollState = summitScroll,
                     )
                 }
             }
@@ -588,6 +611,7 @@ private fun TabContent(
             profiles = profiles,
             selectedId = selectedId,
             isConnected = connection.state == ConnState.CONNECTED,
+            isConnecting = connection.state == ConnState.CONNECTING,
             listState = serversList,
             onConnectRequest = onConnectRequest,
             onOpenQrScan = onOpenQrScan,

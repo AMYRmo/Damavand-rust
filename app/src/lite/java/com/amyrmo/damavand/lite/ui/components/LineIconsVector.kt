@@ -208,7 +208,12 @@ val SettingsVector: ImageVector = buildIcon("settings") {
 
 /** Power: ring arc + vertical line. */
 val PowerVector: ImageVector = buildIcon("power") {
-    strokePath(arcNodes(12f, 13f, 7f, 120f, 300f))
+    // 1.0.20 (audit UI): the 300° arc used to start at 120°, leaving
+    // the 60° gap at the BOTTOM while the stem crossed the ring at
+    // the top. A standard power symbol has the gap at the top with
+    // the stem entering through it — start at 300°, so the gap is
+    // centred on the top (270°) and the stem enters through it.
+    strokePath(arcNodes(12f, 13f, 7f, 300f, 300f))
     strokePath(listOf(PathNode.MoveTo(12f, 2.5f), PathNode.LineTo(12f, 9.5f)))
 }
 
@@ -548,11 +553,12 @@ val LockVector: ImageVector = buildIcon("lock") {
 
 /** Padlock, open (1.0.6, rule editor): the shackle's left end floats. */
 val LockOpenVector: ImageVector = buildIcon("lock_open") {
-    strokePath(
-        listOf(
-            PathNode.MoveTo(16f, 11f),
-            PathNode.ArcTo(4f, 4f, 0f, false, true, 8f, 7f)
-        )
-    )
+    // 1.0.20 (audit UI): the old chord (16,11)-(8,7) is longer than
+    // the 8-unit diameter, so the arc rendered as a semicircle
+    // centred at (12,9) dipping through the bottom into the lock
+    // body. The open shackle is the closed shackle's arc with its
+    // left end lifted: from 210° (upper-left, floating above the
+    // body) over the top to the attached right end at (16,11).
+    strokePath(arcNodes(12f, 11f, 4f, 210f, 150f))
     strokePath(roundRectNodes(6f, 11f, 12f, 9f, 1.5f))
 }

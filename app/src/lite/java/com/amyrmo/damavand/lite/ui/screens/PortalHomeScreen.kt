@@ -439,8 +439,10 @@ fun PortalHomeScreen(
     val profile = if (selectedChain != null) {
         chainMembers.lastOrNull()
     } else if (selectedAutoId != null) {
+        // 1.0.20: no first-member fallback — until the core reports
+        // a live pick, there is no exit to show; Summit's equivalent
+        // branch has no fallback either.
         autoLive?.selectedProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
-            ?: autoMembers.firstOrNull()
     } else {
         // 1.0.4 (C-3): no fallback to the first profile — a stale
         // selection must show the empty card, not a server the user
@@ -1143,11 +1145,18 @@ private fun PortalCaption(state: ConnState, compact: Boolean, onStatusTap: () ->
                 color = if (s == ConnState.ERROR) LiteColors.error else LiteColors.text,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onStatusTap,
-                ),
+                // 1.0.20 (audit UI): the headline refreshes the
+                // location, which the service only does while
+                // connected — in every other state the tap did
+                // nothing, with no affordance that it is a button.
+                // Only the connected headline is tappable now.
+                modifier = if (s == ConnState.CONNECTED) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onStatusTap,
+                    )
+                } else Modifier,
             )
             if (s == ConnState.DISCONNECTED) {
                 Spacer(Modifier.height(10.dp))

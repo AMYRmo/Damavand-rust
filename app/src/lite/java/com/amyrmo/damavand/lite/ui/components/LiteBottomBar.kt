@@ -3,6 +3,7 @@ package com.amyrmo.damavand.lite.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -102,7 +105,14 @@ private fun BottomTab(
     Column(
         modifier = modifier
             .defaultMinSize(minHeight = 52.dp)
-            .clickable(onClick = onClick),
+            // 1.0.20 (audit UI): Role.Tab + the selected state, so
+            // TalkBack announces which tab is selected; the live dot
+            // carries its own description instead of being a bare Box.
+            .selectable(
+                selected = isSelected,
+                role = Role.Tab,
+                onClick = onClick
+            ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(Modifier.height(8.dp))
@@ -113,6 +123,9 @@ private fun BottomTab(
                     modifier = Modifier
                         .size(5.dp)
                         .background(LiteColors.accent, CircleShape)
+                        .semantics {
+                            contentDescription = stringResource(R.string.status_connected)
+                        }
                 )
             }
         }
@@ -166,9 +179,13 @@ fun CircleIconButton(
 ) {
     Box(
         modifier = Modifier
-            // 48 dp touch target around the smaller visual circle.
-            .minimumInteractiveComponentSize()
+            // 1.0.20 (audit UI): the 48 dp touch target was defeated
+            // by modifier order — .minimumInteractiveComponentSize()
+            // before .size() was overridden by the exact size. The
+            // minimum goes after the size, so the hit area stays 48 dp
+            // around the smaller visual circle.
             .size(buttonSize)
+            .minimumInteractiveComponentSize()
             .background(
                 if (filled) LiteColors.accent else Color.Transparent,
                 CircleShape

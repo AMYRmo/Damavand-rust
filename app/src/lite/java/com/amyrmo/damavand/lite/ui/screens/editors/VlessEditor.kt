@@ -37,7 +37,17 @@ internal fun VlessEditor(ctx: EditorCtx) {
             // gRPC and XHTTP — switching networks kept the old mode,
             // so a gRPC "multi" became an invalid XHTTP mode (the
             // checker rejects it). Reset it; each network re-defaults.
-            onSelect = { setF("net", it); setF("mode", "") }
+            // 1.0.20 (audit UI): xhttp and splithttp share the
+            // identical mode set (auto, packet-up, stream-up,
+            // stream-one) — toggling between them must not wipe a
+            // just-picked mode. Only reset when the mode sets differ.
+            onSelect = {
+                val oldNet = f("net")
+                setF("net", it)
+                if (!(oldNet in listOf("xhttp", "splithttp") && it in listOf("xhttp", "splithttp"))) {
+                    setF("mode", "")
+                }
+            }
         )
         // 1.0.10: the gRPC/XHTTP fields sit right under the network
         // choice they belong to (PattNG's CommonNetworkFields order)

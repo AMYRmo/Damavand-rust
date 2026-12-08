@@ -329,7 +329,12 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                         fontFamily = Vazirmatn
                     )
                     Spacer(Modifier.height(8.dp))
-                    if (mode in setOf("bypass_lan", "bypass_lan_ir", "custom")) {
+                    // 1.0.20 (audit UI): "custom" is a dead mode —
+                    // no ModeRow ever sets it (the four modes are
+                    // global, bypass_lan, bypass_ir, bypass_lan_ir),
+                    // so listing it here only showed the row for a
+                    // legacy stored value with no radio selected.
+                    if (mode in setOf("bypass_lan", "bypass_lan_ir")) {
                         BuiltinRuleRow(
                             label = stringResource(R.string.routing_builtin_private),
                             action = stringResource(R.string.routing_action_direct)
@@ -382,11 +387,25 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                             onToggleLock = { vm.setRoutingRuleLocked(rule, !rule.locked) },
                             onDelete = { ruleToDeleteId = rule.id },
                             onDragStopped = {
-                                val target = rules.getOrNull(
-                                    order.indexOfFirst { it.id == rule.id }
-                                )
+                                // 1.0.20 (audit UI): moveRule inserts
+                                // BEFORE its target (to - 1 when moving
+                                // down), so the target is the rule that
+                                // follows the dragged row in the NEW
+                                // order — the old code passed the rule
+                                // occupying the dragged row's new slot
+                                // in the OLD list, persisting one
+                                // position too high on downward drags.
+                                val newPos = order.indexOfFirst { it.id == rule.id }
+                                val target = order.getOrNull(newPos + 1)
                                 if (target != null && target.id != rule.id) {
                                     vm.moveRoutingRule(rule.id, target.id)
+                                } else if (target == null) {
+                                    // Audit (UI #65): dragged onto the
+                                    // last slot — there is no following
+                                    // rule to insert before, so move
+                                    // it to the end (no-op if already
+                                    // last).
+                                    vm.moveRoutingRuleToEnd(rule.id)
                                 }
                             }
                         )
@@ -776,7 +795,9 @@ private fun RuleDialog(
     val patternErrorRes = when {
         pattern.isBlank() -> null
         !isValidRoutingPattern(pattern) -> R.string.routing_rule_invalid
-        pattern.trim() in existingPatterns -> R.string.routing_rule_duplicate
+        // 1.0.20 (audit UI): domains match case-insensitively, so
+        // Example.com vs example.com slipped through as a duplicate.
+        existingPatterns.any { it.trim().equals(pattern.trim(), ignoreCase = true) } -> R.string.routing_rule_duplicate
         else -> null
     }
 

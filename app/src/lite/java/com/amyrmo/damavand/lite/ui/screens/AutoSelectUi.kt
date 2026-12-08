@@ -92,6 +92,11 @@ fun AutoSelectCard(
     // status had not arrived yet, and its Play button restarted
     // a live tunnel.
     connected: Boolean = false,
+    // 1.0.20 (audit UI): Play is also hidden while CONNECTING —
+    // its tap ran connect(), which the 3.2.23 guard silently
+    // dropped, so the button did nothing mid-connect while the
+    // ring and the Fastest button both cancel.
+    connecting: Boolean = false,
 ) {
     val phase = live?.status?.phase
     Row(
@@ -160,7 +165,8 @@ fun AutoSelectCard(
         }
         // 1.0.20 (audit): no Play button on a live tunnel — tapping
         // it restarted the connection the user was already on.
-        if (!connected) {
+        // 1.0.20 (audit UI): none while CONNECTING either (see above).
+        if (!connected && !connecting) {
             CircleIconButton(
                 buttonSize = 32.dp,
                 glyphSize = 15.dp,
@@ -244,8 +250,14 @@ fun AutoSelectSheet(
                         fontFamily = Vazirmatn,
                     )
                     Text(
+                        // 1.0.20 (audit UI): a live session with no
+                        // status yet (status poll still in flight)
+                        // is starting, not "not connected" — and its
+                        // member rows are live rows with unknown
+                        // health, not stale stored pings.
                         status?.let { phaseLabel(it.phase) }
-                            ?: stringResource(R.string.auto_not_connected),
+                            ?: if (live != null) phaseLabel(AutoSelect.Phase.Starting)
+                            else stringResource(R.string.auto_not_connected),
                         fontSize = 13.sp,
                         color = LiteColors.textSecondary,
                         fontFamily = Vazirmatn,
@@ -322,19 +334,27 @@ fun AutoSelectSheet(
                 color = LiteColors.accent,
                 fontFamily = Vazirmatn,
             )
-            if (live != null && status != null) {
-                val rows = live.memberProfiles.entries.sortedWith(
-                    compareBy<Map.Entry<String, String>>(
-                        { status.member(it.key)?.health?.ordinal?.let(::healthRank) ?: 9 },
-                        { status.member(it.key)?.delayMs?.takeIf { d -> d > 0 } ?: Long.MAX_VALUE },
-                    ),
-                )
+            if (live != null) {
+                // 1.0.20 (audit UI): a live session with no status
+                // yet shows live rows with unknown health — not the
+                // stored-ping rows, which are stale while the tunnel
+                // is starting.
+                val rows = if (status != null) {
+                    live.memberProfiles.entries.sortedWith(
+                        compareBy<Map.Entry<String, String>>(
+                            { status.member(it.key)?.health?.ordinal?.let(::healthRank) ?: 9 },
+                            { status.member(it.key)?.delayMs?.takeIf { d -> d > 0 } ?: Long.MAX_VALUE },
+                        ),
+                    )
+                } else {
+                    live.memberProfiles.entries.sortedBy { memberName(it.value) }
+                }
                 rows.forEach { (tag, profileId) ->
                     LiveMemberRow(
                         name = memberName(profileId) ?: tag,
-                        member = status.member(tag),
-                        selected = tag == status.selected,
-                        pinned = tag == status.pinned,
+                        member = status?.member(tag),
+                        selected = tag == status?.selected,
+                        pinned = tag == status?.pinned,
                         onPin = { onPin(tag) },
                     )
                 }

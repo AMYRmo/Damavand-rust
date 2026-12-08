@@ -67,7 +67,22 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val mode by vm.perAppMode.collectAsState(initial = "bypass")
     val selected by vm.perAppPackages.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
-    var apps by remember { mutableStateOf<List<Triple<String, String, Boolean>>?>(null) }
+    // 1.0.20 (audit UI, rotation): the app list is a list of
+    // Triples, which rememberSaveable cannot store — keep the
+    // saveable encoding (label, package, isSystem joined with a
+    // unit separator) and derive the list, so rotation no longer
+    // drops the list and re-loads it with a spinner flash.
+    var appsEncoded by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    val apps: List<Triple<String, String, Boolean>>? = appsEncoded?.map { line ->
+        val parts = line.split("\u001f")
+        Triple(
+            parts.getOrElse(0) { "" },
+            parts.getOrElse(1) { "" },
+            parts.getOrElse(2) { "false" } == "true"
+        )
+    }
+    fun encodeApps(list: List<Triple<String, String, Boolean>>): List<String> =
+        list.map { (label, pkg, isSystem) -> "$label\u001f$pkg\u001f$isSystem" }
     // 1.0.5 (ZedSecure): system apps are hidden by default.
     var showSystem by rememberSaveable { mutableStateOf(false) }
     // 1.0.6 (ZedSecure): per-app icons, loaded lazily per row and
@@ -87,7 +102,7 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 // uncancelled when the screen left composition. A
                 // remembered composition scope is cancelled with it.
                 scope.launch(Dispatchers.IO) {
-                    apps = vm.installedApps()
+                    appsEncoded = encodeApps(vm.installedApps())
                 }
             }
         }
@@ -96,10 +111,21 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) { vm.installedApps() }
+        // 1.0.20 (audit UI, rotation): only load when nothing is
+        // saved yet — a rotation restores appsEncoded, so re-loading
+        // here only flashed the spinner.
+        if (appsEncoded == null) {
+            appsEncoded = encodeApps(withContext(Dispatchers.IO) { vm.installedApps() })
+        }
     }
 
-    val filtered = remember(apps, query, selected, showSystem) {
+    // 1.0.20 (audit UI): the selected-first sort used the LIVE
+    // selection, so toggling a switch re-sorted the list and the
+    // just-toggled row jumped under the user's finger. Anchor the
+    // sort to the selection as of when the list was (re)loaded —
+    // toggling no longer moves rows; a reload re-anchors.
+    val sortSelected = remember(apps) { selected }
+    val filtered = remember(apps, query, sortSelected, showSystem) {
         val q = query.trim()
         val list = apps.orEmpty()
             .filter { (_, _, isSystem) -> showSystem || !isSystem }
@@ -108,7 +134,7 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
             }
         // Selected apps first, then by label (ZedSecure).
         list.sortedWith(
-            compareByDescending<Triple<String, String, Boolean>> { it.second in selected }
+            compareByDescending<Triple<String, String, Boolean>> { it.second in sortSelected }
                 .thenBy { it.first.lowercase() }
         )
     }
@@ -290,6 +316,18 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 val visible = filtered.map { it.second }.toSet()
                 vm.setPerAppPackages((selected - visible) + (visible - selected))
             }
+        }
+        // 1.0.20 (audit UI): the bulk actions above touch only the
+        // visible (filtered) apps — say so while a search is typed,
+        // so "Select all" is never mistaken for "select everything".
+        if (query.trim().isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.perapp_bulk_filtered),
+                fontSize = 12.sp,
+                color = LiteColors.textMuted,
+                fontFamily = Vazirmatn
+            )
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {

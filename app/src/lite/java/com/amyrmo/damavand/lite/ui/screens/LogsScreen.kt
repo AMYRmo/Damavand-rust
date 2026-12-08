@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -49,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ShareLineIcon
@@ -69,15 +69,26 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf("") }
     var showCore by rememberSaveable { mutableStateOf(false) }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    // 1.0.20 (audit UI, rotation): the scroll position is
+    // saveable state, like the Servers tab list in MainActivity.
+    val listState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
 
     // Load the core log when the core tab is opened — and keep it
     // fresh while the tab is open (1.0.20, audit): it used to be a
     // one-time snapshot, so new core lines never appeared.
-    LaunchedEffect(showCore) {
-        while (showCore) {
-            vm.refreshCoreLog()
-            kotlinx.coroutines.delay(5_000)
+    // 1.0.20 (audit UI): the loop ran while the app was
+    // backgrounded — gate it on RESUMED, the same fix StatsScreen's
+    // usage loop got in 1.0.7 (U-19).
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(showCore, lifecycleOwner) {
+        if (!showCore) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                vm.refreshCoreLog()
+                kotlinx.coroutines.delay(5_000)
+            }
         }
     }
 
@@ -135,6 +146,9 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     .border(1.dp, LiteColors.hairline, CircleShape)
                     .clickable(
                         role = Role.Button,
+                        // 1.0.20 (audit UI): sharing with nothing
+                        // shown sent empty text — disabled instead.
+                        enabled = shown.isNotEmpty(),
                         onClick = {
                             // 1.0.20 (audit): the share used to send
                             // the FILTERED lines with no indication —
@@ -162,7 +176,10 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
                     .semantics { contentDescription = shareLabel },
                 contentAlignment = Alignment.Center
             ) {
-                ShareLineIcon(size = 18.dp, color = LiteColors.text)
+                ShareLineIcon(
+                    size = 18.dp,
+                    color = if (shown.isNotEmpty()) LiteColors.text else LiteColors.textMuted
+                )
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -206,7 +223,12 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         if (shown.isEmpty()) {
             Text(
-                text = stringResource(R.string.logs_empty),
+                // 1.0.20 (audit UI): say which empty it is — a filter
+                // that matched nothing is not an empty log.
+                text = stringResource(
+                    if (filter.trim().isNotEmpty() && sourceLines.isNotEmpty()) R.string.logs_empty_filter
+                    else R.string.logs_empty
+                ),
                 fontSize = 14.sp,
                 color = LiteColors.textSecondary,
                 fontFamily = Vazirmatn,
