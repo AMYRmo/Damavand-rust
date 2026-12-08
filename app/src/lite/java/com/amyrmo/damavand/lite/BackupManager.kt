@@ -23,33 +23,20 @@ object BackupManager {
     // export. Callers already run on IO.
     suspend fun exportJson(context: Context): String {
         val filesDir = context.filesDir
-        // Audit (#47): the whole snapshot — settings reads AND file
-        // reads — runs under FILE_LOCK, so a profile deleted or a
-        // selection changed mid-export cannot ship a backup whose
-        // settings reference a profile that is not in profiles.json.
+        // Audit (#47): the settings snapshot cannot be taken under
+        // FILE_LOCK — the settings reads suspend (DataStore .first()),
+        // and a Java monitor cannot span a suspension point (Kotlin
+        // 2.x errors on it). FILE_LOCK never guarded settings anyway:
+        // DataStore writes don't take it, only the JSON file writers
+        // (ProfileRepository, RoutingStore) do. So settings are read
+        // first (suspend), then the file reads run under the lock.
+        val settings = readSettingsSnapshot(context)
         return synchronized(ProfileRepository.FILE_LOCK) {
-            exportLocked(context, filesDir)
+            exportFilesLocked(context, filesDir, settings)
         }
     }
 
-    private suspend fun exportLocked(context: Context, filesDir: File): String {
-        // 1.0.20: an unparseable live file used to be silently
-        // replaced with an empty array/object, so the export
-        // "succeeded" with a backup that WIPES all data on restore.
-        // Fail the export instead — a missing file is still empty.
-        // Audit (#48): reads are capped at 10 MB.
-        fun read(name: String): JSONArray {
-            val f = File(filesDir, name)
-            if (!f.exists()) return JSONArray()
-            if (f.length() > 10 * 1024 * 1024L) throw java.io.IOException("backup file too large: $name")
-            return JSONArray(f.readText())
-        }
-        fun readObj(name: String): JSONObject {
-            val f = File(filesDir, name)
-            if (!f.exists()) return JSONObject()
-            if (f.length() > 10 * 1024 * 1024L) throw java.io.IOException("backup file too large: $name")
-            return JSONObject(f.readText())
-        }
+    private suspend fun readSettingsSnapshot(context: Context): JSONObject {
         val settings = JSONObject()
         // 1.0.7 (D-1): a DataStore failure must not kill the whole
         // export — the profiles/chains still back up; settings just
@@ -129,6 +116,27 @@ object BackupManager {
             runCatching { settings.put("asset_geosite_url", store.assetGeositeUrl.first()) }
             runCatching { settings.put("asset_psiphon_url", store.assetPsiphonUrl.first()) }
         }
+        return settings
+    }
+
+    private fun exportFilesLocked(context: Context, filesDir: File, settings: JSONObject): String {
+        // 1.0.20: an unparseable live file used to be silently
+        // replaced with an empty array/object, so the export
+        // "succeeded" with a backup that WIPES all data on restore.
+        // Fail the export instead — a missing file is still empty.
+        // Audit (#48): reads are capped at 10 MB.
+        fun read(name: String): JSONArray {
+            val f = File(filesDir, name)
+            if (!f.exists()) return JSONArray()
+            if (f.length() > 10 * 1024 * 1024L) throw java.io.IOException("backup file too large: $name")
+            return JSONArray(f.readText())
+        }
+        fun readObj(name: String): JSONObject {
+            val f = File(filesDir, name)
+            if (!f.exists()) return JSONObject()
+            if (f.length() > 10 * 1024 * 1024L) throw java.io.IOException("backup file too large: $name")
+            return JSONObject(f.readText())
+        }
         val (aether, aetherErrors) = aetherFiles(File(filesDir, "aether"))
         val bundle = JSONObject()
             .put("version", VERSION)
@@ -153,7 +161,7 @@ object BackupManager {
         if (aetherErrors.isNotEmpty()) {
             bundle.put("aether_read_errors", JSONArray(aetherErrors))
         }
-        bundle.toString(2)
+        return bundle.toString(2)
     }
 
     /**
