@@ -134,6 +134,10 @@ fun ServersScreen(
     profiles: List<Profile>,
     selectedId: String?,
     isConnected: Boolean,
+    // 1.0.20 (audit UI): the Auto card hides its Play button while
+    // CONNECTING too — the Servers tab needs the state, not just
+    // the connected flag.
+    isConnecting: Boolean = false,
     listState: LazyListState,
     // Connect through MainActivity.requestConnect(): VPN consent and
     // root mode are handled there. vm.connect() connects the selection.
@@ -195,7 +199,15 @@ fun ServersScreen(
     // now — the objects were remember() state and every dialog
     // vanished on rotation.
     var showAutoSheet by rememberSaveable { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 1.0.20 (audit UI, rotation): a Set<String> has no default
+    // Bundle saver — persist it as its list of ids, like the
+    // joined-ids multi-delete dialog below.
+    var selectedIds by rememberSaveable(
+        saver = androidx.compose.runtime.saveable.Saver(
+            save = { it.value.toList() },
+            restore = { mutableStateOf(it.toSet()) }
+        )
+    ) { mutableStateOf<Set<String>>(emptySet()) }
     // 1.0.20 (audit): the set went stale when profiles disappeared
     // (deleted, or a refresh dropped them) — dead ids kept the
     // multi-select bar and its actions alive for ghosts.
@@ -220,6 +232,11 @@ fun ServersScreen(
     // save. Profile ids never contain a comma, so store them joined.
     var profilesToDeleteIds by rememberSaveable { mutableStateOf<String?>(null) }
     var chainToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    // 1.0.20 (audit UI): "Delete duplicates" / "Delete invalid"
+    // deleted an unbounded number of profiles with no confirmation
+    // at all — unlike "Delete all" and single-profile delete. The
+    // pending kind ("dupes" / "invalid") drives one confirm dialog.
+    var pendingBulkDelete by rememberSaveable { mutableStateOf<String?>(null) }
     val menuProfile = menuProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
     val menuChain = menuChainId?.let { id -> chains.firstOrNull { it.id == id } }
     val editProfile = editProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
@@ -379,22 +396,31 @@ fun ServersScreen(
             scope.launch { listState.scrollToItem(target) }
             return
         }
-        val group = groups.firstOrNull { g ->
-            g.key != "__all__" && g.profiles.any { it.id == targetId }
-        } ?: return
-        vm.selectGroup(group.key)
-        val posInGroup = group.profiles.indexOfFirst { it.id == targetId }
+        // 1.0.20 (audit UI): the group and position used to be read
+        // from `groups`, which is built from the search-filtered
+        // flatList — clearing the query above still left the filtered
+        // snapshot until recomposition, so the scroll ran against the
+        // wrong list. Compute from the unfiltered profiles instead
+        // (the same sort the unfiltered list shows).
+        val targetProfile = profiles.firstOrNull { it.id == targetId } ?: return
+        val groupKey = targetProfile.subscriptionId
+        vm.selectGroup(groupKey)
+        val groupProfiles = sortProfiles(
+            profiles.filter { it.subscriptionId == groupKey }, sortMode
+        )
+        val posInGroup = groupProfiles.indexOfFirst { it.id == targetId }
+        if (posInGroup < 0) return
         // 3.2.7: in double-column mode two profiles share one item.
         val rowPos = if (doubleColumn) posInGroup / 2 else posInGroup
         // 3.2.3: the Auto card shows for every group, so it always
         // takes one item between the card row and the rows.
         // 1.0.1.5: except when the group has no usable Auto member —
         // then the card is hidden (see the Auto card above).
-        val autoShown = if (group.profiles.any { !it.isAether && it.proto != "custom" }) 1 else 0
+        val autoShown = if (groupProfiles.any { !it.isAether && it.proto != "custom" }) 1 else 0
         // 1.0.7 (U-9): the old formula counted the chips row but NOT
         // the provider card — the target landed one row too high
         // whenever the selected group was a subscription.
-        val providerShown = if (subscriptions.any { it.id == group.key }) 1 else 0
+        val providerShown = if (subscriptions.any { it.id == groupKey }) 1 else 0
         val target = 2 + banner + chains.size + 1 + providerShown + autoShown + rowPos
         scope.launch {
             // 1.0.7 (U-9): the old delay(150) guessed when the async
@@ -403,7 +429,7 @@ fun ServersScreen(
             // for the selection itself instead, bounded so a lost
             // write never hangs the tap.
             val deadline = System.currentTimeMillis() + 2_000L
-            while (vm.selectedGroupKey.value != group.key && System.currentTimeMillis() < deadline) {
+            while (vm.selectedGroupKey.value != groupKey && System.currentTimeMillis() < deadline) {
                 kotlinx.coroutines.delay(50)
             }
             val count = listState.layoutInfo.totalItemsCount
@@ -515,12 +541,20 @@ fun ServersScreen(
                             MenuActionItem(
                                 labelRes = R.string.servers_menu_delete_dupes,
                                 enabled = profiles.isNotEmpty(),
-                                onClick = { moreMenuOpen = false; vm.deleteDuplicateProfiles() }
+                                onClick = {
+                                    moreMenuOpen = false
+                                    if (confirmDelete) pendingBulkDelete = "dupes"
+                                    else vm.deleteDuplicateProfiles()
+                                }
                             )
                             MenuActionItem(
                                 labelRes = R.string.servers_menu_delete_invalid,
                                 enabled = profiles.isNotEmpty(),
-                                onClick = { moreMenuOpen = false; vm.deleteInvalidProfiles() }
+                                onClick = {
+                                    moreMenuOpen = false
+                                    if (confirmDelete) pendingBulkDelete = "invalid"
+                                    else vm.deleteInvalidProfiles()
+                                }
                             )
                             MenuActionItem(
                                 labelRes = R.string.servers_menu_delete_all,
@@ -789,13 +823,16 @@ fun ServersScreen(
                                                     )
                                                 }
                                                 // 1.0.1.5: share the subscription's URL
-                                                // through the system sheet.
+                                                // through the system sheet. 1.0.20
+                                                // (audit UI): group.key is the
+                                                // subscription's id (a UUID), not its
+                                                // URL — sharing it sent a bare UUID.
                                                 MenuActionItem(
                                                     labelRes = R.string.server_menu_share,
-                                                    enabled = true,
+                                                    enabled = !groupSub?.url.isNullOrBlank(),
                                                     onClick = {
                                                         chipMenuOpen = false
-                                                        shareText(group.key)
+                                                        groupSub?.url?.takeIf { it.isNotBlank() }?.let { shareText(it) }
                                                     }
                                                 )
                                                 MenuActionItem(
@@ -835,7 +872,10 @@ fun ServersScreen(
                     item(key = "provider-${openSub.id}") {
                         SubscriptionCard(
                             subscription = openSub,
-                            count = selectedGroup!!.profiles.size,
+                            // 1.0.20 (audit UI): the provider card's
+                            // count is the subscription's real server
+                            // count, not the search-filtered one.
+                            count = vm.profilesForGroup(openSub.id).size,
                             updating = openSub.id in updatingSubs,
                             error = subErrors[openSub.id],
                             showRefresh = !openSub.isGroup,
@@ -861,7 +901,13 @@ fun ServersScreen(
                     item(key = "auto-card") {
                         AutoSelectCard(
                             groupLabel = vm.groupLabel(autoGroup.key),
-                            memberCount = autoGroup.profiles.size,
+                            // 1.0.20 (audit UI): the member count is
+                            // the group's real usable-member count —
+                            // unfiltered by the search, and excluding
+                            // the Aether/custom profiles Auto cannot
+                            // use at all.
+                            memberCount = vm.profilesForGroup(autoGroup.key)
+                                .count { !it.isAether && it.proto != "custom" },
                             active = selectedId == autoId,
                             live = autoLive,
                             memberName = { id -> profiles.firstOrNull { it.id == id }?.name },
@@ -871,7 +917,8 @@ fun ServersScreen(
                                 onConnectRequest()
                             },
                             onDetails = { showAutoSheet = true },
-                            connected = isConnected
+                            connected = isConnected,
+                            connecting = isConnecting
                         )
                         Spacer(Modifier.height(12.dp))
                     }
@@ -1019,8 +1066,15 @@ fun ServersScreen(
                     AddSheetRow(
                         labelRes = R.string.add_from_clipboard,
                         onClick = {
-                            val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
-                                ?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                            // 1.0.20 (audit UI): getItemAt(0) on an
+                            // empty ClipData crashed — check the item
+                            // count first (same class as the Routing
+                            // paste path, fixed in 1.0.20).
+                            val clipData = (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                                ?.primaryClip
+                            val clip = if (clipData != null && clipData.itemCount > 0) {
+                                clipData.getItemAt(0)?.text?.toString().orEmpty()
+                            } else ""
                             showAddSheet = false
                             if (clip.contains("://")) {
                                 addInitialUrl = clip.trim()
@@ -1035,7 +1089,15 @@ fun ServersScreen(
                                 addDialogSingle = !clip.trim().lowercase().startsWith("http")
                                 showAddDialog = true
                             } else {
-                                AppNotificationManager.show(context.getString(R.string.add_clipboard_empty))
+                                // 1.0.20 (audit UI): non-empty text
+                                // without "://" is not an empty
+                                // clipboard — say it is not a link.
+                                AppNotificationManager.show(
+                                    context.getString(
+                                        if (clip.isBlank()) R.string.add_clipboard_empty
+                                        else R.string.add_clipboard_not_link
+                                    )
+                                )
                             }
                         }
                     )
@@ -1309,6 +1371,22 @@ fun ServersScreen(
                 chainToDeleteId = null
             },
             onDismiss = { chainToDeleteId = null }
+        )
+    }
+    val bulkDeleteKind = pendingBulkDelete
+    if (bulkDeleteKind != null) {
+        DeleteConfirmDialog(
+            title = stringResource(R.string.server_delete_multi_title),
+            body = stringResource(
+                if (bulkDeleteKind == "dupes") R.string.servers_delete_dupes_body
+                else R.string.servers_delete_invalid_body
+            ),
+            onConfirm = {
+                if (bulkDeleteKind == "dupes") vm.deleteDuplicateProfiles()
+                else vm.deleteInvalidProfiles()
+                pendingBulkDelete = null
+            },
+            onDismiss = { pendingBulkDelete = null }
         )
     }
 
@@ -2338,9 +2416,9 @@ private fun EditProfileDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, (Boolean) -> Unit) -> Unit
 ) {
-    var name by remember { mutableStateOf(profile.name) }
-    var link by remember { mutableStateOf(profile.link) }
-    var linkError by remember { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf(profile.name) }
+    var link by rememberSaveable { mutableStateOf(profile.link) }
+    var linkError by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2494,6 +2572,18 @@ private fun ShareProfileDialog(profile: Profile, onDismiss: () -> Unit) {
                             .size(220.dp)
                             .background(Color.White, RoundedCornerShape(12.dp))
                             .padding(8.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                } else {
+                    // 1.0.20 (audit UI): a link too long for a QR
+                    // showed a QR-less dialog with no reason — the
+                    // sibling SubscriptionQrDialog says so plainly.
+                    Text(
+                        text = stringResource(R.string.qr_too_large),
+                        fontSize = 13.sp,
+                        color = LiteColors.textSecondary,
+                        fontFamily = Vazirmatn,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(12.dp))
                 }
@@ -2713,6 +2803,16 @@ fun AddSubscriptionDialog(
         when (val st = subImport) {
             is LiteViewModel.SubImportState.Added -> {
                 vm.resetSubImport()
+                // 1.0.20 (audit UI): adding from the Servers tab
+                // succeeded silently — the name-and-count toast
+                // lived only in SubscriptionsScreen.
+                AppNotificationManager.show(
+                    if (st.single) {
+                        context.getString(R.string.subs_imported_single, st.count)
+                    } else {
+                        context.getString(R.string.subs_imported, st.name, st.count)
+                    }
+                )
                 onDismiss()
             }
             // 1.0.11 (§8): the sub was saved first and the fetch
