@@ -880,4 +880,19 @@
     <string name="dynamic_color_desc">Colors from the wallpaper (Android 12+)</string>
     <string name="settings_color_palette">Color palette</string>
     <string name="settings_color_palette_desc">Tap a color to try it — picking one turns dynamic color off</string>
+    <string name="tasker_profile_gone">The profile saved in this task no longer exists</string>
+    <string name="subs_updated_none">Subscriptions updated — no new servers</string>
+    <string name="conn_profile_gone">The selected server no longer exists — pick a server</string>
+    <string name="chain_broken">The chain is incomplete — one of its servers was deleted</string>
+    <string name="conn_auto_aether_multi">This Auto group holds only Aether servers — pick one Aether server directly</string>
+    <string name="import_confirm_title">Confirm import</string>
+    <string name="import_confirm_message">Import this config or subscription?</string>
+    <string name="import_confirm_backup_message">Restore this backup? Your current data will be replaced.</string>
+    <string name="qr_permission_retry">Try again</string>
+    <string name="qr_permission_settings">Open app settings</string>
+    <string name="servers_delete_dupes_body">Delete the duplicate servers? This cannot be undone.</string>
+    <string name="servers_delete_invalid_body">Delete the broken servers? This cannot be undone.</string>
+    <string name="add_clipboard_not_link">The clipboard text is not a config link</string>
+    <string name="perapp_bulk_filtered">Applies only to the visible apps</string>
+    <string name="logs_empty_filter">No lines match this filter</string>
 </resources>
