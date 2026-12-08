@@ -102,6 +102,9 @@ private fun BottomTab(
     icon: @Composable (Color) -> Unit
 ) {
     val color = if (isSelected) LiteColors.text else LiteColors.textMuted
+    // 1.0.20 (audit UI): stringResource is @Composable, so it cannot
+    // run inside the semantics {} lambda below — hoist it here.
+    val liveDotDescription = stringResource(R.string.status_connected)
     Column(
         modifier = modifier
             .defaultMinSize(minHeight = 52.dp)
@@ -124,7 +127,7 @@ private fun BottomTab(
                         .size(5.dp)
                         .background(LiteColors.accent, CircleShape)
                         .semantics {
-                            contentDescription = stringResource(R.string.status_connected)
+                            contentDescription = liveDotDescription
                         }
                 )
             }
