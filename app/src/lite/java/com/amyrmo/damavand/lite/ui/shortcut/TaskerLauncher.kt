@@ -68,9 +68,11 @@ object TaskerLauncher {
     // budget, and the shortcut activities' main thread).
     suspend fun start(context: Context, guid: String?): Boolean {
         // 1.0.20 (audit): debounce — see lastTaskerStartAt above.
+        // 1.0.28 (audit-1027): the timestamp is written only after
+        // a successful start — a refused or failed start used to
+        // arm it and swallow the next real task for 3 s.
         val now = System.currentTimeMillis()
         if (now - lastTaskerStartAt < 3_000) return false
-        lastTaskerStartAt = now
         val store = SettingsStore(context)
         val repo = ProfileRepository(context)
         val (rootMode, testUrl, killSwitch) =
@@ -95,6 +97,7 @@ object TaskerLauncher {
             }
             return try {
                 context.startForegroundService(intent)
+                lastTaskerStartAt = System.currentTimeMillis()
                 true
             } catch (_: Exception) {
                 openApp(context, guid)
@@ -178,6 +181,7 @@ object TaskerLauncher {
         }
         return try {
             context.startForegroundService(intent)
+            lastTaskerStartAt = System.currentTimeMillis()
             true
         } catch (_: Exception) {
             // 1.0.20 (audit): the catch used to open the app with no
