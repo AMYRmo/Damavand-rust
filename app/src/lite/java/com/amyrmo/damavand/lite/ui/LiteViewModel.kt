@@ -2283,7 +2283,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         if (!refreshAllRunning.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val result = repo.refreshAllDetailed()
+                // Manual "update all" (Servers ⋮ menu): refreshes every
+                // subscription, including ones with auto-update off —
+                // the flag only gates background/due refreshes.
+                val result = repo.refreshAllDetailed(manual = true)
                 result.perSub.forEach { (id, fetch) -> recordSubResult(id, fetch) }
                 withContext(Dispatchers.Main) {
                     refreshProfiles()
