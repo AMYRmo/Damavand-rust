@@ -43,6 +43,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -89,10 +91,11 @@ import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
  * The Auto card (pin sheet) and the subscription strip are Summit's;
  * Peak keeps the mock's minimal surface, so they are not duplicated here.
  *
- * Geometry is the mock's exact SVG, viewBox 320×235, drawn scaled to
- * the button width: two-peak silhouette, grey slope shade, white
- * snowcap, red central ridge (the Damavand wordmark's red V, embedded
- * in the peak), the contour line and the summit dot.
+ * Geometry is the mock's two-peak outline (viewBox 320×235),
+ * rebuilt clean in 1.0.27: an inset silhouette, a lighter
+ * right-face facet, a snowcap that hugs the summit, the red ridge
+ * as two thin strokes (the Damavand wordmark's red V), the contour
+ * line across the mid-slope and the summit dot.
  */
 @Composable
 fun PeakHomeScreen(
@@ -256,46 +259,55 @@ fun PeakHomeScreen(
 /** Damavand's summit altitude, metres — the climb's 100%. */
 private const val PEAK_ALTITUDE_M = 5610
 
-/** Mountain geometry, exactly the mock's SVG (viewBox 320×235). */
+/** Mountain geometry, rebuilt clean in 1.0.27: the mock's SVG (the
+ *  same two-peak outline) rendered crude at full phone size — the
+ *  red ridge was a fat flame, the snowcap a bowtie, the slope shade
+ *  a lightning bolt. Same concept, clean shapes: an inset silhouette
+ *  that never touches the card edges, a lighter right-face facet, a
+ *  cap that hugs the summit, the red ridge as two thin strokes (the
+ *  Damavand V, never a filled triangle), and the contour across the
+ *  mid-slope, clear of the altitude text. */
 private val peakSilhouette = Path().apply {
-    moveTo(6f, 228f)
-    lineTo(104f, 74f)
-    lineTo(142f, 118f)
-    lineTo(182f, 34f)
-    lineTo(314f, 228f)
+    moveTo(14f, 222f)
+    lineTo(104f, 78f)
+    lineTo(140f, 118f)
+    lineTo(182f, 42f)
+    lineTo(306f, 222f)
     close()
 }
-private val peakSlopeShade = Path().apply {
-    moveTo(104f, 74f)
-    lineTo(142f, 118f)
-    lineTo(126f, 132f)
-    lineTo(104f, 104f)
-    lineTo(90f, 124f)
+/** Lit face: the main peak's right slope, one clean triangle. */
+private val peakLitFacet = Path().apply {
+    moveTo(182f, 42f)
+    lineTo(306f, 222f)
+    lineTo(214f, 222f)
     close()
 }
+/** Snowcap: hugs the summit with a zigzag lower edge. Its outer
+ *  points sit on the slopes — (196, 62) on the right, (173, 61)
+ *  on the left — so the cap never spills off the mountain. */
 private val peakSnowcap = Path().apply {
-    moveTo(182f, 34f)
-    lineTo(206f, 76f)
-    lineTo(192f, 84f)
-    lineTo(182f, 62f)
-    lineTo(170f, 82f)
-    lineTo(158f, 68f)
+    moveTo(182f, 42f)
+    lineTo(196f, 62f)
+    lineTo(190f, 67f)
+    lineTo(185f, 60f)
+    lineTo(178f, 67f)
+    lineTo(173f, 61f)
     close()
 }
+/** The red ridge (Damavand V): two thin strokes from the summit
+ *  down to y=180 — a clean open V on the upper mountain, clear of
+ *  the altitude text. Drawn STROKED, never filled — a filled
+ *  triangle here is what made the 1.0.26 ridge a fat flame. */
 private val peakRedRidge = Path().apply {
-    moveTo(158f, 228f)
-    lineTo(182f, 40f)
-    lineTo(206f, 228f)
-    lineTo(182f, 128f)
-    close()
+    moveTo(140f, 180f)
+    lineTo(182f, 42f)
+    lineTo(224f, 180f)
 }
-/** The climb contour: M8 196 C 58 168, 92 202, 142 178 S 262 148, 312 184
- *  (the S is expanded: its first control point mirrors the previous
- *  curve's second control point across (142, 178) → (192, 154)). */
+/** The climb contour: one gentle curve across the mid-slope
+ *  (y 134–156), well above the altitude text at the bottom. */
 private val peakContour = Path().apply {
-    moveTo(8f, 196f)
-    cubicTo(58f, 168f, 92f, 202f, 142f, 178f)
-    cubicTo(192f, 154f, 262f, 148f, 312f, 184f)
+    moveTo(70f, 150f)
+    cubicTo(120f, 134f, 180f, 156f, 244f, 142f)
 }
 private val peakContourLength: Float by lazy {
     PathMeasure(peakContour.asAndroidPath(), false).length
@@ -399,9 +411,15 @@ private fun PeakMountain(
                 // the mountain reads through the theme greys: a
                 // mid-grey body, a lighter lit slope, white snowcap.
                 drawPath(peakSilhouette, LiteColors.textMuted)
-                drawPath(peakSlopeShade, LiteColors.textSecondary)
+                drawPath(peakLitFacet, LiteColors.textSecondary)
                 drawPath(peakSnowcap, Color(0xFFE8EDF2))
-                drawPath(peakRedRidge, LiteColors.accent.copy(alpha = 0.92f))
+                // 1.0.27: the ridge is a STROKE (two thin lines),
+                // not a fill — width 3.5 in viewBox units.
+                drawPath(
+                    path = peakRedRidge,
+                    color = LiteColors.accent.copy(alpha = 0.92f),
+                    style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
                 // Contour: dash trick — phase = len × (1 − progress)
                 // reveals the first progress fraction of the line.
                 if (climb > 0f) {
@@ -422,12 +440,12 @@ private fun PeakMountain(
                     drawCircle(
                         color = LiteColors.accent.copy(alpha = dotAlpha),
                         radius = 6f,
-                        center = Offset(182f, 34f)
+                        center = Offset(182f, 42f)
                     )
                     drawCircle(
                         color = Color.White.copy(alpha = dotAlpha),
                         radius = 6f,
-                        center = Offset(182f, 34f),
+                        center = Offset(182f, 42f),
                         style = Stroke(width = 2f)
                     )
                 }

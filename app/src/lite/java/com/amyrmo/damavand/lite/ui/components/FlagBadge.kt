@@ -3,6 +3,7 @@ package com.amyrmo.damavand.lite.ui.components
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,7 +79,33 @@ fun FlagBadge(
                 .clip(shape),
         )
         code != null -> CodeBadge(code, modifier, size, shape)
-        else -> CodeBadge("··", modifier, size, shape)
+        // 1.0.27: no country (an Auto live member, usually a
+        // Cloudflare-fronted config) used to render a ".." chip that
+        // reads as broken — a globe instead, same size and shape.
+        else -> GlobeBadge(modifier, size, shape)
+    }
+}
+
+/** Globe mark for an unknown location, same chip as a flag. */
+@Composable
+private fun GlobeBadge(
+    modifier: Modifier,
+    size: Dp,
+    shape: androidx.compose.ui.graphics.Shape,
+) {
+    Surface(
+        color = LiteColors.surface2,
+        shape = shape,
+        modifier = modifier.size(width = size * 1.4f, height = size),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = GlobeVector,
+                contentDescription = null,
+                tint = LiteColors.textSecondary,
+                modifier = Modifier.size(size * 0.62f)
+            )
+        }
     }
 }
 
