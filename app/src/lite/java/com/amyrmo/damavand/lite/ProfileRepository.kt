@@ -250,7 +250,19 @@ class ProfileRepository(private val context: Context) {
             val profiles = loadProfiles()
             val profile = profiles.firstOrNull { it.id == id } ?: return
             val remaining = profiles.filter { it.id != id }
-            saveProfiles(remaining)
+            // Audit-1027 (#276): an Aether profile names its exit
+            // node by display name — clear it when that profile is
+            // deleted, or the Aether config build aborts on the
+            // dangling name and the profile can never connect.
+            val cleared = remaining.map { pr ->
+                if (!pr.isAether) pr else {
+                    val settings = AetherSettings.fromJson(pr.aetherJson)
+                    if (settings.exitNode?.trim() == profile.name) {
+                        pr.copy(aetherJson = AetherSettings.toJson(settings.copy(exitNode = null)))
+                    } else pr
+                }
+            }
+            saveProfiles(cleared)
             // 1.0.4 (C-5): a duplicate shares the original's link — only
             // block the link when NO profile with it is left, or
             // deleting the copy deletes the original on the next refresh.
@@ -349,10 +361,26 @@ class ProfileRepository(private val context: Context) {
     /** Rename a profile (its link is untouched). */
     fun renameProfile(id: String, name: String) {
         synchronized(fileLock) {
-            val profiles = loadProfiles().map {
-                if (it.id == id) it.copy(name = name.trim().ifEmpty { it.name }, userRenamed = true) else it
+            val profiles = loadProfiles()
+            val old = profiles.firstOrNull { it.id == id } ?: return
+            val newName = name.trim().ifEmpty { old.name }
+            // Audit-1027 (#276): an Aether profile names its exit
+            // node by display name — re-point it to the new name,
+            // or the Aether config build aborts on the dangling
+            // old name and the profile can never connect.
+            val renamed = profiles.map {
+                when {
+                    it.id == id -> it.copy(name = newName, userRenamed = true)
+                    it.isAether -> {
+                        val settings = AetherSettings.fromJson(it.aetherJson)
+                        if (settings.exitNode?.trim() == old.name) {
+                            it.copy(aetherJson = AetherSettings.toJson(settings.copy(exitNode = newName)))
+                        } else it
+                    }
+                    else -> it
+                }
             }
-            saveProfiles(profiles)
+            saveProfiles(renamed)
         }
     }
 
@@ -1004,7 +1032,11 @@ class ProfileRepository(private val context: Context) {
                             val updated = if (info != null) it.withMeta(info) else it
                             updated.copy(
                                 lastUpdated = System.currentTimeMillis(),
-                                serverCount = freshFixed.size,
+                                // Audit-1027 (serverCount): count the
+                                // profiles actually stored with this
+                                // subscriptionId — freshFixed alone
+                                // misses the kept user duplicates.
+                                serverCount = (kept + freshFixed).count { p -> p.subscriptionId == id },
                             )
                         } else it
                     })
@@ -1129,7 +1161,6 @@ class ProfileRepository(private val context: Context) {
         val normalized = normalizeSubUrl(sub.url)
         val candidates = listOfNotNull(normalized, jsDelivrMirror(normalized)).distinct()
         var anyBody = false
-        var sawNonBlankBody = false
         var sawLinkLines = false
         var maxSkipped = 0
         var lastHttpStatus: Int? = null
@@ -1147,7 +1178,6 @@ class ProfileRepository(private val context: Context) {
                 if (userInfo != null && !userInfo.isEmpty) firstMeta = userInfo
             }
             if (body.isBlank()) continue
-            sawNonBlankBody = true
             // A mirror whose body is byte-identical to one already
             // seen cannot yield different profiles — skip it.
             if (!seenBodies.add(body)) continue
@@ -1175,19 +1205,18 @@ class ProfileRepository(private val context: Context) {
                 return FetchResult.Ok(profiles, skippedHere, meta)
             }
         }
-        // 1.0.20: a body that fetched fine but holds no links at
-        // all is an EMPTIED panel — return Ok(empty) so the refresh
-        // replace path runs and the stale servers clear. A body whose
-        // links are all unsupported keeps NoUsableLinks (the old
-        // servers stay, the URL is probably wrong).
+        // Audit-1027 (#255, critical): a body that fetched fine but
+        // holds no link lines is NOT an emptied panel — it is almost
+        // always an error page ("subscription expired", a Cloudflare
+        // challenge, a JSON error, HTTP 200). Returning Ok(empty)
+        // here let the refresh replace-merge delete every server.
+        // A genuinely emptied panel returns a blank body, which
+        // already lands here as NoUsableLinks — so a no-link body
+        // of ANY kind keeps the old servers.
         // Audit (#4): a blank / whitespace-only / truncated body is
         // NOT an emptied panel — returning Ok(empty) wiped the whole
         // subscription. It keeps the old servers (NoUsableLinks).
-        return if (anyBody && !sawLinkLines && !sawNonBlankBody) {
-            FetchResult.NoUsableLinks(maxSkipped)
-        } else if (anyBody && !sawLinkLines) {
-            FetchResult.Ok(emptyList(), 0, firstMeta)
-        } else if (anyBody) {
+        return if (anyBody) {
             FetchResult.NoUsableLinks(maxSkipped)
         } else if (lastHttpStatus != null) {
             FetchResult.HttpError(lastHttpStatus)
@@ -1412,7 +1441,21 @@ class ProfileRepository(private val context: Context) {
                         val fresh = fetched.profiles.filter {
                             it.link !in existingLinks && !isDeletedLink(blocked, it.link)
                         }
-                        saveProfiles(existing + fresh)
+                        // Audit-1027 (#271): same freshIdFor pass as
+                        // refreshOne — a fresh id colliding with a
+                        // kept profile's id (different link) would
+                        // merge the two downstream.
+                        val freshFixed = mutableListOf<Profile>()
+                        for (fp in fresh) {
+                            freshFixed += if (
+                                existing.any { it.id == fp.id && it.link != fp.link } ||
+                                freshFixed.any { it.id == fp.id && it.link != fp.link }
+                            ) {
+                                fp.copy(id = freshIdFor(fp.link, existing + freshFixed))
+                            } else fp
+                        }
+                        val merged = existing + freshFixed
+                        saveProfiles(merged)
                         val subs = loadSubscriptions()
                         saveSubscriptions(subs.map {
                             if (it.id == ownerId) {
@@ -1424,11 +1467,14 @@ class ProfileRepository(private val context: Context) {
                                         info?.title?.ifBlank { host } ?: host
                                     },
                                     lastUpdated = System.currentTimeMillis(),
-                                    serverCount = existing.count { p -> p.subscriptionId == ownerId } + fresh.size,
+                                    // Audit-1027 (serverCount): count
+                                    // the profiles actually stored
+                                    // with this subscriptionId.
+                                    serverCount = merged.count { p -> p.subscriptionId == ownerId },
                                 )
                             } else it
                         })
-                        FetchResult.Ok(fresh, fetched.skippedUnsupported, info)
+                        FetchResult.Ok(freshFixed, fetched.skippedUnsupported, info)
                     } else {
                         // 1.0.16 (audit DATA-5): a re-add used to APPEND
                         // — servers the panel removed stayed in the list
@@ -1461,10 +1507,23 @@ class ProfileRepository(private val context: Context) {
                                 userRenamed = old.userRenamed,
                             )
                         }
+                        // Audit-1027 (#271): same freshIdFor pass as
+                        // refreshOne — a fresh id colliding with a
+                        // kept profile's id (different link) would
+                        // merge the two downstream.
+                        val freshFixed = mutableListOf<Profile>()
+                        for (fp in freshWithPing) {
+                            freshFixed += if (
+                                kept.any { it.id == fp.id && it.link != fp.link } ||
+                                freshFixed.any { it.id == fp.id && it.link != fp.link }
+                            ) {
+                                fp.copy(id = freshIdFor(fp.link, kept + freshFixed))
+                            } else fp
+                        }
                         removedIds = existing.map { it.id }.toSet() -
-                            (kept + freshWithPing).map { it.id }.toSet()
-                        saveProfiles(kept + freshWithPing)
-                        val alive = (kept + freshWithPing).map { it.id }.toSet()
+                            (kept + freshFixed).map { it.id }.toSet()
+                        saveProfiles(kept + freshFixed)
+                        val alive = (kept + freshFixed).map { it.id }.toSet()
                         val pruned = loadChains().mapNotNull { chain ->
                             val members = chain.memberIds.filter { it in alive }
                             if (members.size < 2) null else chain.copy(memberIds = members)
@@ -1479,11 +1538,14 @@ class ProfileRepository(private val context: Context) {
                                     // when the name is still the host).
                                     name = withMeta.name,
                                     lastUpdated = System.currentTimeMillis(),
-                                    serverCount = freshWithPing.size,
+                                    // Audit-1027 (serverCount): count
+                                    // the profiles actually stored
+                                    // with this subscriptionId.
+                                    serverCount = (kept + freshFixed).count { p -> p.subscriptionId == ownerId },
                                 )
                             } else it
                         })
-                        FetchResult.Ok(freshWithPing, fetched.skippedUnsupported, info)
+                        FetchResult.Ok(freshFixed, fetched.skippedUnsupported, info)
                     }
                 }
             }
