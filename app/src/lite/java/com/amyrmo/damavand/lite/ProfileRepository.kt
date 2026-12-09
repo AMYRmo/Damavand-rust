@@ -413,9 +413,15 @@ class ProfileRepository(private val context: Context) {
             // (which recreates it under the new id). Rewrite the id
             // and every reference to it in the same locked write.
             val newId = freshIdFor(newLink.trim(), existing)
+            // Audit-1027 follow-up (#276, same class as renameProfile):
+            // an Aether profile names its exit node by display name —
+            // re-point it when this edit renames the profile, or the
+            // Aether config build aborts on the dangling old name.
+            val oldName = existing.firstOrNull { it.id == id }?.name
+            val newName = remark.ifEmpty { oldName ?: "" }
             val profiles = existing.map {
-                if (it.id == id) {
-                    it.copy(
+                when {
+                    it.id == id -> it.copy(
                         id = newId,
                         link = newLink.trim(),
                         proto = parsed.proto,
@@ -425,7 +431,14 @@ class ProfileRepository(private val context: Context) {
                         // A remark the user typed is their chosen name.
                         userRenamed = if (remark.isNotEmpty()) true else it.userRenamed,
                     )
-                } else it
+                    it.isAether && oldName != null && newName != oldName -> {
+                        val settings = AetherSettings.fromJson(it.aetherJson)
+                        if (settings.exitNode?.trim() == oldName) {
+                            it.copy(aetherJson = AetherSettings.toJson(settings.copy(exitNode = newName)))
+                        } else it
+                    }
+                    else -> it
+                }
             }
             saveProfiles(profiles)
             if (newId != id) {
@@ -900,7 +913,20 @@ class ProfileRepository(private val context: Context) {
             saveSubscriptions(loadSubscriptions().filter { it.id != id })
             val doomed = loadProfiles().filter { it.subscriptionId == id }
             removedIds = doomed.map { it.id }.toSet()
-            val remaining = loadProfiles().filter { it.subscriptionId != id }
+            // Audit-1027 follow-up (#276, same class as deleteProfile):
+            // an Aether profile names its exit node by display name —
+            // clear it when the named profile is removed with this
+            // subscription, or the Aether config build aborts on the
+            // dangling name and the profile can never connect.
+            val doomedNames = doomed.map { it.name }.toSet()
+            val remaining = loadProfiles().filter { it.subscriptionId != id }.map { pr ->
+                if (!pr.isAether) pr else {
+                    val settings = AetherSettings.fromJson(pr.aetherJson)
+                    if (settings.exitNode?.trim() in doomedNames) {
+                        pr.copy(aetherJson = AetherSettings.toJson(settings.copy(exitNode = null)))
+                    } else pr
+                }
+            }
             saveProfiles(remaining)
             // Drop any chain member that no longer exists; a chain left
             // with fewer than two members is deleted outright.
@@ -1657,7 +1683,6 @@ class ProfileRepository(private val context: Context) {
             // undone either.)
             val currentSubs = loadSubscriptions()
             val currentIds = currentSubs.map { it.id }.toSet()
-            val counts = HashMap<String, Int>()
             for ((sub, result) in fetched) {
                 if (result !is FetchResult.Ok) continue
                 if (sub.id !in currentIds) continue
@@ -1678,7 +1703,6 @@ class ProfileRepository(private val context: Context) {
                         !(it.link in freshLinksAll && it.id != Profile.idFor(it.link))
                 }
                 mergedLinks.retainAll(merged.map { it.link }.toSet())
-                var stored = 0
                 for (p in result.profiles) {
                     if (isDeletedLink(blocked, p.link)) continue
                     // 1.0.1.18 (H4): skip a link another subscription
@@ -1699,9 +1723,7 @@ class ProfileRepository(private val context: Context) {
                         )
                     )
                     mergedLinks.add(p.link)
-                    stored++
                 }
-                counts[sub.id] = stored
             }
             // 1.0.1.18 (M2): save whenever the content changed, not
             // only on size/add count — a pure panel rename (same links,
@@ -1744,7 +1766,13 @@ class ProfileRepository(private val context: Context) {
                         val updated = if (info != null) sub.withMeta(info) else sub
                         updated.copy(
                             lastUpdated = System.currentTimeMillis(),
-                            serverCount = counts[sub.id] ?: sub.serverCount,
+                            // Audit-1027 follow-up (serverCount, same
+                            // as the other three sites): count the
+                            // stored profiles with this subscriptionId
+                            // after the merge — the per-fetch count
+                            // missed cross-sub shared links and kept
+                            // profiles, so it understated the total.
+                            serverCount = mergedFixed.count { p -> p.subscriptionId == sub.id },
                         )
                     }
                 })
