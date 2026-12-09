@@ -647,6 +647,11 @@ object RootProxyManager {
                 // proxy (the device's own v6 is blackholed separately in OUTPUT).
                 appendLine("ip6tables -A $v6fwd -j REJECT --reject-with icmp6-no-route")
             }
+            // Audit-1027: the script's exit status is its last
+            // command's — a best-effort IPv6 line failing (e.g. no
+            // v6 on the device) must not fail the whole LAN share
+            // setup, so always end with success.
+            appendLine("true")
         }
     }
 

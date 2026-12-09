@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,6 +111,9 @@ fun ConnectionInfoContent(
         targetValue = if (expanded) 180f else 0f,
         label = "info-chevron",
     )
+    // Audit-1027: read here (composable scope) — the semantics
+    // block below cannot call stringResource itself.
+    val detailsLabel = stringResource(R.string.cd_details)
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             FlagBadge(countryCode = connection.countryCode, size = 24.dp)
@@ -148,7 +153,15 @@ fun ConnectionInfoContent(
                     maxLines = 1,
                 )
             }
-            IconButton(onClick = { expanded = !expanded }) {
+            // Audit-1027: the expand chevron was unlabelled for
+            // TalkBack — label the button with the existing details
+            // string (ChevronDownIcon itself carries no description).
+            IconButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.semantics {
+                    contentDescription = detailsLabel
+                }
+            ) {
                 Box(
                     Modifier.graphicsLayer { rotationZ = chevronRotation },
                     contentAlignment = Alignment.Center,

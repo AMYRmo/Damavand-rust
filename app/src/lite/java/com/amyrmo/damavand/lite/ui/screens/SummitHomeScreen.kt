@@ -588,19 +588,23 @@ private fun StatsRow(connection: ConnectionUiState) {
             modifier = Modifier.weight(1f)
         )
         StatDivider()
-        val down = splitValueUnit(LiteFormat.formatSpeed(connection.downSpeed))
+        // 1.0.28 (audit-1027 #266): formatRate, not formatSpeed —
+        // anything under ~0.05 Mbps used to round to "0 مگابیت" on a
+        // slow tunnel; formatRate shows the KB/s tier instead.
+        // formatRate returns raw Latin digits — convert like Peak does.
+        val (downValue, downUnit) = LiteFormat.formatRate(connection.downSpeed)
         StatColumn(
             labelRes = R.string.stat_download,
-            value = down.first,
-            unit = down.second,
+            value = LiteFormat.toPersian(downValue),
+            unit = downUnit,
             modifier = Modifier.weight(1f)
         )
         StatDivider()
-        val up = splitValueUnit(LiteFormat.formatSpeed(connection.upSpeed))
+        val (upValue, upUnit) = LiteFormat.formatRate(connection.upSpeed)
         StatColumn(
             labelRes = R.string.stat_upload,
-            value = up.first,
-            unit = up.second,
+            value = LiteFormat.toPersian(upValue),
+            unit = upUnit,
             modifier = Modifier.weight(1f)
         )
         StatDivider()

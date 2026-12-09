@@ -121,9 +121,15 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     // EVERY emission — a refresh mid-drag snapped the row back under
     // the finger. Resync only when the SET of ids changes (an add /
     // remove); a pure reorder during a drag is the drag itself.
+    // Audit-1027 (#268): when the id set matches, refresh the objects
+    // in place — a toggle/edit/lock keeps the same ids but must not
+    // render stale rows (e.g. an auto-update switch snapping back)
+    // until a row is added/deleted.
     LaunchedEffect(subscriptions) {
         if (subscriptions.map { it.id }.toSet() != order.map { it.id }.toSet()) {
             order = subscriptions
+        } else {
+            order = order.mapNotNull { local -> subscriptions.firstOrNull { it.id == local.id } }
         }
     }
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->

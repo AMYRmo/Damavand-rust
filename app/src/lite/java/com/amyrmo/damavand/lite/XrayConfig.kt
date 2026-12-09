@@ -1549,8 +1549,12 @@ object XrayConfig {
         // reports it instead of starting a core that fails at build
         // time. A VLESS user with a real encryption is exempt too.
         if (RUST_CORE && p.proto in setOf("vless", "trojan") && p.tls !in setOf("tls", "reality")) {
+            // 1.0.28 (audit #274): only a well-formed encryption
+            // string counts as encrypted — garbage used to pass
+            // this gate and die at core start instead.
             val vlessEncrypted = p.proto == "vless" &&
-                p.encryption.isNotBlank() && p.encryption != "none"
+                p.encryption.isNotBlank() && p.encryption != "none" &&
+                isValidVlessEncryption(p.encryption)
             if (!vlessEncrypted && !isPlaintextServerExempt(p.addr)) return null
         }
         // Chain hop: Xray reads dialerProxy ONLY from
@@ -2002,11 +2006,75 @@ object XrayConfig {
     // Shadowsocks methods the rust core accepts (checker error text,
     // verified 1.0.16): the 2022-blake3 set, the two AES-GCMs and the
     // two ChaCha variants — plus Xray's chacha20-ietf alias.
-    private val SS_METHODS = setOf(
+    // Internal (not private) so the SS editor can offer exactly
+    // this set as a dropdown (1.0.28, audit #275).
+    internal val SS_METHODS = setOf(
         "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
         "2022-blake3-chacha20-poly1305", "aes-128-gcm", "aes-256-gcm",
         "chacha20-poly1305", "xchacha20-poly1305", "chacha20-ietf-poly1305",
     )
+
+    /**
+     * 1.0.28 (audit #274/#275 + one-liners): save-time validators
+     * for the manual editors. buildManualLink
+     * (ManualConfigDialog.kt) calls these and refuses the save
+     * (its error state) when one fails, so a value the emitter
+     * would silently drop never reaches the stored profile.
+     * coreRejectReason uses the encryption/method ones too, so
+     * Auto skips — and single connects refuse — a member the
+     * core would reject instead of dying at core start.
+     */
+    internal fun isValidVlessEncryption(value: String): Boolean {
+        val v = value.trim()
+        // Blank/"none" = no encryption (the outbound emits "none").
+        if (v.isEmpty() || v == "none") return true
+        // Client string (Xray VLESS Encryption):
+        // mlkem768x25519plus.<mode>.<rtt>[.<padding>...].<key>[.<key>...]
+        // mode = native/xorpub/random, rtt = 0rtt/1rtt, then at
+        // least one key (padding blocks sit between rtt and key).
+        val parts = v.split(".")
+        return parts.size >= 4 && parts[0] == "mlkem768x25519plus" &&
+            parts[1] in setOf("native", "xorpub", "random") &&
+            parts[2] in setOf("0rtt", "1rtt")
+    }
+
+    internal fun isValidSsMethod(method: String): Boolean =
+        method.trim().lowercase() in SS_METHODS
+
+    internal fun isValidWgReserved(value: String): Boolean {
+        val v = value.trim()
+        if (v.isEmpty()) return true
+        val parts = v.split(",")
+        return parts.size == 3 && parts.all {
+            it.trim().toIntOrNull()?.let { n -> n in 0..255 } == true
+        }
+    }
+
+    internal fun isValidWgMtu(value: String): Boolean {
+        val v = value.trim()
+        if (v.isEmpty()) return true
+        val mtu = v.toIntOrNull() ?: return false
+        // Rust: the checker only accepts 1280..1420 (the emitter
+        // clamps); the Go core takes any positive MTU.
+        return if (RUST_CORE) mtu in 1280..1420 else mtu > 0
+    }
+
+    internal fun isValidMasqueHeaders(value: String): Boolean {
+        val v = value.trim()
+        if (v.isEmpty()) return true
+        // The emitter drops the whole block unless it parses as a
+        // JSON object whose values are all strings.
+        val obj = runCatching { Json.parseToJsonElement(v) }.getOrNull() as? JsonObject ?: return false
+        return obj.values.all { it is JsonPrimitive && it.isString }
+    }
+
+    internal fun isValidXhttpExtra(value: String): Boolean {
+        val v = value.trim()
+        if (v.isEmpty()) return true
+        // The emitter only emits a parsed JSON object; anything
+        // else (a bare string, an array, invalid JSON) is dropped.
+        return runCatching { Json.parseToJsonElement(v) }.getOrNull() is JsonObject
+    }
 
     private fun coreRejectReason(p: Parsed): String? = when (p.proto) {
         "vless", "vmess" -> when {
@@ -2015,6 +2083,12 @@ object XrayConfig {
             // editor stopped demanding one in 1.0.20. Only an empty
             // id can never connect.
             p.id.isEmpty() -> "empty id"
+            // 1.0.28 (audit #274): only "none" (or blank, which
+            // emits "none") or a well-formed mlkem768x25519plus
+            // string is accepted — anything else rejects the
+            // whole config at core start.
+            p.proto == "vless" && !isValidVlessEncryption(p.encryption) ->
+                "unsupported VLESS encryption '${p.encryption}'"
             p.proto == "vmess" && p.vmessSecurity.ifEmpty { "auto" }.lowercase() !in VMESS_AEAD_SECURITIES ->
                 "unsupported VMess security '${p.vmessSecurity}'"
             // 1.0.16 (audit B5): a REALITY link without pbk emits
@@ -2043,7 +2117,7 @@ object XrayConfig {
             // a member with an out-of-range port must be skipped, not
             // kill the group at start.
             p.port !in 1..65535 -> "invalid Shadowsocks port ${p.port}"
-            p.id.substringBefore(":").lowercase() !in SS_METHODS ->
+            !isValidSsMethod(p.id.substringBefore(":")) ->
                 "unsupported Shadowsocks method '${p.id.substringBefore(":")}'"
             else -> null
         }
@@ -2102,7 +2176,14 @@ object XrayConfig {
         // fallback for it.
         if (members.isEmpty()) return null
         if (members.size == 1) {
-            return assemble(listOf(members.first().second), socksPort, geoAvailable, settings)
+            // 1.0.28 (audit #256): the survivor keeps its
+            // "proxy@N" tag, but proxy-action custom rules emit
+            // outboundTag "proxy" — retag it so the rule resolves
+            // instead of the core rejecting a dangling reference.
+            val survivor = JsonObject(
+                members.first().second + ("tag" to JsonPrimitive("proxy"))
+            )
+            return assemble(listOf(survivor), socksPort, geoAvailable, settings)
         }
         val tags = members.map { it.first }
         val memberOutbounds = members.map { it.second }
@@ -2125,6 +2206,14 @@ object XrayConfig {
                 put("activeInterval", "${tuning.activeIntervalSec.coerceIn(10, 600)}s")
                 put("sweepInterval", "${tuning.sweepIntervalMin.coerceIn(1, 120)}m")
                 put("switchRatio", tuning.switchMarginPercent.coerceIn(5, 90) / 100.0)
+                // 1.0.28 (audit #259): absolute delay ceiling for
+                // the pick — enforced app-side only (the app flags
+                // the selected member as degraded past it via
+                // AutoSelect.Status.degraded, and the service's
+                // speed-drop candidate must also be under it).
+                // Deliberately NOT sent to the core: DMcore knows
+                // no such settings key, and an unknown key risks
+                // the checker rejecting the whole autoselect group.
                 put("retry", tuning.retry)
                 if (initialTag != null && initialTag in tags) put("initial", initialTag)
             }
@@ -2447,6 +2536,15 @@ object XrayConfig {
         // build; the service forces the local proxy on for real
         // connects, so only a dead combination reaches here.
         if (!settings.tunMode && !settings.localProxyEnabled && extraInbounds.isEmpty()) return null
+        // 1.0.28 (audit #277): xray-rust caps TOTAL domain matchers
+        // at 250,000 — every geosite:/geoip: reference charges its
+        // full list, so a repeated reference can push the config
+        // over the cap and refuse the whole core start. Track the
+        // references already emitted (custom rules as they go, then
+        // the built-ins below); a repeat is skipped with a log
+        // line. Xray routing is first-match, so a later rule with
+        // the same pattern could never match traffic anyway.
+        val seenGeoRefs = mutableSetOf<String>()
         val json = buildJsonObject {
             val logLevel = settings.coreLogLevel.takeIf {
                 it in setOf("debug", "info", "warning", "error", "none")
@@ -2609,6 +2707,16 @@ object XrayConfig {
                             val rule = if (RUST_CORE) it.copy(
                                 pattern = p.replace("category-ads-all", "category-ads", ignoreCase = true)
                             ) else it
+                            // 1.0.28 (audit #277): skip a repeated
+                            // geo reference instead of charging its
+                            // full list against the cap a second time.
+                            val geoKey = rule.pattern.trim().lowercase()
+                            if (geoKey.startsWith("geosite:") || geoKey.startsWith("geoip:")) {
+                                if (!seenGeoRefs.add(geoKey)) {
+                                    AppLog.w("XrayConfig", "routing: skipping repeated geo reference '${rule.pattern.trim()}'")
+                                    return@forEach
+                                }
+                            }
                             add(customRuleJson(rule))
                         }
                     // Bypass modes (1.0.5, ZedSecure: Global |
@@ -2624,12 +2732,19 @@ object XrayConfig {
                         // without them, the full literal list
                         // (ZedSecure PRIVATE_RANGES).
                         if (geoAvailable) {
-                            add(buildJsonObject {
-                                put("type", "field")
-                                putJsonArray("ip") { add(JsonPrimitive("geoip:private")) }
-                                putJsonArray("domain") { add(JsonPrimitive("geosite:private")) }
-                                put("outboundTag", "direct")
-                            })
+                            // 1.0.28 (audit #277): drop geo refs a
+                            // custom rule already emitted; skip the
+                            // rule entirely when nothing is left.
+                            val lanIps = listOf("geoip:private").filter { seenGeoRefs.add(it) }
+                            val lanDomains = listOf("geosite:private").filter { seenGeoRefs.add(it) }
+                            if (lanIps.isNotEmpty() || lanDomains.isNotEmpty()) {
+                                add(buildJsonObject {
+                                    put("type", "field")
+                                    putJsonArray("ip") { lanIps.forEach { add(JsonPrimitive(it)) } }
+                                    putJsonArray("domain") { lanDomains.forEach { add(JsonPrimitive(it)) } }
+                                    put("outboundTag", "direct")
+                                })
+                            }
                         } else {
                             add(buildJsonObject {
                                 put("type", "field")
@@ -2649,12 +2764,18 @@ object XrayConfig {
                     }
                     if (bypassIran && geoAvailable) {
                         // Iran traffic direct (needs the geo files).
-                        add(buildJsonObject {
-                            put("type", "field")
-                            putJsonArray("domain") { add(JsonPrimitive("geosite:category-ir")) }
-                            putJsonArray("ip") { add(JsonPrimitive("geoip:ir")) }
-                            put("outboundTag", "direct")
-                        })
+                        // 1.0.28 (audit #277): as above — drop geo
+                        // refs a custom rule already emitted.
+                        val irDomains = listOf("geosite:category-ir").filter { seenGeoRefs.add(it) }
+                        val irIps = listOf("geoip:ir").filter { seenGeoRefs.add(it) }
+                        if (irDomains.isNotEmpty() || irIps.isNotEmpty()) {
+                            add(buildJsonObject {
+                                put("type", "field")
+                                putJsonArray("domain") { irDomains.forEach { add(JsonPrimitive(it)) } }
+                                putJsonArray("ip") { irIps.forEach { add(JsonPrimitive(it)) } }
+                                put("outboundTag", "direct")
+                            })
+                        }
                     }
                     add(buildJsonObject {
                         put("type", "field")
@@ -2671,11 +2792,15 @@ object XrayConfig {
                         // entry, so the core refuses to start. Use the
                         // ads subset instead (850 domains, loads fine).
                         val adsList = if (RUST_CORE) "geosite:category-ads" else "geosite:category-ads-all"
-                        add(buildJsonObject {
-                            put("type", "field")
-                            putJsonArray("domain") { add(JsonPrimitive(adsList)) }
-                            put("outboundTag", "block")
-                        })
+                        // 1.0.28 (audit #277): skip when a custom
+                        // rule already emitted this list.
+                        if (seenGeoRefs.add(adsList)) {
+                            add(buildJsonObject {
+                                put("type", "field")
+                                putJsonArray("domain") { add(JsonPrimitive(adsList)) }
+                                put("outboundTag", "block")
+                            })
+                        }
                     }
                     // Route-only mode (3.2.0): traffic that matches no
                     // rule goes direct instead of through the proxy.

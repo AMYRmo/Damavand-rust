@@ -255,6 +255,8 @@
     <string name="hotspot_checking">در حال بررسی شبکه…</string>
     <string name="hotspot_share_off_desc">برای اشتراک VPN روی هات‌اسپات، «اشتراک در شبکه محلی» را در همین بخش روشن کنید و هات‌اسپات گوشی را فعال کنید. بعد لپ‌تاپ از طریق پروکسی گوشی به اینترنت وصل می‌شود.</string>
     <string name="hotspot_no_address">آدرس شبکه پیدا نشد — هات‌اسپات را روشن کنید و دوباره به‌روزرسانی را بزنید.</string>
+    <!-- Audit-1027 (#270): shown when sharing is on but the VPN is disconnected -->
+    <string name="hotspot_connect_first">اول VPN را وصل کنید — پروکسی گوشی فقط وقتی تونل برقرار است کار می‌کند.</string>
     <string name="hotspot_address_title">آدرس پروکسی گوشی</string>
     <string name="hotspot_http_off">HTTP خاموش است (در تنظیمات پروکسی محلی روشن کنید)</string>
     <string name="hotspot_steps_desc">روی لپ‌تاپ: هات‌اسپات گوشی را وصل کنید، بعد در تنظیمات ویندوز (Network → Proxy → Manual proxy setup) همین آدرس و پورت را بدهید.</string>

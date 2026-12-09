@@ -302,8 +302,16 @@ class MainActivity : ComponentActivity() {
                 // arrives here when the VPN permission was missing —
                 // select it first, or the app would connect the
                 // selected profile instead of the task's.
-                intent.getStringExtra("lite_profile_id")?.takeIf { it.isNotBlank() }?.let {
-                    vm.selectProfile(it)
+                // 1.0.28 (audit-1027): a chain:/auto: id is not a
+                // profile id — selectProfile would refuse it and
+                // the Tasker target was lost on this detour. Route
+                // it to selectChain/selectAuto instead.
+                intent.getStringExtra("lite_profile_id")?.takeIf { it.isNotBlank() }?.let { id ->
+                    when {
+                        id.startsWith("chain:") -> vm.selectChain(id.removePrefix("chain:"))
+                        AutoSelectIds.isAuto(id) -> vm.selectAuto(id)
+                        else -> vm.selectProfile(id)
+                    }
                 }
                 intent.removeExtra("lite_profile_id")
                 requestConnect()
@@ -328,8 +336,15 @@ class MainActivity : ComponentActivity() {
             "connect" -> {
                 // 1.0.20 (audit): same named-profile carry-over as
                 // onCreate — a Tasker task must not lose its target.
-                intent.getStringExtra("lite_profile_id")?.takeIf { it.isNotBlank() }?.let {
-                    vm.selectProfile(it)
+                // 1.0.28 (audit-1027): route chain:/auto: ids to
+                // selectChain/selectAuto, not selectProfile (see
+                // onCreate above).
+                intent.getStringExtra("lite_profile_id")?.takeIf { it.isNotBlank() }?.let { id ->
+                    when {
+                        id.startsWith("chain:") -> vm.selectChain(id.removePrefix("chain:"))
+                        AutoSelectIds.isAuto(id) -> vm.selectAuto(id)
+                        else -> vm.selectProfile(id)
+                    }
                 }
                 intent.removeExtra("lite_profile_id")
                 requestConnect()

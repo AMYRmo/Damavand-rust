@@ -22,6 +22,11 @@ object HotspotShare {
         val httpPort: Int?,
         val address: LanAddress?,
         val devices: List<Device>,
+        // Audit-1027 (#270): the SOCKS/HTTP inbounds exist only inside
+        // the per-connect core config, so the card must know whether
+        // the tunnel is up. Defaults to false; the caller passes the
+        // live tunnel state (see LiteViewModel.refreshHotspot).
+        val connected: Boolean = false,
     )
 
     /** All up, non-loopback IPv4 addresses, except the VPN tunnel. */
@@ -43,16 +48,34 @@ object HotspotShare {
         out
     }.getOrElse { emptyList() }
 
-    /** Best guess at the hotspot/LAN address, or null when offline. */
+    /**
+     * The hotspot/tether address, or null when no tether interface is
+     * up. Audit-1027 (#269): the old fallback returned the first
+     * interface of any kind (home Wi-Fi, cellular), so the card
+     * advertised an address a hotspot client cannot reach. Only an
+     * interface that IS a tether interface counts, matched by exact
+     * name — the old loose `contains("ap")` also matched e.g. `tap0`.
+     * `wlan0` is the hotspot interface on many devices but also the
+     * Wi-Fi client interface, so it counts only on Android's default
+     * tether subnet (192.168.43.x); as a client it holds the home LAN
+     * address instead. When in doubt this returns null and the card
+     * falls through to its "no address" state.
+     */
     fun hotspotAddress(): LanAddress? {
         val all = lanAddresses()
         if (all.isEmpty()) return null
-        // A Wi-Fi hotspot is usually wlan0/swlan0/ap0; USB tethering
-        // is rndis0/usb0. Anything except the tunnel works, though.
-        return all.firstOrNull {
-            it.iface.contains("wlan") || it.iface.contains("swlan") || it.iface.contains("ap") ||
-                it.iface.contains("rndis") || it.iface.contains("usb")
-        } ?: all.first()
+        return all.firstOrNull { isTetherInterface(it) }
+    }
+
+    private fun isTetherInterface(addr: LanAddress): Boolean = when (addr.iface) {
+        // Dedicated tether interfaces: Wi-Fi AP (some devices),
+        // Samsung AP, USB tethering.
+        "ap0", "swlan0", "rndis0", "usb0" -> true
+        // wlan0 doubles as the Wi-Fi client interface — only a
+        // tether address (Android's default 192.168.43.x range)
+        // proves the hotspot is actually active on it.
+        "wlan0" -> addr.ip.startsWith("192.168.43.")
+        else -> false
     }
 
     /** Devices seen on the LAN (the ARP table) — the hotspot clients. */

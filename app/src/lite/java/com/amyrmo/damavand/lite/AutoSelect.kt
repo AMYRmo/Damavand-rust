@@ -66,6 +66,13 @@ data class AutoSelectTuning(
     val speedDropEnabled: Boolean = true,
     val speedDropThresholdKbps: Int = 100,
     val speedDropWindowSec: Int = 10,
+    // 1.0.28 (audit #259): absolute delay ceiling for the pick —
+    // a selected member slower than this is degraded, however
+    // much better relatively than its peers (the old switchRatio
+    // alone lets Auto sit on a ~1500 ms pick). Emitted into the
+    // group settings by XrayConfig.buildAutoSelect; the service's
+    // speed-drop candidate must also be under it (service file).
+    val maxPickDelayMs: Int = 1000,
 )
 
 object AutoSelect {
@@ -83,6 +90,8 @@ object AutoSelect {
         val status: Status? = null,
         /** The remembered pick, already in the config's group settings. */
         val initialTag: String? = null,
+        /** The tuning the config was built with (for the degraded flag). */
+        val tuning: AutoSelectTuning = AutoSelectTuning(),
     ) {
         val selectedProfileId: String? get() = status?.selected?.let { memberProfiles[it] }
 
@@ -121,8 +130,9 @@ object AutoSelect {
         initialTag: String? = null,
     ) {
         // Tuning and the remembered pick already went into the config
-        // (XrayConfig.buildAutoSelect); the reader keeps only the map.
-        pending = Session(profileId, memberProfiles, null, initialTag)
+        // (XrayConfig.buildAutoSelect); the reader keeps the tuning
+        // too, for the degraded flag (audit #259).
+        pending = Session(profileId, memberProfiles, null, initialTag, tuning)
     }
 
     fun clearPrepared() {
@@ -186,23 +196,29 @@ object AutoSelect {
         // 1.0.20 (audit): only publish when this session is still
         // live — end() between the read above and this write used
         // to resurrect the ended session in the UI.
-        if (status != previous) {
+        // 1.0.28 (audit #259): the selected member is degraded when
+        // its live delay is over the tuning ceiling — the core
+        // reports no such flag, so the reader computes it from the
+        // selected member's delay (delayMs, else the last measured
+        // one) and publishes it on the status payload.
+        val degraded = run {
+            val selected = status.members.firstOrNull { it.tag == status.selected } ?: return@run false
+            val delay = selected.delayMs.takeIf { it > 0 } ?: selected.lastDelayMs
+            delay > 0 && delay > current.tuning.maxPickDelayMs
+        }
+        val enriched = status.copy(degraded = degraded)
+        if (enriched != previous) {
             synchronized(sessionLock) {
-                if (_session.value === current) _session.value = current.copy(status = status)
+                if (_session.value === current) _session.value = current.copy(status = enriched)
             }
         }
         // The core just started, so its events ARE this session's —
         // the startup pick included. The old baseline seeded the
         // keys and returned nothing, so the pick never reached the
         // log. Report them once, then dedup by identity below.
-        val previousEvents = previous?.events.orEmpty()
         if (previous == null) {
-            seenEventCounts = status.events.groupingBy { it.key }.eachCount()
-            return status.events
-        }
-        if (previousEvents.isEmpty()) {
-            seenEventCounts = status.events.groupingBy { it.key }.eachCount()
-            return emptyList()
+            seenEventCounts = enriched.events.groupingBy { it.key }.eachCount()
+            return enriched.events
         }
         // 1.0.25 (failover-storm log spam): the core keeps only the last
         // 16 events, so the old index-keyed dedup ("key#index") re-reported
@@ -215,12 +231,12 @@ object AutoSelect {
         // switches with the same endpoints in the same millisecond both
         // report, as count 2 > seen 1) without re-reporting history.
         val running = mutableMapOf<String, Int>()
-        val fresh = status.events.filter { e ->
+        val fresh = enriched.events.filter { e ->
             val n = (running[e.key] ?: 0) + 1
             running[e.key] = n
             n > (seenEventCounts[e.key] ?: 0)
         }
-        seenEventCounts = status.events.groupingBy { it.key }.eachCount()
+        seenEventCounts = enriched.events.groupingBy { it.key }.eachCount()
         return fresh
     }
 
@@ -330,6 +346,8 @@ object AutoSelect {
         val switches: Int = 0,
         val events: List<Event> = emptyList(),
         val members: List<Member> = emptyList(),
+        /** 1.0.28 (audit #259): the selected member's delay is over tuning.maxPickDelayMs. Set by poll(), not the core. */
+        val degraded: Boolean = false,
     ) {
         val phase: Phase get() = Phase.of(state)
 

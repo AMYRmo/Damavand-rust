@@ -47,7 +47,7 @@ import kotlin.math.max
  *   screen is off but does not repaint the notification.
  * - Kill switch: on an UNEXPECTED tunnel drop with the kill switch on, the
  *   tun stays established (traffic entering it is dropped) while the
- *   service reconnects once. An intentional disconnect closes the tun.
+ *   service reconnects up to three times with backoff. An intentional disconnect closes the tun.
  * - One core per connection (Xray only).
  */
 class LiteVpnService : VpnService() {
@@ -141,6 +141,10 @@ class LiteVpnService : VpnService() {
 
         private const val CHANNEL_ID = "lite"
         private const val NOTIF_ID = 1
+        // 1.0.28 (audit-1027 #259): a speed-drop candidate must be
+        // under this delay — switching from one terrible member to
+        // another is not an improvement.
+        private const val SPEED_DROP_MAX_DELAY_MS = 1000L
         private const val SOCKS_PORT = 1080
         private const val TEST_PORT = 1180
 
@@ -156,6 +160,9 @@ class LiteVpnService : VpnService() {
     // from the connect, reconnect and poller threads: all @Volatile.
     @Volatile private var worker: Thread? = null
     @Volatile private var poller: Thread? = null
+    // 1.0.28 (audit-1027 probe one-liner): the health probe runs on
+    // its own thread so it never blocks the sampling thread.
+    @Volatile private var probeThread: Thread? = null
     @Volatile private var running = false
     @Volatile private var connected = false
     @Volatile private var killSwitchOn = false
@@ -200,6 +207,13 @@ class LiteVpnService : VpnService() {
     // spawn two reconnect threads + a double native stop.
     private val dropHandling = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    // 1.0.28 (audit-1027 #257): consecutive kill-switch reconnect
+    // attempts in the current user session. A fresh user connect
+    // resets the count; a reconnect never does. After 3 attempts
+    // the tunnel gives up with conn_server_no_response instead of
+    // looping connect -> drop forever.
+    @Volatile private var killSwitchReconnectCount: Int = 0
+
     // 1.0.7 (B-9): the in-flight location thread, so a refresh can
     // interrupt it instead of letting it run ~30 s and race the new
     // session's fields.
@@ -214,6 +228,11 @@ class LiteVpnService : VpnService() {
     @Volatile private var pingMs: Long = -1
     @Volatile private var downSpeed: Long = 0
     @Volatile private var upSpeed: Long = 0
+    // 1.0.28 (audit-1027 #264): short rolling average (EMA, ~3
+    // ticks) of the raw tick rate, for display only; -1 means no
+    // sample yet. The raw tick value stays the speed-drop input.
+    @Volatile private var downSpeedEma: Long = -1
+    @Volatile private var upSpeedEma: Long = -1
     @Volatile private var totalDown: Long = 0
     @Volatile private var totalUp: Long = 0
     // 1.0.1.4: the app's Battery Saver, read once per session in
@@ -270,6 +289,10 @@ class LiteVpnService : VpnService() {
     @Volatile private var speedDropLastSwitchMs: Long = 0L
     @Volatile private var speedDropPeakBps: Long = 0L
     @Volatile private var speedDropNoCandidateLogged: Boolean = false
+    // 1.0.28 (audit-1027 #263): bytes moved since the current
+    // below-threshold window started — 0 over a whole window means
+    // idle, not slow, and must not trigger a switch.
+    @Volatile private var speedDropWindowBytes: Long = 0L
     // 1.0.20 (audit #19/#20): a manual single pick — see EXTRA_MANUAL.
     // Carried across kill-switch reconnects, so a dropped manual
     // session retries the same server instead of falling back.
@@ -519,14 +542,21 @@ class LiteVpnService : VpnService() {
         }
     }
 
-    /** An Auto group's displayed ping: the best tested ping of its members. */
-    private fun resolveBalancerPing(links: List<String>): Long {
+    /**
+     * An Auto group's displayed ping: the initial member's tested
+     * ping (1.0.28, audit-1027 #258). [initialTag] is the remembered
+     * pick ("proxy@N"); with no remembered pick the first member is
+     * the initial one. Never the group minimum — that value may be
+     * days old and belong to a member that was never picked.
+     */
+    private fun resolveBalancerPing(links: List<String>, initialTag: String?): Long {
         return try {
             val repo = ProfileRepository(applicationContext)
             val profiles = repo.loadProfiles()
-            links.mapNotNull { link ->
-                profiles.firstOrNull { it.link == link }?.lastPingMs?.takeIf { it > 0 }
-            }.minOrNull() ?: -1
+            val initialLink = initialTag?.removePrefix("proxy@")?.toIntOrNull()
+                ?.let { links.getOrNull(it) }
+                ?: links.firstOrNull() ?: return -1
+            profiles.firstOrNull { it.link == initialLink }?.lastPingMs?.takeIf { it > 0 } ?: -1
         } catch (_: Exception) {
             -1
         }
@@ -797,6 +827,13 @@ class LiteVpnService : VpnService() {
         speedDropLastSwitchMs = 0L
         speedDropPeakBps = 0L
         speedDropNoCandidateLogged = false
+        speedDropWindowBytes = 0L
+        // 1.0.28 (audit-1027 #257): a fresh user connect starts a
+        // new kill-switch reconnect budget; a reconnect keeps it.
+        if (!fromReconnect) killSwitchReconnectCount = 0
+        // 1.0.28 (audit-1027 #264): a new core means new rate samples.
+        downSpeedEma = -1
+        upSpeedEma = -1
         location = ""
         countryCode = ""
         ip = ""
@@ -807,10 +844,18 @@ class LiteVpnService : VpnService() {
         // or up to 10 s of Stats usage (and the notification session
         // total) is lost when the counters below are zeroed.
         recordUsageRemainder()
-        downSpeed = 0; upSpeed = 0; totalDown = 0; totalUp = 0
+        // 1.0.28 (audit-1027 #278): a kill-switch reconnect is the
+        // same user session — keep its totals and clock (the
+        // remainder was flushed above, so recordedUsage already
+        // covers the preserved totals). Only a fresh user connect
+        // zeroes them.
+        downSpeed = 0; upSpeed = 0
+        if (!fromReconnect) {
+            totalDown = 0; totalUp = 0
+            connectedAt = 0
+        }
         lastDetail = ""
         lastError = null
-        connectedAt = 0
         currentProfileName = ""
         profilePingMs = -1
         probePingMs = -1
@@ -818,7 +863,7 @@ class LiteVpnService : VpnService() {
         currentLinks = links
         currentCandidates = candidates
         currentTestUrl = testUrl
-        recordedUsage = 0
+        if (!fromReconnect) recordedUsage = 0
         usageProfileId = null
         // 1.0.1.4: the battery saver is read once per session — from
         // the cache (1.0.7, D-1: no runBlocking on the main thread
@@ -1680,7 +1725,12 @@ class LiteVpnService : VpnService() {
             abandonConnect(descriptor)
             return
         }
-        connectedAt = System.currentTimeMillis()
+        // 1.0.28 (audit-1027 #278): a kill-switch reconnect keeps
+        // the original session clock (startTunnel preserved it);
+        // only a fresh connect stamps a new one. The same flag
+        // guards the recordedUsage reset below.
+        val freshSession = connectedAt == 0L
+        if (freshSession) connectedAt = System.currentTimeMillis()
         // 3.2.8 (Auto): attach the prepared session to the running
         // group and re-measure every member when the network changes.
         if (autoMode) {
@@ -1697,9 +1747,12 @@ class LiteVpnService : VpnService() {
         }
         currentProfileName = displayName?.takeIf { it.isNotBlank() }
             ?: resolveProfileName(links)
-        // An Auto group's displayed ping is the best member ping (3.2.0).
+        // 1.0.28 (audit-1027 #258): an Auto group's displayed ping
+        // is the initial member's tested ping — not the best ping
+        // across the group, which may be days old and belong to a
+        // member that was never picked.
         profilePingMs = if (autoMode) {
-            resolveBalancerPing(links)
+            resolveBalancerPing(links, autoInitialTag)
         } else {
             resolveProfilePing(links)
         }
@@ -1717,7 +1770,7 @@ class LiteVpnService : VpnService() {
         } catch (_: Exception) {
             null
         }
-        recordedUsage = 0
+        if (freshSession) recordedUsage = 0
         pingMs = if (profilePingMs > 0) profilePingMs else -1
         lastDetail = ""
         updateNotification()
@@ -1933,15 +1986,18 @@ class LiteVpnService : VpnService() {
         // new one — doubled stats, and its 3x probe failure dropped a
         // healthy new tunnel.
         val gen = sessionGen.get()
+        // 1.0.28 (audit-1027 probe one-liner): the health probe runs
+        // on its own thread — inline it blocked the sampling thread,
+        // diluting the next rate sample and stretching dead-tunnel
+        // detection to ~45 s.
+        startProbeThread(gen)
         poller = Thread({
             var lastTime = System.currentTimeMillis()
-            var tick = 0
-            var probeFailStreak = 0
-            // 1.0.12: session volume when the current probe-fail streak
-            // started — the probe goes through the CURRENT Auto pick, so
-            // during a failover storm it can fail while other members
-            // still carry traffic.
-            var probeFailBytes = -1L
+            // 1.0.28 (audit-1027 #279): periodic work is keyed to
+            // elapsed time, not tick count — screen-off ticks are
+            // 10 s, so a tick count stretched every interval 10x.
+            var lastUsageFlushMs = lastTime
+            var lastSettingsRefreshMs = lastTime
             val pm = getSystemService(POWER_SERVICE) as PowerManager
             while (running && connected && sessionGen.get() == gen) {
                 val screenOn = pm.isInteractive
@@ -1964,23 +2020,39 @@ class LiteVpnService : VpnService() {
                     val (down, up) = XrayController.readTrafficDelta()
                     val now = System.currentTimeMillis()
                     val dt = max(1, now - lastTime) / 1000.0
-                    downSpeed = (down / dt).toLong().coerceAtLeast(0)
-                    upSpeed = (up / dt).toLong().coerceAtLeast(0)
+                    // 1.0.28 (audit-1027 #264): display a short
+                    // rolling average (EMA, ~3 ticks) so bursty
+                    // traffic does not read 0 KB/s between bursts.
+                    // The raw tick rate is kept for the speed-drop
+                    // check only.
+                    val rawDownSpeed = (down / dt).toLong().coerceAtLeast(0)
+                    val rawUpSpeed = (up / dt).toLong().coerceAtLeast(0)
+                    downSpeedEma = if (downSpeedEma < 0) rawDownSpeed
+                        else (downSpeedEma * 2 + rawDownSpeed) / 3
+                    upSpeedEma = if (upSpeedEma < 0) rawUpSpeed
+                        else (upSpeedEma * 2 + rawUpSpeed) / 3
+                    downSpeed = downSpeedEma
+                    upSpeed = upSpeedEma
                     totalDown += max(0, down)
                     totalUp += max(0, up)
                     lastTime = now
-                    tick++
                     // 1.0.23 (speed-drop switch): Auto only — the pin
                     // runs before pollAutoSelect in the same tick, so
                     // the switch is picked up immediately.
                     if (autoMode && autoSessionActive) {
-                        checkSpeedDrop(downSpeed + upSpeed)
+                        checkSpeedDrop(rawDownSpeed + rawUpSpeed, down + up)
                     }
                     // 1.0.7 (D-1): refresh the cached notification
-                    // theme + battery saver every 30 ticks, so a
-                    // theme toggle still follows live (within ~30 s)
-                    // without any tick blocking on the DataStore.
-                    if (tick % 30 == 0) refreshSettingsCache()
+                    // theme + battery saver every 30 s, so a theme
+                    // toggle still follows live without any tick
+                    // blocking on the DataStore. 1.0.28 (#279):
+                    // elapsed time, not tick count — the raw-stats
+                    // log rides the same 30 s cadence.
+                    if (now - lastSettingsRefreshMs >= 30_000L) {
+                        refreshSettingsCache()
+                        AppLog.e("LiteVpnService", "raw stats: ${XrayController.rawStats()}")
+                        lastSettingsRefreshMs = now
+                    }
                     // 3.2.8 (Auto): poll the group's live status — the
                     // notification follows the live exit member.
                     // Rust variant: this poll IS the Auto policy loop
@@ -1995,7 +2067,9 @@ class LiteVpnService : VpnService() {
                     // Live per-server usage (3.2.0): attribute the session
                     // volume to the exit profile every 10 s, so the Stats
                     // tab shows usage mid-session — not only on disconnect.
-                    if (tick % 10 == 0 && usageProfileId != null) {
+                    // 1.0.28 (audit-1027 #279): flush every 10 s of
+                    // elapsed time, not every 10th tick.
+                    if (now - lastUsageFlushMs >= 10_000L && usageProfileId != null) {
                         val sessionBytes = totalDown + totalUp
                         val delta = sessionBytes - recordedUsage
                         if (delta > 0) {
@@ -2006,25 +2080,60 @@ class LiteVpnService : VpnService() {
                             } catch (_: Exception) {
                             }
                         }
+                        lastUsageFlushMs = now
                     }
-                    // Stats diagnostics (3.2.0): the raw Xray counters,
-                    // visible in the Logs screen, so a zero-stats report
-                    // on-device can be traced to the exact counters.
-                    if (tick % 30 == 0) {
-                        AppLog.e("LiteVpnService", "raw stats: ${XrayController.rawStats()}")
+                    // 1.0.28 (audit-1027 probe one-liner): the
+                    // health probe now runs on its own thread
+                    // (startProbeThread), on a 10 s elapsed-time
+                    // cadence, so it never blocks this tick.
+                    // Screen off: freeze the notification (health-check only).
+                    // Battery Saver (issue #93): same freeze while on.
+                    // 1.0.28 (audit-1027 #260): the broadcast feeds
+                    // the ViewModel/home — freeze only the
+                    // notification, never the broadcast.
+                    if (pm.isInteractive && !batterySaver) updateNotification()
+                    broadcastStatus()
+                } catch (e: Exception) {
+                    AppLog.e("LiteVpnService", "poller tick failed", e)
+                }
+            }
+        }, "lite-poll").also { it.start() }
+    }
+
+    /**
+     * Health probe on its own thread (1.0.28, audit-1027 probe
+     * one-liner): a full HTTPS fetch through the tunnel, every 10 s
+     * of elapsed time. Inline in the poller it blocked the sampling
+     * thread — the next rate sample was diluted by the probe time
+     * and dead-tunnel detection stretched to ~45 s.
+     */
+    private fun startProbeThread(gen: Int) {
+        probeThread?.interrupt()
+        probeThread = Thread({
+            var probeFailStreak = 0
+            // 1.0.12: session volume when the current probe-fail streak
+            // started — the probe goes through the CURRENT Auto pick, so
+            // during a failover storm it can fail while other members
+            // still carry traffic.
+            var probeFailBytes = -1L
+            var nextProbeAt = System.currentTimeMillis() + 10_000L
+            while (running && connected && sessionGen.get() == gen) {
+                val waitMs = nextProbeAt - System.currentTimeMillis()
+                if (waitMs > 0) {
+                    try {
+                        Thread.sleep(waitMs)
+                    } catch (_: InterruptedException) {
+                        break
                     }
-                    // Battery Saver (issue #93): ticks are 10 s, so the
-                    // probe runs every tick to keep its 10 s cadence.
-                    // 1.0.20: screen-off ticks are 10 s too, but the gate
-                    // above only ran the probe every 10th tick (~100 s) —
-                    // a dead tunnel then took ~5 min to drop instead of
-                    // ~30 s. Screen-off is a slow tick like Battery Saver.
-                    if (tick % 10 == 0 || batterySaver || !screenOn) {
-                        // Health-check only (3.2.0): the probe is a full
-                        // HTTPS fetch through the tunnel, so its ms must
-                        // never become the displayed ping — it only fills
-                        // in when the profile has no tested ping yet.
-                        // DMcore (Auto): probe through the group outbound
+                }
+                if (!running || !connected || sessionGen.get() != gen) break
+                nextProbeAt = System.currentTimeMillis() + 10_000L
+                try {
+                    // Health-check only (3.2.0): the probe is a full
+                    // HTTPS fetch through the tunnel, so its ms must
+                    // never become the displayed ping — it only fills
+                    // in when the profile has no tested ping yet.
+                    // DMcore (Auto): probe through the group outbound
                     // itself, so the verdict is about the tunnel as
                     // users see it — the core fails over inside the
                     // probe dial if the selected member is dead.
@@ -2033,68 +2142,61 @@ class LiteVpnService : VpnService() {
                     } else {
                         XrayController.measureDelay(currentTestUrl)
                     }
-                        if (probe >= 0) {
-                            probePingMs = probe
-                            if (profilePingMs <= 0) pingMs = probe
-                            probeFailStreak = 0
-                            probeFailBytes = -1L
-                        } else {
-                            if (probeFailStreak == 0) probeFailBytes = totalDown + totalUp
-                            probeFailStreak++
-                            // 1.0.12: how many Auto members are still
-                            // alive, so the next log shows whether the
-                            // probe is failing on a dead group or on a
-                            // storm between live members.
-                            val alive = if (autoMode) AutoSelect.session.value?.status?.members?.let { ms ->
-                                ms.count { it.health == AutoSelect.Health.Alive } to ms.size
-                            } else null
-                            AppLog.e(
-                                "LiteVpnService",
-                                "tunnel probe failed ($probeFailStreak/3" +
-                                    (alive?.let { ", alive ${it.first}/${it.second}" } ?: "") + ")"
-                            )
-                            if (probeFailStreak >= 3) {
-                                if (totalDown + totalUp > probeFailBytes) {
-                                    // 1.0.12: traffic flowed during the
-                                    // streak — the tunnel is alive, the
-                                    // probe just kept landing on dead
-                                    // picks. Keep the tunnel instead of
-                                    // dropping it (the old rule dropped
-                                    // a working tunnel mid-storm).
-                                    AppLog.e(
-                                        "LiteVpnService",
-                                        "probe failing but traffic flowing — keeping tunnel"
-                                    )
-                                    probeFailStreak = 0
-                                    probeFailBytes = -1L
-                                } else {
-                                    // Tunnel up but carrying nothing: drop
-                                    // it (reconnect once with kill-switch,
-                                    // else stop) instead of showing a fake
-                                    // "connected" with zero stats.
-                                    AppLog.e(
-                                        "LiteVpnService",
-                                        "probe failing 3x — dropping tunnel"
-                                    )
-                                    // 1.0.4 (B-2): only the CURRENT session's
-                                    // poller may drop the tunnel.
-                                    if (sessionGen.get() == gen) onTunnelDropped()
-                                    break
-                                }
+                    if (probe >= 0) {
+                        probePingMs = probe
+                        if (profilePingMs <= 0) pingMs = probe
+                        probeFailStreak = 0
+                        probeFailBytes = -1L
+                    } else {
+                        if (probeFailStreak == 0) probeFailBytes = totalDown + totalUp
+                        probeFailStreak++
+                        // 1.0.12: how many Auto members are still
+                        // alive, so the next log shows whether the
+                        // probe is failing on a dead group or on a
+                        // storm between live members.
+                        val alive = if (autoMode) AutoSelect.session.value?.status?.members?.let { ms ->
+                            ms.count { it.health == AutoSelect.Health.Alive } to ms.size
+                        } else null
+                        AppLog.e(
+                            "LiteVpnService",
+                            "tunnel probe failed ($probeFailStreak/3" +
+                                (alive?.let { ", alive ${it.first}/${it.second}" } ?: "") + ")"
+                        )
+                        if (probeFailStreak >= 3) {
+                            if (totalDown + totalUp > probeFailBytes) {
+                                // 1.0.12: traffic flowed during the
+                                // streak — the tunnel is alive, the
+                                // probe just kept landing on dead
+                                // picks. Keep the tunnel instead of
+                                // dropping it (the old rule dropped
+                                // a working tunnel mid-storm).
+                                AppLog.e(
+                                    "LiteVpnService",
+                                    "probe failing but traffic flowing — keeping tunnel"
+                                )
+                                probeFailStreak = 0
+                                probeFailBytes = -1L
+                            } else {
+                                // Tunnel up but carrying nothing: drop
+                                // it (reconnect with kill-switch,
+                                // else stop) instead of showing a fake
+                                // "connected" with zero stats.
+                                AppLog.e(
+                                    "LiteVpnService",
+                                    "probe failing 3x — dropping tunnel"
+                                )
+                                // 1.0.4 (B-2): only the CURRENT session's
+                                // probe may drop the tunnel.
+                                if (sessionGen.get() == gen) onTunnelDropped()
+                                break
                             }
                         }
                     }
-                    // Screen off: freeze the notification (health-check only).
-                    // Battery Saver (issue #93): same freeze while on.
-                    if (pm.isInteractive && !batterySaver) {
-                        updateNotification()
-                        broadcastStatus()
-                    }
                 } catch (e: Exception) {
-                    AppLog.e("LiteVpnService", "poller tick failed", e)
+                    AppLog.e("LiteVpnService", "probe failed", e)
                 }
             }
-        }, "lite-poll").also { it.start() }
+        }, "lite-probe").also { it.start() }
     }
 
     /**
@@ -2105,23 +2207,33 @@ class LiteVpnService : VpnService() {
      * proved fast (peak >= 2x threshold) — a slow start never flaps,
      * and at most one switch per 60 s cooldown.
      */
-    private fun checkSpeedDrop(rateBps: Long) {
+    private fun checkSpeedDrop(rateBps: Long, tickBytes: Long) {
         if (!speedDropEnabled) return
         if (rateBps > speedDropPeakBps) speedDropPeakBps = rateBps
         if (speedDropPeakBps < speedDropThresholdBps * 2) return
         val now = System.currentTimeMillis()
         if (rateBps >= speedDropThresholdBps) {
             speedDropBelowSinceMs = 0L
+            speedDropWindowBytes = 0L
             speedDropNoCandidateLogged = false
             return
         }
         if (speedDropBelowSinceMs == 0L) {
             speedDropBelowSinceMs = now
+            speedDropWindowBytes = tickBytes
             return
         }
+        speedDropWindowBytes += tickBytes
         if (now - speedDropBelowSinceMs < speedDropWindowMs) return
         if (now - speedDropLastSwitchMs < 60_000L) return
         speedDropBelowSinceMs = 0L
+        // 1.0.28 (audit-1027 #263): nothing moved during the whole
+        // window — idle, not slow. Reset the timer, do not switch.
+        if (speedDropWindowBytes == 0L) {
+            speedDropWindowBytes = 0L
+            return
+        }
+        speedDropWindowBytes = 0L
         trySpeedDropSwitch()
     }
 
@@ -2132,8 +2244,11 @@ class LiteVpnService : VpnService() {
         // Best healthy member that is not the current exit: Alive
         // first, then Suspect; lowest score wins, then lowest delay.
         // Dead and Unknown members are never picked.
+        // 1.0.28 (audit-1027 #259): the candidate must also be under
+        // the delay ceiling — a switch from one terrible member to
+        // another is not an improvement.
         val best = status.members
-            .filter { it.tag != current && it.health != AutoSelect.Health.Dead && it.health != AutoSelect.Health.Unknown }
+            .filter { it.tag != current && it.health != AutoSelect.Health.Dead && it.health != AutoSelect.Health.Unknown && it.delayMs > 0 && it.delayMs <= SPEED_DROP_MAX_DELAY_MS }
             .sortedWith(
                 compareBy(
                     { it.health != AutoSelect.Health.Alive },
@@ -2146,6 +2261,17 @@ class LiteVpnService : VpnService() {
             if (!speedDropNoCandidateLogged) {
                 speedDropNoCandidateLogged = true
                 broadcastLog("I/Auto-select: speed-drop, no healthy member to switch to")
+            }
+            return
+        }
+        // 1.0.28 (audit-1027 #259): relatively better, not just
+        // under the ceiling — never switch to a slower member than
+        // the current one (when the current delay is known).
+        val currentDelay = status.member(current)?.delayMs ?: -1
+        if (currentDelay > 0 && best.delayMs >= currentDelay) {
+            if (!speedDropNoCandidateLogged) {
+                speedDropNoCandidateLogged = true
+                broadcastLog("I/Auto-select: speed-drop, no faster member under ${SPEED_DROP_MAX_DELAY_MS} ms")
             }
             return
         }
@@ -2174,14 +2300,17 @@ class LiteVpnService : VpnService() {
         val selectedId = session.selectedProfileId ?: return
         val name = autoMemberNames[selectedId] ?: return
         val label = getString(R.string.auto_notif_remark, name)
+        // 1.0.28 (audit-1027 #258): always show the selected
+        // member's live delay — not only when the member name
+        // changes, and never a stale group-minimum test value.
+        val delay = session.status?.member(session.status?.selected ?: "")?.delayMs
+        if (delay != null && delay > 0) {
+            profilePingMs = delay
+            pingMs = delay
+        }
         if (label != currentProfileName) {
             currentProfileName = label
             usageProfileId = selectedId
-            val delay = session.status?.member(session.status?.selected ?: "")?.delayMs
-            if (delay != null && delay > 0) {
-                profilePingMs = delay
-                pingMs = delay
-            }
             // Remember the pick (the "initial" member next connect).
             autoId?.let { id ->
                 try {
@@ -2269,14 +2398,35 @@ class LiteVpnService : VpnService() {
         if (killSwitchOn) {
             // Kill switch: keep the tun established so traffic entering it
             // is dropped (hev/Xray are stopped, nothing reads the tun),
-            // and reconnect once. The tun is only closed on an intentional
-            // disconnect (or when the service itself is destroyed).
+            // and reconnect up to three times with backoff. The tun is
+            // only closed on an intentional disconnect (or when the
+            // service itself is destroyed).
             try { HevTunCore.stop() } catch (_: Exception) {}
             try { XrayController.stop() } catch (_: Exception) {}
             val gen = sessionGen.get()
+            // 1.0.28 (audit-1027 #257): "reconnect once" was an
+            // unbounded loop — no counter, fixed 2 s sleep. Count
+            // consecutive reconnects in this user session and stop
+            // after 3, with exponential backoff 2 s -> 5 s -> 15 s.
+            killSwitchReconnectCount++
+            if (killSwitchReconnectCount > 3) {
+                lastDetail = getString(R.string.conn_server_no_response)
+                broadcastStatus()
+                try {
+                    stopTunnel()
+                } finally {
+                    dropHandling.set(false)
+                }
+                return
+            }
+            val backoffMs = when (killSwitchReconnectCount) {
+                1 -> 2_000L
+                2 -> 5_000L
+                else -> 15_000L
+            }
             worker = Thread({
                 try {
-                    Thread.sleep(2000)
+                    Thread.sleep(backoffMs)
                     // 3.2.23: go through startTunnel like any other
                     // connect, so the in-flight guard serialises it
                     // with the worker: a reconnect that ran runConnect
@@ -2387,7 +2537,8 @@ class LiteVpnService : VpnService() {
         aetherMode = false
         try { worker?.interrupt() } catch (_: Exception) {}
         try { poller?.interrupt() } catch (_: Exception) {}
-        worker = null; poller = null
+        try { probeThread?.interrupt() } catch (_: Exception) {}
+        worker = null; poller = null; probeThread = null
         // 3.2.10 (PattNG root mode): remove the root rules BEFORE stopping
         // the core, so traffic is never redirected to a dead listener.
         // Guarded by the connect-time flag: on a non-root session there
@@ -2462,6 +2613,10 @@ class LiteVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        // 1.0.28 (audit-1027 #279): flush the unrecorded usage
+        // remainder first — it is gated on `connected`, which the
+        // teardown below clears.
+        recordUsageRemainder()
         // 1.0.20: a service killed without stopTunnel left the poller
         // running, the foreground notification posted and the tile
         // "connected". Tear the session state down first (idempotent:
@@ -2471,6 +2626,7 @@ class LiteVpnService : VpnService() {
         sessionGen.incrementAndGet()
         try { worker?.interrupt() } catch (_: Exception) {}
         try { poller?.interrupt() } catch (_: Exception) {}
+        try { probeThread?.interrupt() } catch (_: Exception) {}
         try { locThread?.interrupt() } catch (_: Exception) {}
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
         try { broadcastStatus() } catch (_: Exception) {}

@@ -255,6 +255,8 @@
     <string name="hotspot_checking">Checking the network…</string>
     <string name="hotspot_share_off_desc">To share the VPN over the hotspot, turn on “Share on local network” in this section and enable the phone hotspot. The laptop then reaches the internet through the phone proxy.</string>
     <string name="hotspot_no_address">No network address found — turn on the hotspot and tap Refresh.</string>
+    <!-- Audit-1027 (#270): shown when sharing is on but the VPN is disconnected -->
+    <string name="hotspot_connect_first">Connect the VPN first — the phone proxy only works while the tunnel is up.</string>
     <string name="hotspot_address_title">Phone proxy address</string>
     <string name="hotspot_http_off">HTTP is off (enable it in the local proxy settings)</string>
     <string name="hotspot_steps_desc">On the laptop: join the phone hotspot, then in Windows Settings (Network → Proxy → Manual proxy setup) enter this address and port.</string>

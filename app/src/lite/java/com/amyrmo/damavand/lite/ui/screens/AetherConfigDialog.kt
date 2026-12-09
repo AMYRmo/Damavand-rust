@@ -83,6 +83,7 @@ import com.amyrmo.damavand.lite.aether.AetherProtocol
 import com.amyrmo.damavand.lite.aether.AetherPsiphon
 import com.amyrmo.damavand.lite.aether.AetherPsiphonCdnSet
 import com.amyrmo.damavand.lite.aether.AetherPsiphonMode
+import com.amyrmo.damavand.lite.aether.AetherRange
 import com.amyrmo.damavand.lite.aether.AetherSettings
 import com.amyrmo.damavand.lite.aether.AetherTor
 import com.amyrmo.damavand.lite.aether.AetherTorBridges
@@ -226,6 +227,9 @@ private fun AetherConfigEditor(
     var fragment by rememberSaveable { mutableStateOf(initial.fragment ?: false) }
     var fragmentSize by rememberSaveable { mutableStateOf(initial.fragmentSize.orEmpty()) }
     var fragmentDelay by rememberSaveable { mutableStateOf(initial.fragmentDelay.orEmpty()) }
+    // 1.0.28 (audit one-liner): set when save is refused for an
+    // unparseable fragment size/delay (see the confirm button).
+    var fragmentError by rememberSaveable { mutableStateOf(false) }
     var ech by rememberSaveable { mutableStateOf(initial.ech ?: false) }
     var echDns by rememberSaveable { mutableStateOf(initial.echDns.orEmpty()) }
     var echDomain by rememberSaveable { mutableStateOf(initial.echDomain.orEmpty()) }
@@ -409,15 +413,24 @@ private fun AetherConfigEditor(
                                 AetherField(
                                     labelRes = R.string.aether_keys_fragment_size,
                                     value = fragmentSize,
-                                    onValueChange = { fragmentSize = it },
+                                    onValueChange = { fragmentSize = it; fragmentError = false },
                                     placeholder = stringResource(R.string.aether_hint_fragment_size),
                                 )
                                 AetherField(
                                     labelRes = R.string.aether_keys_fragment_delay,
                                     value = fragmentDelay,
-                                    onValueChange = { fragmentDelay = it },
+                                    onValueChange = { fragmentDelay = it; fragmentError = false },
                                     placeholder = stringResource(R.string.aether_hint_fragment_delay),
                                 )
+                                if (fragmentError) {
+                                    Text(
+                                        text = stringResource(R.string.aether_keys_invalid_fragment),
+                                        fontSize = 12.sp,
+                                        color = LiteColors.error,
+                                        fontFamily = Vazirmatn,
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                    )
+                                }
                             }
                         }
                         AetherSwitchRow(
@@ -776,6 +789,20 @@ private fun AetherConfigEditor(
         },
         confirmButton = {
             TextButton(onClick = {
+                // 1.0.28 (audit one-liner): an unparseable fragment
+                // size/delay used to save and be silently dropped by
+                // the arg builder (AetherArgs) — refuse the save
+                // instead. Blank means the core default, as before.
+                // Only the shown fields are gated (fragment on, H2
+                // transport); a stale stored value while fragment is
+                // off stays untouched for round-trip.
+                val fragmentValid = !usesHttp2 || !fragment ||
+                    (fragmentSize.isBlank() || AetherRange.parse(fragmentSize, AetherRange.FRAGMENT_SIZE) != null) &&
+                    (fragmentDelay.isBlank() || AetherRange.parse(fragmentDelay, AetherRange.FRAGMENT_DELAY) != null)
+                if (!fragmentValid) {
+                    fragmentError = true
+                    return@TextButton
+                }
                 // 3.2.13: save over the settings this editor opened, so
                 // what it does not show — a field hidden by the conditions
                 // above, or a value an imported aether:// link carried —
@@ -1608,6 +1635,20 @@ private fun AetherExitNodePicker(
                 text = supportingText,
                 fontSize = 12.sp,
                 color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        // 1.0.28 (audit #276): a stored exit name matching no
+        // non-Aether profile (deleted/renamed) used to show as-is
+        // with no hint that every Aether profile naming it is
+        // bricked — show the same warning the keys-renewal path
+        // uses (aether_keys_exit_missing).
+        if (selectedName.isNotBlank() && selectedProfile == null) {
+            Text(
+                text = stringResource(R.string.aether_keys_exit_missing, selectedName),
+                fontSize = 12.sp,
+                color = LiteColors.error,
                 fontFamily = Vazirmatn,
                 modifier = Modifier.padding(top = 2.dp),
             )

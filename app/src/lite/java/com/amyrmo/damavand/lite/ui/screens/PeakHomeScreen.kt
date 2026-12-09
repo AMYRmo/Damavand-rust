@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.AutoSelectIds
+import com.amyrmo.damavand.lite.Chain
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.ui.ConnState
@@ -180,8 +181,24 @@ fun PeakHomeScreen(
             },
             groupLabel = autoGroupKey?.let { vm.groupLabel(it) },
             profiles = profiles,
+            // 1.0.28 (audit-1027 #265): the live connection's country
+            // is the one populated flag source — Profile.countryCode
+            // is never set at import, so the card falls back to it.
+            connectionCountryCode = connection.countryCode,
+            // 1.0.28 (audit-1027 #267): the selected chain, so the
+            // card shows its name/members like Summit does.
+            chain = selectedChain,
+            chainMembers = chainMembers,
             onCycle = {
                 if (profiles.isEmpty()) return@PeakServerCard
+                // 1.0.28 (audit-1027 #267): a selected chain has no
+                // stop in the cycle — cycling would silently drop
+                // the chain:… selection and reconnect to one member.
+                // Route the tap to Servers instead; the chain stays.
+                if (selectedChain != null) {
+                    onGoToServers()
+                    return@PeakServerCard
+                }
                 // Cycle order: every profile in list order, then Auto
                 // («خودکار · همه») as the last stop, then back to the
                 // first profile. The current stop is the resolved
@@ -664,6 +681,9 @@ private fun PeakServerCard(
     autoLiveProfile: Profile?,
     groupLabel: String?,
     profiles: List<Profile>,
+    connectionCountryCode: String = "",
+    chain: Chain? = null,
+    chainMembers: List<Profile> = emptyList(),
     onCycle: () -> Unit,
     onGoToServers: () -> Unit
 ) {
@@ -720,8 +740,12 @@ private fun PeakServerCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // 1.0.28 (audit-1027 #265): the live member's own
+                // countryCode is blank (never set at import) — fall
+                // back to the live connection's country.
                 FlagBadge(
-                    countryCode = autoLiveProfile?.countryCode,
+                    countryCode = autoLiveProfile?.countryCode?.takeIf { it.isNotBlank() }
+                        ?: connectionCountryCode,
                     size = 28.dp
                 )
                 Spacer(Modifier.width(12.dp))
@@ -755,12 +779,62 @@ private fun PeakServerCard(
                 if (connected) PeakConnectedText()
                 else PeakPingText(profile = autoLiveProfile)
             }
+        } else if (chain != null && profile != null) {
+            // 1.0.28 (audit-1027 #267): a selected chain — name +
+            // members (entry → exit, right to left), as Summit shows
+            // it; the flag/ping are the exit member's. Tapping the
+            // card routes to Servers (see onCycle), never cycles.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FlagBadge(
+                    countryCode = profile.countryCode.takeIf { it.isNotBlank() }
+                        ?: connectionCountryCode,
+                    size = 28.dp
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = chain.name,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = LiteColors.text,
+                        fontFamily = Vazirmatn,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    val members = buildString {
+                        append(stringResource(R.string.chain_members, LiteFormat.toPersian(chainMembers.size.toString())))
+                        append(" — ")
+                        append(chainMembers.joinToString(" ← ") { it.name })
+                    }
+                    Text(
+                        text = members,
+                        fontSize = 11.5.sp,
+                        color = LiteColors.textSecondary,
+                        fontFamily = Vazirmatn,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                if (connected) PeakConnectedText()
+                else PeakPingText(profile = profile)
+            }
         } else if (profile != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FlagBadge(countryCode = profile.countryCode, size = 28.dp)
+                // 1.0.28 (audit-1027 #265): same fallback as the Auto
+                // branch above.
+                FlagBadge(
+                    countryCode = profile.countryCode.takeIf { it.isNotBlank() }
+                        ?: connectionCountryCode,
+                    size = 28.dp
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -773,8 +847,13 @@ private fun PeakServerCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(2.dp))
+                    // 1.0.28 (audit-1027 one-liner): Aether/custom
+                    // profiles have no address/port — "AETHER · :0"
+                    // reads as a broken server, so omit that part.
+                    val addressPart = if (profile.address.isBlank() || profile.port == 0) ""
+                    else " · ${profile.address}:${profile.port}"
                     Text(
-                        text = "${profile.proto.uppercase()} · ${profile.address}:${profile.port}",
+                        text = "${profile.proto.uppercase()}$addressPart",
                         fontSize = 11.5.sp,
                         color = LiteColors.textSecondary,
                         fontFamily = Vazirmatn,
