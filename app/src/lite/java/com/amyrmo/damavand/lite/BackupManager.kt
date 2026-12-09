@@ -91,6 +91,9 @@ object BackupManager {
             runCatching { settings.put("auto_sweep_minutes", store.autoSweepMinutes.first()) }
             runCatching { settings.put("auto_switch_margin", store.autoSwitchMargin.first()) }
             runCatching { settings.put("auto_retry", store.autoRetry.first()) }
+            runCatching { settings.put("auto_speed_drop", store.autoSpeedDrop.first()) }
+            runCatching { settings.put("auto_speed_drop_kbps", store.autoSpeedDropKbps.first()) }
+            runCatching { settings.put("auto_speed_drop_seconds", store.autoSpeedDropSeconds.first()) }
             runCatching { settings.put("dynamic_color", store.dynamicColor.first()) }
             runCatching { settings.put("accent_palette", store.accentPalette.first()) }
             runCatching { settings.put("block_ads", store.blockAds.first()) }
@@ -219,7 +222,8 @@ object BackupManager {
             "dns_hosts", "real_ping_concurrency", "ip_api_url", "language",
             "hev_loglevel", "hev_rw_timeout", "theme_mode", "home_design", "selected_group",
             "auto_probe_url", "auto_check_seconds", "auto_sweep_minutes",
-            "auto_switch_margin", "aether_listen_port", "aether_keys_settings",
+            "auto_switch_margin", "auto_speed_drop_kbps", "auto_speed_drop_seconds",
+            "aether_listen_port", "aether_keys_settings",
             "asset_geoip_url", "asset_geosite_url", "asset_psiphon_url",
             "routing_mode", "perapp_mode", "selected_profile_id",
             "last_winner_link", "auto_last_pick", "accent_palette",
@@ -309,6 +313,12 @@ object BackupManager {
         }
         settings.optString("auto_check_seconds").takeIf { it.isNotEmpty() }?.let {
             if (it.toIntOrNull() == null || it.toInt() < 0) bad("auto_check_seconds")
+        }
+        settings.optString("auto_speed_drop_kbps").takeIf { it.isNotEmpty() }?.let {
+            if (it.toIntOrNull() !in 10..10000) bad("auto_speed_drop_kbps")
+        }
+        settings.optString("auto_speed_drop_seconds").takeIf { it.isNotEmpty() }?.let {
+            if (it.toIntOrNull() !in 5..120) bad("auto_speed_drop_seconds")
         }
         settings.optString("core_loglevel").takeIf { it.isNotEmpty() }?.let {
             if (it.lowercase() !in setOf("error", "warning", "info", "debug", "none")) bad("core_loglevel")
@@ -644,6 +654,9 @@ object BackupManager {
             if (settings.has("auto_sweep_minutes")) applySetting { store.setAutoSweepMinutes(settings.getString("auto_sweep_minutes")) }
             if (settings.has("auto_switch_margin")) applySetting { store.setAutoSwitchMargin(settings.getString("auto_switch_margin")) }
             if (settings.has("auto_retry")) applySetting { store.setAutoRetry(settings.getBoolean("auto_retry")) }
+            if (settings.has("auto_speed_drop")) applySetting { store.setAutoSpeedDrop(settings.getBoolean("auto_speed_drop")) }
+            if (settings.has("auto_speed_drop_kbps")) applySetting { store.setAutoSpeedDropKbps(settings.getString("auto_speed_drop_kbps")) }
+            if (settings.has("auto_speed_drop_seconds")) applySetting { store.setAutoSpeedDropSeconds(settings.getString("auto_speed_drop_seconds")) }
             if (settings.has("dynamic_color")) applySetting { store.setDynamicColor(settings.getBoolean("dynamic_color")) }
             if (settings.has("accent_palette")) applySetting { store.setAccentPalette(settings.optString("accent_palette") ?: "") }
             if (settings.has("block_ads")) applySetting { store.setBlockAds(settings.getBoolean("block_ads")) }
