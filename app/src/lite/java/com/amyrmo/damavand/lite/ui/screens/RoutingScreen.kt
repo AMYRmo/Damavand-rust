@@ -116,9 +116,14 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
     var order by remember { mutableStateOf(rules) }
     // 1.0.20 (audit): same mid-drag snap-back as SubscriptionsScreen
     // — resync only when the SET of ids changes, not on every emit.
+    // Audit-1027 (#268): when the id set matches, refresh the objects
+    // in place — a toggle/edit/lock keeps the same ids but must not
+    // render stale rows until a row is added/deleted.
     LaunchedEffect(rules) {
         if (rules.map { it.id }.toSet() != order.map { it.id }.toSet()) {
             order = rules
+        } else {
+            order = order.mapNotNull { local -> rules.firstOrNull { it.id == local.id } }
         }
     }
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
@@ -797,7 +802,16 @@ private fun RuleDialog(
         !isValidRoutingPattern(pattern) -> R.string.routing_rule_invalid
         // 1.0.20 (audit UI): domains match case-insensitively, so
         // Example.com vs example.com slipped through as a duplicate.
-        existingPatterns.any { it.trim().equals(pattern.trim(), ignoreCase = true) } -> R.string.routing_rule_duplicate
+        // Audit-1027: `regexp:` patterns keep their case (like the
+        // store's dedupePattern) — case changes what the regex
+        // matches, so only compare regexp pairs case-sensitively.
+        existingPatterns.any {
+            val a = it.trim()
+            val b = pattern.trim()
+            val keyA = if (a.startsWith("regexp:")) a else a.lowercase()
+            val keyB = if (b.startsWith("regexp:")) b else b.lowercase()
+            keyA == keyB
+        } -> R.string.routing_rule_duplicate
         else -> null
     }
 
