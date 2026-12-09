@@ -59,6 +59,13 @@ data class AutoSelectTuning(
     val switchMarginPercent: Int = 30,
     val retry: Boolean = true,
     val initialProfileId: String? = null,
+    // 1.0.23 (speed-drop switch): when the live throughput stays
+    // below speedDropThresholdKbps for speedDropWindowSec, the
+    // service pins the best healthy member — a silent switch with
+    // no disconnect. Only Auto sessions; manual never switches.
+    val speedDropEnabled: Boolean = true,
+    val speedDropThresholdKbps: Int = 100,
+    val speedDropWindowSec: Int = 10,
 )
 
 object AutoSelect {
@@ -86,6 +93,16 @@ object AutoSelect {
 
     private val _session = MutableStateFlow<Session?>(null)
     val session: StateFlow<Session?> = _session.asStateFlow()
+
+    /** Last server switch caused by a sustained speed drop (Settings UI). */
+    data class SpeedDropSwitch(val from: String, val to: String, val atMs: Long)
+
+    private val _speedDropLastSwitch = MutableStateFlow<SpeedDropSwitch?>(null)
+    val speedDropLastSwitch: StateFlow<SpeedDropSwitch?> = _speedDropLastSwitch.asStateFlow()
+
+    fun noteSpeedDropSwitch(from: String, to: String) {
+        _speedDropLastSwitch.value = SpeedDropSwitch(from, to, System.currentTimeMillis())
+    }
 
     @Volatile
     private var pending: Session? = null

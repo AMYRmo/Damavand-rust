@@ -257,6 +257,19 @@ class LiteVpnService : VpnService() {
     // Auto mode (3.2.8, Damavand): the links are an autoselect group.
     @Volatile private var autoMode: Boolean = false
     @Volatile private var autoId: String? = null
+    // 1.0.23 (speed-drop switch): Auto-only live-throughput monitor.
+    // Armed only after the session once proved fast (peak >= 2x the
+    // threshold), so a slow start or an idle tunnel never flaps
+    // through members; a sustained collapse pins the best healthy
+    // member — a silent in-core switch, no disconnect. Manual
+    // sessions never reach the check (autoMode is false there).
+    @Volatile private var speedDropEnabled: Boolean = true
+    @Volatile private var speedDropThresholdBps: Long = 100L * 1024L
+    @Volatile private var speedDropWindowMs: Long = 10_000L
+    @Volatile private var speedDropBelowSinceMs: Long = 0L
+    @Volatile private var speedDropLastSwitchMs: Long = 0L
+    @Volatile private var speedDropPeakBps: Long = 0L
+    @Volatile private var speedDropNoCandidateLogged: Boolean = false
     // 1.0.20 (audit #19/#20): a manual single pick — see EXTRA_MANUAL.
     // Carried across kill-switch reconnects, so a dropped manual
     // session retries the same server instead of falling back.
@@ -777,6 +790,10 @@ class LiteVpnService : VpnService() {
         currentChainId = chainId
         autoSessionActive = false
         AutoSelect.end()
+        speedDropBelowSinceMs = 0L
+        speedDropLastSwitchMs = 0L
+        speedDropPeakBps = 0L
+        speedDropNoCandidateLogged = false
         location = ""
         countryCode = ""
         ip = ""
@@ -1382,6 +1399,11 @@ class LiteVpnService : VpnService() {
             } catch (_: Exception) {
                 AutoSelectTuning()
             }
+            // 1.0.23 (speed-drop switch): capture the tuning for the
+            // stats-tick monitor (it must not read DataStore per tick).
+            speedDropEnabled = autoTuning?.speedDropEnabled ?: true
+            speedDropThresholdBps = (autoTuning?.speedDropThresholdKbps ?: 100).toLong() * 1024L
+            speedDropWindowMs = (autoTuning?.speedDropWindowSec ?: 10).toLong() * 1000L
             autoInitialTag = autoId?.let { id ->
                 try {
                     val picked = kotlinx.coroutines.runBlocking {
@@ -1945,6 +1967,12 @@ class LiteVpnService : VpnService() {
                     totalUp += max(0, up)
                     lastTime = now
                     tick++
+                    // 1.0.23 (speed-drop switch): Auto only — the pin
+                    // runs before pollAutoSelect in the same tick, so
+                    // the switch is picked up immediately.
+                    if (autoMode && autoSessionActive) {
+                        checkSpeedDrop(downSpeed + upSpeed)
+                    }
                     // 1.0.7 (D-1): refresh the cached notification
                     // theme + battery saver every 30 ticks, so a
                     // theme toggle still follows live (within ~30 s)
@@ -2064,6 +2092,66 @@ class LiteVpnService : VpnService() {
                 }
             }
         }, "lite-poll").also { it.start() }
+    }
+
+    /**
+     * 1.0.23 (speed-drop switch): called from the stats tick with the
+     * live total throughput (down + up, bytes/s). Tracks how long the
+     * rate has stayed under the threshold; once the window expires it
+     * pins the best healthy member. Armed only after the session once
+     * proved fast (peak >= 2x threshold) — a slow start never flaps,
+     * and at most one switch per 60 s cooldown.
+     */
+    private fun checkSpeedDrop(rateBps: Long) {
+        if (!speedDropEnabled) return
+        if (rateBps > speedDropPeakBps) speedDropPeakBps = rateBps
+        if (speedDropPeakBps < speedDropThresholdBps * 2) return
+        val now = System.currentTimeMillis()
+        if (rateBps >= speedDropThresholdBps) {
+            speedDropBelowSinceMs = 0L
+            speedDropNoCandidateLogged = false
+            return
+        }
+        if (speedDropBelowSinceMs == 0L) {
+            speedDropBelowSinceMs = now
+            return
+        }
+        if (now - speedDropBelowSinceMs < speedDropWindowMs) return
+        if (now - speedDropLastSwitchMs < 60_000L) return
+        speedDropBelowSinceMs = 0L
+        trySpeedDropSwitch()
+    }
+
+    private fun trySpeedDropSwitch() {
+        val session = AutoSelect.session.value ?: return
+        val status = session.status ?: return
+        val current = status.selected
+        // Best healthy member that is not the current exit: Alive
+        // first, then Suspect; lowest score wins, then lowest delay.
+        // Dead and Unknown members are never picked.
+        val best = status.members
+            .filter { it.tag != current && it.health != AutoSelect.Health.Dead && it.health != AutoSelect.Health.Unknown }
+            .sortedWith(
+                compareBy(
+                    { it.health != AutoSelect.Health.Alive },
+                    { if (it.score >= 0) it.score else Double.MAX_VALUE },
+                    { if (it.delayMs > 0) it.delayMs else Long.MAX_VALUE },
+                ),
+            )
+            .firstOrNull()
+        if (best == null) {
+            if (!speedDropNoCandidateLogged) {
+                speedDropNoCandidateLogged = true
+                broadcastLog("I/Auto-select: speed-drop, no healthy member to switch to")
+            }
+            return
+        }
+        val from = session.memberProfiles[current]?.let { autoMemberNames[it] } ?: current
+        val to = session.memberProfiles[best.tag]?.let { autoMemberNames[it] } ?: best.tag
+        if (!AutoSelect.pin(best.tag)) return
+        speedDropLastSwitchMs = System.currentTimeMillis()
+        AutoSelect.noteSpeedDropSwitch(from, to)
+        broadcastLog("I/Auto-select: speed-drop $from -> $to")
     }
 
     /**

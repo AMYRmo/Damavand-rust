@@ -241,6 +241,16 @@
     <string name="socks_udp_desc">UDP traffic also goes through the SOCKS proxy</string>
     <string name="socks_share_lan_title">Share on local network</string>
     <string name="socks_share_lan_desc">The SOCKS proxy listens on all interfaces (LAN)</string>
+    <string name="settings_group_hotspot">Hotspot sharing</string>
+    <string name="hotspot_checking">Checking the network…</string>
+    <string name="hotspot_share_off_desc">To share the VPN over the hotspot, turn on “Share on local network” in this section and enable the phone hotspot. The laptop then reaches the internet through the phone proxy.</string>
+    <string name="hotspot_no_address">No network address found — turn on the hotspot and tap Refresh.</string>
+    <string name="hotspot_address_title">Phone proxy address</string>
+    <string name="hotspot_http_off">HTTP is off (enable it in the local proxy settings)</string>
+    <string name="hotspot_steps_desc">On the laptop: join the phone hotspot, then in Windows Settings (Network → Proxy → Manual proxy setup) enter this address and port.</string>
+    <string name="hotspot_devices_title">Connected devices</string>
+    <string name="hotspot_no_devices">No device connected yet.</string>
+    <string name="hotspot_refresh">Refresh</string>
     <string name="socks_dynamic_port_title">Random port</string>
     <string name="socks_dynamic_port_desc">Pick a random SOCKS port on every connection</string>
     <string name="sub_auto_test_title">Auto-test after update</string>
@@ -465,6 +475,13 @@
     <string name="auto_margin_desc">How much faster a server must be to switch</string>
     <string name="auto_retry_title">Retry</string>
     <string name="auto_retry_desc">Try the next server if a connection fails</string>
+    <string name="auto_speed_drop_title">Switch server on speed drop</string>
+    <string name="auto_speed_drop_desc">When the live speed stays low, Auto silently switches to the best healthy server, without disconnecting. Auto mode only.</string>
+    <string name="auto_speed_drop_kbps_title">Speed threshold</string>
+    <string name="auto_speed_drop_kbps_desc">Below this speed counts as a drop (KB/s)</string>
+    <string name="auto_speed_drop_seconds_title">Drop duration</string>
+    <string name="auto_speed_drop_seconds_desc">Speed must stay low this many seconds before switching</string>
+    <string name="auto_speed_drop_last_title">Last speed-drop switch</string>
     <string name="dialog_ok">OK</string>
 
     <string name="server_menu_edit">Edit</string>

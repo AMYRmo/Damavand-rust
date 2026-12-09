@@ -109,6 +109,10 @@ class SettingsStore(private val context: Context) {
         val KEY_AUTO_SWEEP_MINUTES = stringPreferencesKey("auto_sweep_minutes")
         val KEY_AUTO_SWITCH_MARGIN = stringPreferencesKey("auto_switch_margin")
         val KEY_AUTO_RETRY = booleanPreferencesKey("auto_retry")
+        // 1.0.23 (speed-drop switch): live-throughput switch settings.
+        val KEY_AUTO_SPEED_DROP = booleanPreferencesKey("auto_speed_drop")
+        val KEY_AUTO_SPEED_DROP_KBPS = stringPreferencesKey("auto_speed_drop_kbps")
+        val KEY_AUTO_SPEED_DROP_SECONDS = stringPreferencesKey("auto_speed_drop_seconds")
         val KEY_AUTO_LAST_PICK = stringPreferencesKey("auto_last_pick")
         // 3.2.9 (PattNG, the rest): dynamic color, local proxy, HEV tun.
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
@@ -275,6 +279,18 @@ class SettingsStore(private val context: Context) {
         }
     val autoRetry: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_AUTO_RETRY] ?: true }
+    // 1.0.23 (speed-drop switch): enabled by default; switch when
+    // the live throughput stays under 100 KB/s for 10 s.
+    val autoSpeedDrop: Flow<Boolean> =
+        context.liteDataStore.data.map { it[KEY_AUTO_SPEED_DROP] ?: true }
+    val autoSpeedDropKbps: Flow<String> =
+        context.liteDataStore.data.map {
+            it[KEY_AUTO_SPEED_DROP_KBPS]?.toIntOrNull()?.coerceIn(10, 10000)?.toString() ?: "100"
+        }
+    val autoSpeedDropSeconds: Flow<String> =
+        context.liteDataStore.data.map {
+            it[KEY_AUTO_SPEED_DROP_SECONDS]?.toIntOrNull()?.coerceIn(5, 120)?.toString() ?: "10"
+        }
 
     // 3.2.9 (PattNG): dynamic color (off — Damavand Red stays the
     // default), local proxy (on — the SOCKS inbound other apps use),
@@ -482,6 +498,14 @@ class SettingsStore(private val context: Context) {
         }
     }
     suspend fun setAutoRetry(v: Boolean) = context.liteDataStore.edit { it[KEY_AUTO_RETRY] = v }
+    // 1.0.23 (speed-drop switch).
+    suspend fun setAutoSpeedDrop(v: Boolean) = context.liteDataStore.edit { it[KEY_AUTO_SPEED_DROP] = v }
+    suspend fun setAutoSpeedDropKbps(v: String) {
+        context.liteDataStore.edit { it[KEY_AUTO_SPEED_DROP_KBPS] = v }
+    }
+    suspend fun setAutoSpeedDropSeconds(v: String) {
+        context.liteDataStore.edit { it[KEY_AUTO_SPEED_DROP_SECONDS] = v }
+    }
     // 3.2.9 (PattNG, the rest).
     suspend fun setDynamicColor(v: Boolean) = context.liteDataStore.edit { it[KEY_DYNAMIC_COLOR] = v }
     // 1.0.10: the chosen accent palette id ("" = Damavand Red).
@@ -639,6 +663,9 @@ class SettingsStore(private val context: Context) {
             sweepIntervalMin = prefs[KEY_AUTO_SWEEP_MINUTES]?.toIntOrNull()?.coerceIn(1, 120) ?: 10,
             switchMarginPercent = prefs[KEY_AUTO_SWITCH_MARGIN]?.toIntOrNull()?.coerceIn(5, 90) ?: 30,
             retry = prefs[KEY_AUTO_RETRY] ?: true,
+            speedDropEnabled = prefs[KEY_AUTO_SPEED_DROP] ?: true,
+            speedDropThresholdKbps = prefs[KEY_AUTO_SPEED_DROP_KBPS]?.toIntOrNull()?.coerceIn(10, 10000) ?: 100,
+            speedDropWindowSec = prefs[KEY_AUTO_SPEED_DROP_SECONDS]?.toIntOrNull()?.coerceIn(5, 120) ?: 10,
         )
     }
 

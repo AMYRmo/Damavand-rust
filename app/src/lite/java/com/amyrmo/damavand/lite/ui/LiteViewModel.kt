@@ -33,6 +33,7 @@ import com.amyrmo.damavand.lite.aether.AetherSettings
 import com.amyrmo.damavand.lite.aether.PsiphonServerList
 import com.amyrmo.damavand.lite.BackupManager
 import com.amyrmo.damavand.lite.GeoDownloader
+import com.amyrmo.damavand.lite.HotspotShare
 import com.amyrmo.damavand.lite.LiteVpnService
 import com.amyrmo.damavand.lite.LocaleHelper
 import com.amyrmo.damavand.lite.PingTester
@@ -345,6 +346,29 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     val autoSweepMinutes = settings.autoSweepMinutes
     val autoSwitchMargin = settings.autoSwitchMargin
     val autoRetry = settings.autoRetry
+    // 1.0.23 (speed-drop switch): live-throughput switch settings +
+    // the last switch it caused (from AutoSelect, same process).
+    val autoSpeedDrop = settings.autoSpeedDrop
+    val autoSpeedDropKbps = settings.autoSpeedDropKbps
+    val autoSpeedDropSeconds = settings.autoSpeedDropSeconds
+    val speedDropLastSwitch = AutoSelect.speedDropLastSwitch
+    // 1.0.23 (hotspot sharing): refreshed on demand from Settings.
+    private val _hotspotInfo = MutableStateFlow<HotspotShare.Info?>(null)
+    val hotspotInfo: StateFlow<HotspotShare.Info?> = _hotspotInfo.asStateFlow()
+
+    fun refreshHotspot() = viewModelScope.launch(Dispatchers.IO) {
+        val port = runCatching { settings.socksPortNow() }.getOrElse { 1082 }
+        val httpOn = runCatching { settings.httpProxy.first() }.getOrElse { false }
+        val shareOn = runCatching { settings.socksShareLan.first() }.getOrElse { false }
+        val addr = HotspotShare.hotspotAddress()
+        _hotspotInfo.value = HotspotShare.Info(
+            shareLanOn = shareOn,
+            socksPort = port,
+            httpPort = if (httpOn && port + 1 in 1..65535) port + 1 else null,
+            address = addr,
+            devices = HotspotShare.devices(addr?.iface),
+        )
+    }
 
     // 3.2.9 (PattNG, the rest): dynamic color, local proxy, HEV tun.
     val dynamicColor = settings.dynamicColor
@@ -385,6 +409,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoSweepMinutes(v: String) = viewModelScope.launch { settings.setAutoSweepMinutes(v) }
     fun setAutoSwitchMargin(v: String) = viewModelScope.launch { settings.setAutoSwitchMargin(v) }
     fun setAutoRetry(v: Boolean) = viewModelScope.launch { settings.setAutoRetry(v) }
+    fun setAutoSpeedDrop(v: Boolean) = viewModelScope.launch { settings.setAutoSpeedDrop(v) }
+    fun setAutoSpeedDropKbps(v: String) = viewModelScope.launch { settings.setAutoSpeedDropKbps(v) }
+    fun setAutoSpeedDropSeconds(v: String) = viewModelScope.launch { settings.setAutoSpeedDropSeconds(v) }
     // 1.0.10: dynamic color and a fixed palette exclude each other —
     // picking a palette turns dynamic off, turning dynamic on clears
     // the palette, so the accent in use is never ambiguous.
