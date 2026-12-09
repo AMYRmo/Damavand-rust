@@ -24,10 +24,14 @@ private val Context.liteDataStore: DataStore<Preferences> by preferencesDataStor
     corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
-/** Home interface choice (1.0.1.9 Portal port): "damavand" is the
- *  current Summit home, "portal" is the old v1 Portal home design. */
+/** Home interface choice (1.0.1.9 Portal port, 1.0.24 Peak port):
+ *  "damavand" is the Summit home, "portal" is the old v1 Portal home
+ *  design, "peak" is design 3 «قلهٔ لمسی» — the mountain is the button.
+ *  Peak is the default: a fresh install (or an install whose setting
+ *  was never touched) opens on Peak. */
 const val HOME_DESIGN_DAMAVAND = "damavand"
 const val HOME_DESIGN_PORTAL = "portal"
+const val HOME_DESIGN_PEAK = "peak"
 
 /**
  * Lite settings (DataStore). Defaults follow the design spec:
@@ -178,9 +182,12 @@ class SettingsStore(private val context: Context) {
             else -> raw.toString()
         }
     }
-    // 1.0.1.9 (Portal): persisted home-interface choice, default Damavand.
+    // 1.0.1.9 (Portal): persisted home-interface choice.
+    // 1.0.24 (Peak): the default is Peak now — design 3, «قلهٔ لمسی».
     val homeDesign: Flow<String> = context.liteDataStore.data.map {
-        it[KEY_HOME_DESIGN]?.takeIf { v -> v == HOME_DESIGN_DAMAVAND || v == HOME_DESIGN_PORTAL } ?: HOME_DESIGN_DAMAVAND
+        it[KEY_HOME_DESIGN]?.takeIf { v ->
+            v == HOME_DESIGN_DAMAVAND || v == HOME_DESIGN_PORTAL || v == HOME_DESIGN_PEAK
+        } ?: HOME_DESIGN_PEAK
     }
     val socksUser: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_USER] ?: "" }
     val socksPass: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_PASS] ?: "" }
@@ -378,7 +385,7 @@ class SettingsStore(private val context: Context) {
         }
     }
     suspend fun setHomeDesign(v: String) {
-        if (v == HOME_DESIGN_DAMAVAND || v == HOME_DESIGN_PORTAL) {
+        if (v == HOME_DESIGN_DAMAVAND || v == HOME_DESIGN_PORTAL || v == HOME_DESIGN_PEAK) {
             context.liteDataStore.edit { it[KEY_HOME_DESIGN] = v }
         }
     }

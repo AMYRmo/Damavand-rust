@@ -8,6 +8,14 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+  # 1.0.24: PRs build (compile check) but never release — the release
+  # step below is guarded to push/dispatch only, so a PR run cannot
+  # create a draft release or upload APKs for an unmerged version.
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
 
 permissions:
   contents: write
@@ -75,6 +83,7 @@ jobs:
       # over the previous one with data and settings preserved — as long
       # as versionCode keeps increasing.
       - name: Build and publish the release APKs (arm64, armv7, universal)
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

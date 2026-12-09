@@ -30,8 +30,18 @@
     <string name="action_disconnect">Disconnect</string>
     <string name="action_cancel">Cancel</string>
     <string name="home_design_portal">Portal</string>
+    <string name="home_design_peak">Peak</string>
     <string name="home_design_title">Home interface</string>
-    <string name="home_design_desc">Damavand or Portal</string>
+    <string name="home_design_desc">Damavand, Portal or Peak</string>
+    <!-- Peak home (1.0.24, design 3 «قلهٔ لمسی») -->
+    <string name="peak_meter">m</string>
+    <string name="peak_tap_to_climb">Tap to start the climb</string>
+    <string name="peak_climbing">Climbing…</string>
+    <string name="peak_summited">Summit reached</string>
+    <string name="peak_summited_from">Summit reached — connected via %1$s</string>
+    <string name="peak_auto_detail">Fastest right now</string>
+    <string name="peak_session_line">Session time: %1$s</string>
+    <string name="peak_session_volume">Session volume: %1$s</string>
     <string name="ring_auto_fastest">The fastest server is picked automatically</string>
     <string name="ring_step_keys">Negotiating keys</string>
     <string name="ring_step_route">Checking route</string>

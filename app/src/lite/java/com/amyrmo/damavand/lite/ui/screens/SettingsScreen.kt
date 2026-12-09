@@ -66,6 +66,7 @@ import com.amyrmo.damavand.lite.BuildConfig
 import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.HotspotShare
 import com.amyrmo.damavand.lite.HOME_DESIGN_DAMAVAND
+import com.amyrmo.damavand.lite.HOME_DESIGN_PEAK
 import com.amyrmo.damavand.lite.HOME_DESIGN_PORTAL
 import com.amyrmo.damavand.lite.LiteTileService
 import com.amyrmo.damavand.lite.R
@@ -151,7 +152,7 @@ fun SettingsScreen(
     val themeMode by vm.themeMode.collectAsState(initial = "system")
     // 1.0.1.9 (Portal): the home-interface choice — Damavand or Portal —
     // moved here from the connect-page switcher.
-    val homeDesign by vm.homeDesign.collectAsState(initial = HOME_DESIGN_DAMAVAND)
+    val homeDesign by vm.homeDesign.collectAsState(initial = HOME_DESIGN_PEAK)
     val doubleColumn by vm.doubleColumn.collectAsState(initial = false)
     // 3.2.8 (Auto): tuning for the autoselect core.
     val autoProbeUrl by vm.autoProbeUrl.collectAsState(initial = AutoSelect.DEFAULT_PROBE_URL)
@@ -780,16 +781,26 @@ fun SettingsScreen(
             GroupDivider()
             // 1.0.1.9 (Portal): the home-interface choice, moved here
             // from the connect-page switcher — tap cycles Damavand/Portal.
+            // 1.0.24 (Peak): three choices now; Peak is the default.
             val damavandLabel = stringResource(R.string.app_name)
             val portalLabel = stringResource(R.string.home_design_portal)
+            val peakLabel = stringResource(R.string.home_design_peak)
             CycleRow(
                 titleRes = R.string.home_design_title,
                 descRes = R.string.home_design_desc,
-                options = listOf(damavandLabel, portalLabel),
-                current = if (homeDesign == HOME_DESIGN_PORTAL) portalLabel else damavandLabel,
+                options = listOf(damavandLabel, portalLabel, peakLabel),
+                current = when (homeDesign) {
+                    HOME_DESIGN_PORTAL -> portalLabel
+                    HOME_DESIGN_PEAK -> peakLabel
+                    else -> damavandLabel
+                },
                 onSelect = { label ->
                     vm.setHomeDesign(
-                        if (label == portalLabel) HOME_DESIGN_PORTAL else HOME_DESIGN_DAMAVAND
+                        when (label) {
+                            portalLabel -> HOME_DESIGN_PORTAL
+                            peakLabel -> HOME_DESIGN_PEAK
+                            else -> HOME_DESIGN_DAMAVAND
+                        }
                     )
                 }
             )

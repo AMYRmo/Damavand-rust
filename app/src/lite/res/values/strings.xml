@@ -30,8 +30,18 @@
     <string name="action_disconnect">قطع اتصال</string>
     <string name="action_cancel">لغو</string>
     <string name="home_design_portal">پورتال</string>
+    <string name="home_design_peak">قله لمسی</string>
     <string name="home_design_title">رابط صفحه اصلی</string>
-    <string name="home_design_desc">دماوند یا پورتال</string>
+    <string name="home_design_desc">دماوند، پورتال یا قله لمسی</string>
+    <!-- Peak home (1.0.24, design 3 «قلهٔ لمسی») -->
+    <string name="peak_meter">متر</string>
+    <string name="peak_tap_to_climb">بزن تا صعود شروع شه</string>
+    <string name="peak_climbing">در حال صعود…</string>
+    <string name="peak_summited">قله فتح شد</string>
+    <string name="peak_summited_from">قله فتح شد — متصل از %1$s</string>
+    <string name="peak_auto_detail">سریع‌ترینِ لحظه</string>
+    <string name="peak_session_line">مدت جلسه: %1$s</string>
+    <string name="peak_session_volume">حجم جلسه: %1$s</string>
     <string name="ring_auto_fastest">سریع‌ترین سرور به‌صورت خودکار انتخاب می‌شود</string>
     <string name="ring_step_keys">مذاکره کلیدها</string>
     <string name="ring_step_route">بررسی مسیر</string>

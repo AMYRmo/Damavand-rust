@@ -294,7 +294,7 @@ object BackupManager {
             if (it !in setOf("system", "dark", "light")) bad("theme_mode")
         }
         settings.optString("home_design").takeIf { it.isNotEmpty() }?.let {
-            if (it != HOME_DESIGN_DAMAVAND && it != HOME_DESIGN_PORTAL) bad("home_design")
+            if (it != HOME_DESIGN_DAMAVAND && it != HOME_DESIGN_PORTAL && it != HOME_DESIGN_PEAK) bad("home_design")
         }
         settings.optString("routing_mode").takeIf { it.isNotEmpty() }?.let {
             if (it !in setOf("global", "bypass_lan", "bypass_ir", "bypass_lan_ir", "custom")) bad("routing_mode")
@@ -636,7 +636,7 @@ object BackupManager {
             if (settings.has("theme_mode")) applySetting { store.setThemeMode(settings.getString("theme_mode") ?: "system") }
             if (settings.has("home_design")) applySetting {
                 settings.optString("home_design").takeIf {
-                    it == HOME_DESIGN_DAMAVAND || it == HOME_DESIGN_PORTAL
+                    it == HOME_DESIGN_DAMAVAND || it == HOME_DESIGN_PORTAL || it == HOME_DESIGN_PEAK
                 }?.let { store.setHomeDesign(it) }
             }
             if (settings.has("balancer_groups")) applySetting {

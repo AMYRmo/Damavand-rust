@@ -46,6 +46,7 @@ import com.amyrmo.damavand.lite.ui.components.LiteBottomBar
 import com.amyrmo.damavand.lite.ui.components.LiteHeader
 import com.amyrmo.damavand.lite.ui.screens.LogsScreen
 import com.amyrmo.damavand.lite.ui.screens.PerAppScreen
+import com.amyrmo.damavand.lite.ui.screens.PeakHomeScreen
 import com.amyrmo.damavand.lite.ui.screens.PortalHomeScreen
 import com.amyrmo.damavand.lite.ui.screens.RoutingScreen
 import com.amyrmo.damavand.lite.ui.screens.ScannerScreen
@@ -411,7 +412,7 @@ private fun LiteRoot(
     val profiles by vm.profiles.collectAsState()
     val selectedId by vm.selectedId.collectAsState()
     // 1.0.1.9 (Portal): which home interface the connect page shows.
-    val homeDesign by vm.homeDesign.collectAsState(initial = HOME_DESIGN_DAMAVAND)
+    val homeDesign by vm.homeDesign.collectAsState(initial = HOME_DESIGN_PEAK)
 
     // Scroll states hoisted here so each tab keeps its position while
     // only the visible tab is composed (see class doc).
@@ -426,6 +427,9 @@ private fun LiteRoot(
         androidx.compose.foundation.ScrollState(0)
     }
     val portalScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
+        androidx.compose.foundation.ScrollState(0)
+    }
+    val peakScroll = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
         androidx.compose.foundation.ScrollState(0)
     }
     val serversList = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
@@ -532,6 +536,7 @@ private fun LiteRoot(
                             onOpenQrScan = { subScreen = SubScreen.QR_SCAN },
                             summitScroll = summitScroll,
                             portalScroll = portalScroll,
+                            peakScroll = peakScroll,
                             serversList = serversList,
                             statsScroll = statsScroll,
                             settingsScroll = settingsScroll,
@@ -572,6 +577,7 @@ private fun TabContent(
     onOpenQrScan: () -> Unit,
     summitScroll: androidx.compose.foundation.ScrollState,
     portalScroll: androidx.compose.foundation.ScrollState,
+    peakScroll: androidx.compose.foundation.ScrollState,
     serversList: androidx.compose.foundation.lazy.LazyListState,
     statsScroll: androidx.compose.foundation.ScrollState,
     settingsScroll: androidx.compose.foundation.ScrollState,
@@ -581,7 +587,18 @@ private fun TabContent(
             // 1.0.1.9 (Portal): the home-interface choice now lives in
             // Settings — the connect page shows the chosen interface.
             Box(Modifier.weight(1f)) {
-                if (homeDesign == HOME_DESIGN_PORTAL) {
+                // 1.0.24 (Peak): the default home is Peak now.
+                if (homeDesign == HOME_DESIGN_PEAK) {
+                    PeakHomeScreen(
+                        vm = vm,
+                        connection = connection,
+                        profiles = profiles,
+                        selectedId = selectedId,
+                        onConnectRequest = onConnectRequest,
+                        onGoToServers = onGoToServers,
+                        scrollState = peakScroll,
+                    )
+                } else if (homeDesign == HOME_DESIGN_PORTAL) {
                     PortalHomeScreen(
                         vm = vm,
                         connection = connection,
