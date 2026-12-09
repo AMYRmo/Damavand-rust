@@ -2,6 +2,7 @@ package com.amyrmo.damavand.lite.ui.screens.editors
 
 import androidx.compose.runtime.Composable
 import com.amyrmo.damavand.lite.R
+import com.amyrmo.damavand.lite.XrayConfig
 
 /**
  * Shadowsocks editor (1.0.5, PattNG's ServerShadowsocksActivity):
@@ -23,10 +24,16 @@ internal fun SsEditor(ctx: EditorCtx) {
         value = f("password"),
         onValueChange = { setF("password", it) }
     )
-    ManualField(
+    // 1.0.28 (audit #275): a dropdown of exactly the methods the
+    // rust core accepts — free text used to save values (aes-256-cfb,
+    // rc4-md5, "none", typos) that can never connect. A stored value
+    // outside the set still shows as-is until the user picks one;
+    // coreRejectReason already refuses such a member at build time.
+    ManualCycleRow(
         labelRes = R.string.manual_method,
-        value = f("method").ifEmpty { "aes-256-gcm" },
-        onValueChange = { setF("method", it) }
+        options = XrayConfig.SS_METHODS.toList(),
+        selected = f("method").ifEmpty { "aes-256-gcm" },
+        onSelect = { setF("method", it) }
     )
     ManualSection(
         titleRes = R.string.manual_section_transport,
