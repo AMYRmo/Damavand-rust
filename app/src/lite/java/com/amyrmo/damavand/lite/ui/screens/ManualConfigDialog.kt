@@ -675,6 +675,16 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
             try { JSONObject(headersJson) } catch (_: Exception) { return null }
         }
     }
+    // 1.0.28 (audit-1027): values the emitter used to drop silently —
+    // reject at save (the dialog shows its error state).
+    if (proto == "vless" && !XrayConfig.isValidVlessEncryption(f["encryption"].orEmpty())) return null
+    val xhttpNet = f["net"].orEmpty()
+    if ((xhttpNet == "xhttp" || xhttpNet == "splithttp") && !XrayConfig.isValidXhttpExtra(f["extra"].orEmpty())) return null
+    if (proto == "wg") {
+        if (!XrayConfig.isValidWgReserved(f["reserved"].orEmpty())) return null
+        if (!XrayConfig.isValidWgMtu(f["mtu"].orEmpty())) return null
+    }
+    if (proto == "masque" && !XrayConfig.isValidMasqueHeaders(f["headers"].orEmpty())) return null
     // 1.0.20 (audit): Hysteria2 bandwidth / hopping used to be
     // silently dropped when unparseable (a bare number, "abc",
     // a reversed range) — the user thought the value was saved.
