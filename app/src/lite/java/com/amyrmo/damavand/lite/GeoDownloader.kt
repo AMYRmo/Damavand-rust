@@ -785,9 +785,13 @@ class GeoDownloader(private val context: Context) {
             try {
                 val checksum = downloadFrom(url, tmp, shaUrl, cancelToken, onProgress)
                 if (checksum != null) {
-                    // Checksum-verified: install it now.
-                    weakFallback?.let { runCatching { it.delete() } }
+                    // Checksum-verified: install it first — the weak
+                    // fallback is deleted only after the verified
+                    // copy is in place (audit-1027: deleting it
+                    // before copyTo left nothing usable when the
+                    // install failed).
                     tmp.copyTo(out, overwrite = true)
+                    weakFallback?.let { runCatching { it.delete() } }
                     return checksum
                 }
                 // Weak (protobuf-only) verification: keep as fallback
