@@ -1628,10 +1628,16 @@ private fun CycleRow(
 ) {
     // 1.0.2: opens a dropdown (was tap-to-cycle) — the values are
     // Latin codes, so they render left-to-right.
+    // Audit-1027: a stored value off the preset list had no selected
+    // option in the menu — include the current value, as IntervalRow
+    // already does (numeric options sort numerically; named options
+    // keep their order and the current value lands last).
+    val allOptions = (options + current).distinct()
+        .sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }
     DropdownRow(
         title = stringResource(titleRes),
         desc = stringResource(descRes),
-        options = options.map { it to it },
+        options = allOptions.map { it to it },
         current = current,
         onSelect = onSelect,
         valueLtr = true,
@@ -1845,6 +1851,18 @@ private fun HotspotShareCard(info: HotspotShare.Info?, onRefresh: () -> Unit) {
                     fontFamily = Vazirmatn,
                 )
             }
+            // Audit-1027 (#270): the SOCKS/HTTP inbounds live only
+            // inside the per-connect core config — with the tunnel
+            // down the address would refuse connections, so say to
+            // connect first instead of advertising it.
+            !info.connected -> {
+                Text(
+                    text = stringResource(R.string.hotspot_connect_first),
+                    fontSize = 14.sp,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn,
+                )
+            }
             info.address == null -> {
                 Text(
                     text = stringResource(R.string.hotspot_no_address),
@@ -1912,14 +1930,17 @@ private fun HotspotShareCard(info: HotspotShare.Info?, onRefresh: () -> Unit) {
                         )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = onRefresh) {
-                    Text(
-                        text = stringResource(R.string.hotspot_refresh),
-                        fontFamily = Vazirmatn,
-                    )
-                }
             }
+        }
+        // Audit-1027: the "no address" state tells the user to press
+        // Refresh, but the button only lived in the address branch —
+        // render it after every branch instead.
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onRefresh) {
+            Text(
+                text = stringResource(R.string.hotspot_refresh),
+                fontFamily = Vazirmatn,
+            )
         }
     }
 }
