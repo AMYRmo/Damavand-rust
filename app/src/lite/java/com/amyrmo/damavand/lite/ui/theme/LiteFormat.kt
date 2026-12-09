@@ -48,15 +48,13 @@ object LiteFormat {
         return toPersian(s)
     }
 
-    /** Bytes/sec → "۱۲٫۴ مگابیت" (Mbps) or "۱٫۲ گیگابیت" (≥ 1000 Mbps). */
+    /** Bytes/sec → "۱۲٫۴ مگابیت" (Mbps) or "۱٫۲ گیگابیت" (≥ 1000 Mbps).
+     *  1.0.28 (audit-1027 #266): delegates to [formatRate] so the two
+     *  homes cannot drift again — Summit's StatsRow reads formatRate
+     *  directly; StatsScreen still uses this single-string form. */
     fun formatSpeed(bytesPerSec: Long): String {
-        val mbps = bytesPerSec * 8.0 / 1_000_000.0
-        if (!persianDigits) {
-            return if (mbps >= 1000) "${oneDecimal(mbps / 1000)} Gbps"
-            else "${oneDecimal(mbps)} Mbps"
-        }
-        return if (mbps >= 1000) "${oneDecimal(mbps / 1000)} گیگابیت"
-        else "${oneDecimal(mbps)} مگابیت"
+        val (value, unit) = formatRate(bytesPerSec)
+        return "${toPersian(value)} $unit"
     }
 
     /** Bytes → "۳۲۴ کیلوبایت" (< 1 MB), "۱۸٫۲ مگابایت" or "۱٫۲ گیگابایت" (≥ 1024 MB).
@@ -145,8 +143,11 @@ object LiteFormat {
         // 1.0.26: under 1 Mbps show KB/s — a slow-but-flowing tunnel
         // (tens of KB/s on DPI-throttled paths) used to round to
         // "0 Mbps" and read as dead. Mbps/Gbps above 1 Mbps unchanged.
+        // 1.0.28 (audit-1027 one-liner): bytesPerSec <= 0 is not a
+        // slow tunnel, it is no traffic — the Mbps tier ("0 مگابیت"),
+        // not "0 کیلوبایت/ثانیه".
         val mbps = bytesPerSec * 8.0 / 1_000_000.0
-        if (mbps < 1.0) {
+        if (bytesPerSec > 0 && mbps < 1.0) {
             val kbs = bytesPerSec / 1024.0
             val rounded = kotlin.math.round(kbs * 10) / 10.0
             val value = if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString()
