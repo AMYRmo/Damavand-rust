@@ -145,7 +145,7 @@ object AutoSelect {
             // be activated by the NEXT connect (wrong members/initial
             // tag) when prepare() failed before running.
             pending = null
-            seenEventKeys = emptySet()
+            seenEventCounts = emptyMap()
         }
     }
 
@@ -197,29 +197,38 @@ object AutoSelect {
         // log. Report them once, then dedup by identity below.
         val previousEvents = previous?.events.orEmpty()
         if (previous == null) {
-            seenEventKeys = status.events.mapIndexed { i, e -> "${e.key}#$i" }.toSet()
+            seenEventCounts = status.events.groupingBy { it.key }.eachCount()
             return status.events
         }
         if (previousEvents.isEmpty()) {
-            seenEventKeys = status.events.mapIndexed { i, e -> "${e.key}#$i" }.toSet()
+            seenEventCounts = status.events.groupingBy { it.key }.eachCount()
             return emptyList()
         }
-        // 1.0.20: dedup by event identity, not by max atMs — two
-        // switches in the same wall-clock millisecond (startup pick
-        // + immediate failover, pin + failover) used to lose the
-        // second one, and a clock moving backwards lost events too.
-        // The list index rides with the key, so two genuine
-        // switches with the same endpoints in the same millisecond
-        // no longer collapse into one.
-        val fresh = status.events.filterIndexed { i, e -> "${e.key}#$i" !in seenEventKeys }
-        seenEventKeys = status.events.mapIndexed { i, e -> "${e.key}#$i" }.toSet()
+        // 1.0.25 (failover-storm log spam): the core keeps only the last
+        // 16 events, so the old index-keyed dedup ("key#index") re-reported
+        // the whole window on every new event — the index of every surviving
+        // event shifts when the oldest drains out, so one genuine switch
+        // arrived as ~16 log lines and the notification/pick bookkeeping
+        // re-ran each time. Count occurrences per key instead: an event is
+        // fresh only when this poll holds more copies of its key than the
+        // last poll did. That keeps the 1.0.20 property (two genuine
+        // switches with the same endpoints in the same millisecond both
+        // report, as count 2 > seen 1) without re-reporting history.
+        val running = mutableMapOf<String, Int>()
+        val fresh = status.events.filter { e ->
+            val n = (running[e.key] ?: 0) + 1
+            running[e.key] = n
+            n > (seenEventCounts[e.key] ?: 0)
+        }
+        seenEventCounts = status.events.groupingBy { it.key }.eachCount()
         return fresh
     }
 
-    // 1.0.20: the set of switch events already reported, keyed by
-    // identity (atMs + from + to + reason) — see poll().
+    // 1.0.20: the set of switch events already reported, counted by
+    // identity (atMs + from + to + reason) — see poll(). 1.0.25: counts,
+    // not an index-keyed set, so a shifting event window never re-reports.
     @Volatile
-    private var seenEventKeys: Set<String> = emptySet()
+    private var seenEventCounts: Map<String, Int> = emptyMap()
 
     /** Pin every new connection onto one member; "" returns to automatic selection. */
     fun pin(memberTag: String): Boolean {
