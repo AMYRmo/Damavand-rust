@@ -1547,7 +1547,9 @@ class ProfileRepository(private val context: Context) {
         val perSub: Map<String, FetchResult>,
     )
 
-    /** Re-fetch every stored subscription (that has auto-update on) and merge (dedupe by link). */
+    /** Re-fetch every stored subscription that has auto-update on and merge (dedupe by link).
+     * Background semantics: a manual "update all" must use [refreshAllDetailed] with
+     * manual = true instead, so subscriptions with auto-update off are not skipped. */
     fun refreshAll(): Int = refreshAllDetailed().added
 
     /**
@@ -1556,13 +1558,17 @@ class ProfileRepository(private val context: Context) {
      * only subscriptions whose interval has elapsed are refreshed —
      * the background worker's path; a manual "update all" passes
      * false. [globalHours] is the global update interval (Settings).
+     * Manual vs background: [manual] = true ignores the per-sub
+     * auto-update flag (a manual tap means "update them all"); false
+     * keeps it, so background/due refreshes only touch auto-update
+     * subscriptions. Groups are excluded either way.
      */
-    fun refreshAllDetailed(onlyDue: Boolean = false, globalHours: Int = 12): RefreshAllResult {
+    fun refreshAllDetailed(onlyDue: Boolean = false, globalHours: Int = 12, manual: Boolean = false): RefreshAllResult {
         // Fetch everything first (network, OUTSIDE the lock), then
         // merge once under the lock (3.1.1).
         val now = System.currentTimeMillis()
         val subs = loadSubscriptions()
-            .filter { it.autoUpdate && !it.isGroup }
+            .filter { (manual || it.autoUpdate) && !it.isGroup }
             .filter { !onlyDue || SubscriptionSchedule.isDue(it, globalHours, now) }
         val fetched = subs.map { it to fetchSubscription(it) }
         // Audit (#3): the fresh link set of EVERY subscription, so a
@@ -1694,8 +1700,10 @@ class ProfileRepository(private val context: Context) {
     fun updateDueSubscriptions(globalHours: Int): Int =
         refreshAllDetailed(onlyDue = true, globalHours = globalHours).added
 
-    /** Refresh every auto-update subscription (1.0.9, ZedSecure
+    /** Refresh every subscription (1.0.9, ZedSecure
      * `updateAllSubscriptions`) — the manual "update all" path.
-     * Returns the number of profiles newly added. */
-    fun updateAllSubscriptions(): Int = refreshAllDetailed().added
+     * A manual tap refreshes every subscription, including ones
+     * with auto-update off; only the background/due path honours
+     * the auto-update flag. Returns the number of profiles newly added. */
+    fun updateAllSubscriptions(): Int = refreshAllDetailed(manual = true).added
 }
