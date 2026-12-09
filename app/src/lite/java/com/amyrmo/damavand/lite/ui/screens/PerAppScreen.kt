@@ -318,9 +318,11 @@ fun PerAppScreen(vm: LiteViewModel, onBack: () -> Unit) {
             }
         }
         // 1.0.20 (audit UI): the bulk actions above touch only the
-        // visible (filtered) apps — say so while a search is typed,
-        // so "Select all" is never mistaken for "select everything".
-        if (query.trim().isNotEmpty()) {
+        // visible (filtered) apps — say so whenever the visible list
+        // is a subset, so "Select all" is never mistaken for "select
+        // everything". Audit-1027: a search was the only trigger
+        // before; hidden system apps were silently skipped too.
+        if (filtered.size < (apps?.size ?: 0)) {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = stringResource(R.string.perapp_bulk_filtered),
