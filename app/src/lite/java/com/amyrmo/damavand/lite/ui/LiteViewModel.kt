@@ -367,6 +367,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             httpPort = if (httpOn && port + 1 in 1..65535) port + 1 else null,
             address = addr,
             devices = HotspotShare.devices(addr?.iface),
+            // 1.0.28 (audit #270): the SOCKS/HTTP inbounds exist only
+            // inside the per-connect core config — the card must not
+            // advertise the proxy address while the tunnel is down.
+            connected = _connection.value.state == ConnState.CONNECTED,
         )
     }
 
@@ -1092,6 +1096,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                         lastConnectAt == attemptAt &&
                         System.currentTimeMillis() - lastStatusBroadcastMs > 30_000
                     ) {
+                        // 1.0.28 (audit-1027 #262): ERROR must be
+                        // truthful — stop the attempt first, or a
+                        // retry hits the service's connectInFlight
+                        // refusal while the first attempt still runs.
+                        disconnect()
                         setConnectionError(strings.getString(R.string.conn_service_start_failed))
                     }
                 }
@@ -1106,6 +1115,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     if (_connection.value.state == ConnState.CONNECTING &&
                         lastConnectAt == attemptAt
                     ) {
+                        // 1.0.28 (audit-1027 #262): stop the attempt
+                        // first, so ERROR is truthful (see 30 s
+                        // watchdog above).
+                        disconnect()
                         setConnectionError(strings.getString(R.string.conn_service_start_failed))
                     }
                 }
@@ -1124,7 +1137,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // Tasker connect while already connected silently switched
         // servers via the service's stop-and-start. Already
         // connected means there is nothing to connect to.
-        if (_connection.value.state == ConnState.CONNECTED) {
+        // 1.0.28 (audit-1027): the ViewModel state is stale right
+        // after a cold start — also read the service's own flag,
+        // or a fast tap tears down a live tunnel.
+        if (_connection.value.state == ConnState.CONNECTED || LiteVpnService.tunnelConnected) {
             AppLog.w("LiteViewModel", "connect ignored: already connected")
             return
         }
@@ -1382,6 +1398,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 selectAuto(autoId)
                 startService(
                     listOf(aetherOnly[0].link),
+                    // 1.0.28 (audit-1027): keep the Auto identity
+                    // like StartIntent does — without it the lone
+                    // member connected as a manual pick.
+                    autoSelect = true,
+                    autoId = autoId,
                     aether = true,
                     profileId = aetherOnly[0].id,
                     displayName = strings.getString(R.string.auto_card_title, groupLabel(groupKey)),
@@ -1793,7 +1814,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             // 1.0.7 (U-8): the tunnel must be down BEFORE the delete —
             // disconnect() is async, and deleting first left the live
             // selection deleted while the tunnel still ran on it.
-            if (isActive) disconnectAndWait()
+            // 1.0.28 (audit-1027 #261): mirror restartService() — a
+            // stop that never acks while the tunnel is still up
+            // refuses the delete instead of deleting under it.
+            if (isActive && !disconnectAndWait() && LiteVpnService.tunnelRunning) {
+                setConnectionError(strings.getString(R.string.conn_service_start_failed))
+                return@launch
+            }
             withContext(Dispatchers.IO) {
                 ids.forEach { repo.deleteProfile(it) }
                 repo.loadChains().forEach { repo.deleteChain(it.id) }
@@ -2307,6 +2334,15 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshAllSubscriptions() {
+        // 1.0.28 (audit-1027 #272): the single-flight guard was
+        // one-directional — updateSubscription refuses while a
+        // refresh-all runs, but a refresh-all racing a single
+        // refresh let the older fetch win. Refuse while any
+        // single refresh is running.
+        if (_updatingSubs.value.isNotEmpty()) {
+            AppLog.w("LiteViewModel", "refreshAllSubscriptions deferred: single refresh running")
+            return
+        }
         if (!refreshAllRunning.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2490,6 +2526,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // 1.0.20 (audit): the due-check loop ran refreshAllDetailed
         // with no coordination against a manual refresh-all — share
         // its single-flight guard instead of racing it.
+        // 1.0.28 (audit-1027 #272): like refreshAllSubscriptions —
+        // refuse while a single refresh is running.
+        if (_updatingSubs.value.isNotEmpty()) return
         if (!refreshAllRunning.compareAndSet(false, true)) return
         try {
             runCatching {
@@ -2615,7 +2654,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // 1.0.7 (U-8): same wait as the profile deletes — the
             // tunnel must be down before its subscription goes.
-            if (isActive && selectedIsGone) disconnectAndWait()
+            // 1.0.28 (audit-1027 #261): mirror restartService() —
+            // refuse when the stop never acks and the tunnel is
+            // still up.
+            if (isActive && selectedIsGone && !disconnectAndWait() && LiteVpnService.tunnelRunning) {
+                setConnectionError(strings.getString(R.string.conn_service_start_failed))
+                return@launch
+            }
             withContext(Dispatchers.IO) {
                 repo.removeSubscription(id)
                 withContext(Dispatchers.Main) {
@@ -2630,9 +2675,20 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     // pruned by refreshChains; a dangling chain (or
                     // Auto entry) left over is cleared, not
                     // re-pointed at the first profile (1.0.20 audit).
-                    val chainGone = _selectedId.value?.startsWith("chain:") == true &&
-                        selectedChain == null
-                    if (selectedIsGone || chainGone) {
+                    // 1.0.28 (audit-1027): "gone" is computed from
+                    // the post-prune lists — the pre-delete
+                    // selectedIsGone cleared a chain selection when
+                    // ANY member belonged to the deleted sub, even
+                    // when the chain survived the prune.
+                    val selAfter = _selectedId.value
+                    val goneAfterPrune = when {
+                        selAfter == null -> false
+                        AutoSelectIds.isAuto(selAfter) ->
+                            runCatching { AutoSelectIds.groupKeyOf(selAfter) }.getOrNull() == id
+                        selAfter.startsWith("chain:") -> selectedChain == null
+                        else -> _profiles.value.none { it.id == selAfter }
+                    }
+                    if (goneAfterPrune) {
                         clearSelection()
                     }
                 }
@@ -2682,7 +2738,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // 1.0.7 (U-8): wait for the tunnel to actually stop before
             // deleting the profile it runs on.
-            if (isActive && _selectedId.value in ids) disconnectAndWait()
+            // 1.0.28 (audit-1027 #261): mirror restartService() —
+            // refuse when the stop never acks and the tunnel is
+            // still up.
+            if (isActive && _selectedId.value in ids && !disconnectAndWait() && LiteVpnService.tunnelRunning) {
+                setConnectionError(strings.getString(R.string.conn_service_start_failed))
+                return@launch
+            }
             withContext(Dispatchers.IO) {
                 ids.forEach { repo.deleteProfile(it) }
                 withContext(Dispatchers.Main) {
@@ -3049,6 +3111,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     // pre-import usage until restart.
                     refreshUsage()
                     runCatching { _selectedId.value = settings.selectedProfileIdNow() }
+                    // 1.0.28 (audit-1027 #273): a restored selection
+                    // naming a profile/chain/subscription the bundle
+                    // did not hold is dangling — clear it instead of
+                    // leaving a selection that matches nothing.
+                    validateSelectionAfterRefresh()
                 }
                 onResult(ok)
             }
