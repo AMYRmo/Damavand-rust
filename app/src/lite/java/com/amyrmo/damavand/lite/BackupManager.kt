@@ -340,6 +340,9 @@ object BackupManager {
     private fun validateDataSections(bundle: JSONObject) {
         fun bad(section: String): Nothing =
             throw IllegalArgumentException("backup section $section is malformed")
+        // 1.0.28 (audit-1027): duplicate profile ids — reject, so
+        // one profile cannot hide another after restore.
+        val seenProfileIds = mutableSetOf<String>()
         for (key in listOf("profiles", "chains", "subscriptions", "deleted_links")) {
             val v = bundle.opt(key)
             if (v != null && v !== JSONObject.NULL && v !is JSONArray) bad(key)
@@ -348,7 +351,8 @@ object BackupManager {
                     val el = v.get(i)
                     when (key) {
                         "profiles" -> if (el !is JSONObject ||
-                            el.optString("id").isEmpty() || el.optString("link").isEmpty()
+                            el.optString("id").isEmpty() || el.optString("link").isEmpty() ||
+                            !seenProfileIds.add(el.optString("id"))
                         ) bad(key)
                         "chains" -> if (el !is JSONObject ||
                             el.optString("id").isEmpty() || el.optJSONArray("memberIds") == null
@@ -432,6 +436,12 @@ object BackupManager {
             // written, instead of staging verbatim and wiping data
             // on the next load.
             validateDataSections(bundle)
+            // 1.0.28 (audit-1027 #273): a restored selection naming
+            // a profile/chain/subscription the bundle does not hold
+            // is dangling — drop it (and stale auto_last_pick
+            // entries) before the settings are applied, instead of
+            // leaving a selection that matches nothing.
+            if (settings != null) dropDanglingSelection(settings, bundle)
             val filesDir = context.filesDir
             // Audit (#13, #14): settings are applied FIRST, before
             // any data file is swapped. A failing setter used to flip
@@ -581,6 +591,58 @@ object BackupManager {
             }
         }
         return ok
+    }
+
+    /**
+     * 1.0.28 (audit-1027 #273): drop a selected_profile_id (and
+     * auto_last_pick entries) naming ids absent from the bundle's
+     * own profiles/chains/subscriptions, so a restore can never
+     * leave a dangling selection. A plain id is checked against
+     * the profiles, a chain: id against the chains, an auto: id
+     * against the subscriptions (id or pre-1.0.11 URL key);
+     * auto:all / auto:manual need no subscription. auto_last_pick
+     * maps auto ids to profile ids — entries whose picked profile
+     * is absent are dropped.
+     */
+    private fun dropDanglingSelection(settings: JSONObject, bundle: JSONObject) {
+        fun idsOf(key: String, field: String): Set<String> {
+            val arr = bundle.optJSONArray(key) ?: return emptySet()
+            return (0 until arr.length()).mapNotNull {
+                arr.optJSONObject(it)?.optString(field)?.takeIf { s -> s.isNotEmpty() }
+            }.toSet()
+        }
+        val profileIds = idsOf("profiles", "id")
+        val chainIds = idsOf("chains", "id")
+        val subKeys = idsOf("subscriptions", "id") + idsOf("subscriptions", "url")
+        val sel = settings.optString("selected_profile_id").takeIf { it.isNotEmpty() }
+        if (sel != null) {
+            val keep = when {
+                AutoSelectIds.isAuto(sel) -> {
+                    val groupKey = runCatching { AutoSelectIds.groupKeyOf(sel) }.getOrNull()
+                    groupKey == "__all__" || groupKey == "" || (groupKey != null && groupKey in subKeys)
+                }
+                sel.startsWith("chain:") -> sel.removePrefix("chain:") in chainIds
+                else -> sel in profileIds
+            }
+            if (!keep) settings.remove("selected_profile_id")
+        }
+        val picksObj = when (val picks = settings.opt("auto_last_pick")) {
+            is JSONObject -> picks
+            is String -> runCatching { JSONObject(picks) }.getOrNull()
+            else -> null
+        }
+        if (picksObj != null) {
+            val keys = picksObj.keys()
+            val drop = mutableListOf<String>()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (picksObj.optString(k) !in profileIds) drop += k
+            }
+            drop.forEach { picksObj.remove(it) }
+            // A string-held map was parsed into a fresh object —
+            // write the filtered copy back.
+            settings.put("auto_last_pick", picksObj)
+        }
     }
 
     /**
