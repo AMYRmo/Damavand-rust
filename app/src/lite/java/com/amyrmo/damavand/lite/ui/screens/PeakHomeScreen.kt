@@ -170,6 +170,7 @@ fun PeakHomeScreen(
         Spacer(Modifier.height(12.dp))
         PeakServerCard(
             profile = profile,
+            connected = connection.state == ConnState.CONNECTED,
             selectedAutoId = selectedAutoId,
             autoLiveProfile = autoLive?.selectedProfileId?.let { id ->
                 profiles.firstOrNull { it.id == id }
@@ -388,10 +389,17 @@ private fun PeakMountain(
         Canvas(modifier = Modifier.fillMaxSize()) {
             // The mock's viewBox is 320×235 and the button keeps that
             // aspect ratio, so one uniform scale maps SVG → canvas.
+            // 1.0.26: the pivot MUST be the origin — the default
+            // (canvas centre) pushed the whole mountain off-screen,
+            // so the card rendered as an empty slab (1.0.24/1.0.25).
             val s = size.width / 320f
-            scale(s, s) {
-                drawPath(peakSilhouette, Color(0xFF1C2129))
-                drawPath(peakSlopeShade, Color(0xFF39424F))
+            scale(s, s, pivot = Offset.Zero) {
+                // 1.0.26: the mock's near-black fills are invisible
+                // on the dark card (surface ≈ the silhouette), so
+                // the mountain reads through the theme greys: a
+                // mid-grey body, a lighter lit slope, white snowcap.
+                drawPath(peakSilhouette, LiteColors.textMuted)
+                drawPath(peakSlopeShade, LiteColors.textSecondary)
                 drawPath(peakSnowcap, Color(0xFFE8EDF2))
                 drawPath(peakRedRidge, LiteColors.accent.copy(alpha = 0.92f))
                 // Contour: dash trick — phase = len × (1 − progress)
@@ -400,7 +408,7 @@ private fun PeakMountain(
                     val len = peakContourLength
                     drawPath(
                         path = peakContour,
-                        color = Color(0xFF525C6B),
+                        color = LiteColors.textSecondary,
                         style = Stroke(
                             width = 1.6f,
                             pathEffect = PathEffect.dashPathEffect(
@@ -633,6 +641,7 @@ private fun PeakStatDivider() {
 @Composable
 private fun PeakServerCard(
     profile: Profile?,
+    connected: Boolean,
     selectedAutoId: String?,
     autoLiveProfile: Profile?,
     groupLabel: String?,
@@ -720,7 +729,13 @@ private fun PeakServerCard(
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                PeakPingText(profile = autoLiveProfile)
+                // 1.0.26: while the tunnel is up the card shows the
+                // connection state, not the member's last ping result
+                // — a failed probe (DPI resets probes while traffic
+                // flows) must never read as a failed server next to
+                // the Auto card's "Connected".
+                if (connected) PeakConnectedText()
+                else PeakPingText(profile = autoLiveProfile)
             }
         } else if (profile != null) {
             Row(
@@ -750,10 +765,27 @@ private fun PeakServerCard(
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                PeakPingText(profile = profile)
+                // 1.0.26: same rule as the Auto branch above — while
+                // connected, the live state wins over a stale ping.
+                if (connected) PeakConnectedText()
+                else PeakPingText(profile = profile)
             }
         }
     }
+}
+
+/** "Connected" in green — the server card's right side while the
+ *  tunnel is up (1.0.26). */
+@Composable
+private fun PeakConnectedText() {
+    Text(
+        text = stringResource(R.string.status_connected),
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.Bold,
+        color = LiteColors.green,
+        fontFamily = Vazirmatn,
+        maxLines = 1
+    )
 }
 
 /** Ping text, same colour rule as Summit's PingChip (1.0.7 U-14). */

@@ -142,7 +142,18 @@ object LiteFormat {
      *  The value is raw Latin digits — the caller converts via
      *  [toPersian] (the Portal FlowMeter does). */
     fun formatRate(bytesPerSec: Long): Pair<String, String> {
+        // 1.0.26: under 1 Mbps show KB/s — a slow-but-flowing tunnel
+        // (tens of KB/s on DPI-throttled paths) used to round to
+        // "0 Mbps" and read as dead. Mbps/Gbps above 1 Mbps unchanged.
         val mbps = bytesPerSec * 8.0 / 1_000_000.0
+        if (mbps < 1.0) {
+            val kbs = bytesPerSec / 1024.0
+            val rounded = kotlin.math.round(kbs * 10) / 10.0
+            val value = if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString()
+            else String.format(java.util.Locale.US, "%.1f", rounded)
+            val unit = if (persianDigits) "کیلوبایت/ثانیه" else "KB/s"
+            return value to unit
+        }
         val raw = if (mbps >= 1000) mbps / 1000 else mbps
         // 1.0.7 (U-20): round, not truncate (same fix as oneDecimal).
         val rounded = kotlin.math.round(raw * 10) / 10.0

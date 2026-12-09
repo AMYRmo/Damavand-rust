@@ -483,7 +483,10 @@ class LiteVpnService : VpnService() {
 
     /** Bytes/sec → "12.4 Mbps" / "1.2 Gbps" (Latin digits, like the main app). */
     private fun formatRateLatin(bytesPerSec: Long): String {
+        // 1.0.26: same KB/s rule as LiteFormat.formatRate — a slow
+        // tunnel must not read "0.0 Mbps" in the notification.
         val mbps = bytesPerSec * 8.0 / 1_000_000.0
+        if (mbps < 1.0) return "%.1f KB/s".format(bytesPerSec / 1024.0)
         return if (mbps >= 1000) "%.1f Gbps".format(mbps / 1000)
         else "%.1f Mbps".format(mbps)
     }
