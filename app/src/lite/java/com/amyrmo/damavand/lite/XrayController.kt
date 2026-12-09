@@ -11,7 +11,7 @@ import org.xrayrust.mobile.XrayTunInterface
 import java.io.File
 
 /**
- * Thin wrapper over DMcore (dmcore-mobile-0.10.1-dmcore.1.aar): start/stop
+ * Thin wrapper over DMcore (dmcore-mobile-0.10.1-dmcore.2.aar): start/stop
  * one Xray core. Replaces the Go libv2ray controller (1.0.12 and older).
  *
  * Differences from the Go controller that callers should know:
