@@ -5,7 +5,7 @@
 # an unverified binary. CI runs this; local builds can run it too.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-AAR_VERSION="0.10.1-dmcore.1"
+AAR_VERSION="0.10.1-dmcore.2"
 AAR_NAME="dmcore-mobile-${AAR_VERSION}.aar"
 OUT="$ROOT/app/libs/$AAR_NAME"
 BASE="https://github.com/AMYRmo/DMcore/releases/download/dmcore-v${AAR_VERSION}"
