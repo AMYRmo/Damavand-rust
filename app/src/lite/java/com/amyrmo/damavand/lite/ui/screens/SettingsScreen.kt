@@ -41,6 +41,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +64,7 @@ import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.AutoSelect
 import com.amyrmo.damavand.lite.BuildConfig
 import com.amyrmo.damavand.lite.GeoDownloader
+import com.amyrmo.damavand.lite.HotspotShare
 import com.amyrmo.damavand.lite.HOME_DESIGN_DAMAVAND
 import com.amyrmo.damavand.lite.HOME_DESIGN_PORTAL
 import com.amyrmo.damavand.lite.LiteTileService
@@ -74,6 +76,9 @@ import com.amyrmo.damavand.lite.ui.theme.AccentPalettes
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.LiteFormat
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Settings tab (spec §7; 3.1.0 PattNG): connection settings, the
@@ -117,6 +122,10 @@ fun SettingsScreen(
     val socksPass by vm.socksPass.collectAsState(initial = "")
     val socksUdp by vm.socksUdp.collectAsState(initial = true)
     val socksShareLan by vm.socksShareLan.collectAsState(initial = false)
+    // 1.0.23 (hotspot sharing): refresh the LAN address + devices
+    // whenever the share toggle changes (and once on first open).
+    val hotspotInfo by vm.hotspotInfo.collectAsState(initial = null)
+    LaunchedEffect(socksShareLan) { vm.refreshHotspot() }
     val socksDynamicPort by vm.socksDynamicPort.collectAsState(initial = false)
     val mtu by vm.mtu.collectAsState(initial = "1500")
     val ifaceAddr by vm.ifaceAddr.collectAsState(initial = "10.8.0.2")
@@ -153,6 +162,11 @@ fun SettingsScreen(
     val autoSweepMinutes by vm.autoSweepMinutes.collectAsState(initial = "10")
     val autoSwitchMargin by vm.autoSwitchMargin.collectAsState(initial = "30")
     val autoRetry by vm.autoRetry.collectAsState(initial = true)
+    // 1.0.23 (speed-drop switch).
+    val autoSpeedDrop by vm.autoSpeedDrop.collectAsState(initial = true)
+    val autoSpeedDropKbps by vm.autoSpeedDropKbps.collectAsState(initial = "100")
+    val autoSpeedDropSeconds by vm.autoSpeedDropSeconds.collectAsState(initial = "10")
+    val speedDropLastSwitch by vm.speedDropLastSwitch.collectAsState(initial = null)
     val autoStartBoot by vm.autoStartBoot.collectAsState(initial = false)
     val subAutoTest by vm.subAutoTest.collectAsState(initial = true)
     val subAutoSort by vm.subAutoSort.collectAsState(initial = false)
@@ -270,6 +284,41 @@ fun SettingsScreen(
                 checked = autoRetry,
                 onCheckedChange = { vm.setAutoRetry(it) }
             )
+            // 1.0.23 (speed-drop switch): when the live speed stays
+            // low, Auto silently pins the best healthy server.
+            GroupDivider()
+            SwitchRow(
+                titleRes = R.string.auto_speed_drop_title,
+                descRes = R.string.auto_speed_drop_desc,
+                checked = autoSpeedDrop,
+                onCheckedChange = { vm.setAutoSpeedDrop(it) }
+            )
+            GroupDivider()
+            CycleRow(
+                titleRes = R.string.auto_speed_drop_kbps_title,
+                descRes = R.string.auto_speed_drop_kbps_desc,
+                options = listOf("50", "100", "250", "500"),
+                current = autoSpeedDropKbps,
+                onSelect = { vm.setAutoSpeedDropKbps(it) }
+            )
+            GroupDivider()
+            CycleRow(
+                titleRes = R.string.auto_speed_drop_seconds_title,
+                descRes = R.string.auto_speed_drop_seconds_desc,
+                options = listOf("5", "10", "20", "30"),
+                current = autoSpeedDropSeconds,
+                onSelect = { vm.setAutoSpeedDropSeconds(it) }
+            )
+            if (speedDropLastSwitch != null) {
+                GroupDivider()
+                InfoRow(
+                    titleRes = R.string.auto_speed_drop_last_title,
+                    desc = "از " + speedDropLastSwitch!!.from + " به " + speedDropLastSwitch!!.to,
+                    trailing = LiteFormat.toPersian(
+                        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(speedDropLastSwitch!!.atMs)),
+                    ),
+                )
+            }
         }
         Spacer(Modifier.height(24.dp))
 
@@ -483,6 +532,13 @@ fun SettingsScreen(
                 checked = localProxy,
                 onCheckedChange = { vm.setLocalProxy(it) }
             )
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // ---- 1c2. «هات‌اسپات» (1.0.23): VPN sharing over the hotspot —
+        // the laptop uses the phone as a LAN proxy (no root).
+        SettingsGroup(labelRes = R.string.settings_group_hotspot) {
+            HotspotShareCard(info = hotspotInfo, onRefresh = { vm.refreshHotspot() })
         }
         Spacer(Modifier.height(24.dp))
 
@@ -1744,6 +1800,113 @@ private fun AccentPaletteRow(
                             fontFamily = Vazirmatn
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 1.0.23 (hotspot sharing): the LAN proxy address, the laptop setup
+ * steps, and the devices currently on the hotspot.
+ */
+@Composable
+private fun HotspotShareCard(info: HotspotShare.Info?, onRefresh: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        when {
+            info == null -> {
+                Text(
+                    text = stringResource(R.string.hotspot_checking),
+                    fontSize = 14.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn,
+                )
+            }
+            !info.shareLanOn -> {
+                Text(
+                    text = stringResource(R.string.hotspot_share_off_desc),
+                    fontSize = 14.sp,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn,
+                )
+            }
+            info.address == null -> {
+                Text(
+                    text = stringResource(R.string.hotspot_no_address),
+                    fontSize = 14.sp,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn,
+                )
+            }
+            else -> {
+                Text(
+                    text = stringResource(R.string.hotspot_address_title),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn,
+                )
+                Spacer(Modifier.height(6.dp))
+                SelectionContainer {
+                    Column {
+                        Text(
+                            text = "SOCKS  " + info.address.ip + ":" + info.socksPort,
+                            fontSize = 14.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn,
+                        )
+                        Text(
+                            text = if (info.httpPort != null) "HTTP  " + info.address.ip + ":" + info.httpPort
+                            else stringResource(R.string.hotspot_http_off),
+                            fontSize = 14.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.hotspot_steps_desc),
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.hotspot_devices_title),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn,
+                )
+                Spacer(Modifier.height(4.dp))
+                if (info.devices.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.hotspot_no_devices),
+                        fontSize = 12.sp,
+                        color = LiteColors.textSecondary,
+                        fontFamily = Vazirmatn,
+                    )
+                } else {
+                    info.devices.forEach { d ->
+                        Text(
+                            text = d.ip + "  ·  " + d.mac,
+                            fontSize = 13.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onRefresh) {
+                    Text(
+                        text = stringResource(R.string.hotspot_refresh),
+                        fontFamily = Vazirmatn,
+                    )
                 }
             }
         }
