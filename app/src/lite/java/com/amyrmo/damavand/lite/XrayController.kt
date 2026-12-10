@@ -6,6 +6,7 @@ import org.xrayrust.mobile.XrayCore
 import org.xrayrust.mobile.XrayGeodataSearchPolicy
 import org.xrayrust.mobile.XrayOutboundHealthSnapshot
 import org.xrayrust.mobile.XrayOutboundSelectionSnapshot
+import org.xrayrust.mobile.XrayTunStats
 import org.xrayrust.mobile.XrayTunFileDescriptor
 import org.xrayrust.mobile.XrayTunInterface
 import java.io.File
@@ -50,6 +51,16 @@ object XrayController {
     @Volatile
     var lastError: String? = null
         private set
+
+    // Audit-1029 (M18): generation of the core currently running —
+    // bumped on every successful start, so a caller that started a
+    // core (e.g. a keys renewal's exit Xray) can stop it only when
+    // it is still the core it started, never a newer tunnel.
+    @Volatile
+    private var startGeneration = 0L
+
+    /** Generation of the core currently running (0 when none ever started). */
+    val generation: Long get() = startGeneration
 
     // Traffic baseline for readTrafficDelta(): cumulative totals at the
     // last poll, so each call returns the bytes since the previous one.
@@ -140,6 +151,10 @@ object XrayController {
             c.start()
             core = c
             running = true
+            // Audit-1029 (M18): a new generation — the previous
+            // core (if any) was stopped above, so only this one
+            // answers to stopIfGeneration(generation) now.
+            startGeneration++
             lastDown = 0L
             lastUp = 0L
             true
@@ -154,6 +169,19 @@ object XrayController {
 
     @Synchronized
     fun stop() = stopQuietly()
+
+    /**
+     * Audit-1029 (M18): stop the core only when it is still the
+     * generation [gen] — a keys renewal's finally must never stop
+     * a tunnel a connect started after the renewal's exit Xray.
+     * No-op (and false) when another core has since started.
+     */
+    @Synchronized
+    fun stopIfGeneration(gen: Long): Boolean {
+        if (!running || startGeneration != gen) return false
+        stopQuietly()
+        return true
+    }
 
     @Synchronized
     private fun stopQuietly() {
@@ -191,7 +219,10 @@ object XrayController {
         var down = 0L
         var up = 0L
         for (entry in snap.outbounds) {
-            val tag = entry.outboundTag ?: continue
+            // Audit-1029 (m11): an untagged (null) entry is user
+            // traffic with no tag — count it under "untagged"
+            // instead of dropping its bytes from the totals.
+            val tag = entry.outboundTag ?: "untagged"
             if (tag in EXCLUDED_TAGS) continue
             down += entry.downlinkBytes + (entry.activeDownlinkBytes ?: 0L)
             up += entry.uplinkBytes + (entry.activeUplinkBytes ?: 0L)
@@ -203,11 +234,36 @@ object XrayController {
         return d to u
     }
 
-    /** Delay in ms for fetching [url] through the running core, -1 on failure. */
-    @Synchronized
-    fun measureDelay(url: String): Long =
-        runCatching { core?.probeOutboundUrl(url, timeoutMs = 5_000)?.delayMs ?: -1L }
+    /**
+     * Delay in ms for fetching [url] through the running core, -1 on failure.
+     * Audit-1029 (M29): NOT @Synchronized — the probe is a network
+     * call of up to 10 s, and holding the controller monitor across
+     * it stalled the poller's readTrafficDelta() for the whole probe.
+     * Only the core snapshot is taken under the lock; stop() still
+     * cancels in-flight probes via cancelOutboundProbes().
+     */
+    fun measureDelay(url: String): Long {
+        val c = synchronized(this) { core }
+        return runCatching { c?.probeOutboundUrl(url, timeoutMs = 5_000)?.delayMs ?: -1L }
             .getOrDefault(-1L)
+    }
+
+    /**
+     * Audit-1029 (m39): the core's TUN stats, or null when no core
+     * is running — the loop-exit counters in it (tunFdReadLoopExits
+     * / tunFdWriteLoopExits) are how the service notices a dead fd
+     * pump. Null-safe: a core closing under the call returns null.
+     */
+    fun tunStats(): XrayTunStats? {
+        val c = synchronized(this) { core }
+        return runCatching { c?.stats() }.getOrNull()
+    }
+
+    /** Audit-1029 (m39): read + write fd-loop exits of the running core (0 when none). */
+    fun tunFdLoopExits(): Long {
+        val stats = tunStats() ?: return 0L
+        return stats.tunFdReadLoopExits + stats.tunFdWriteLoopExits
+    }
 
     // ---- Auto-select (DMcore): the policy lives inside the core ----
     // DMcore carries the autoselect outbound (the ZedSecure policy,
@@ -253,8 +309,11 @@ object XrayController {
         runCatching { core?.clearOutboundSelectorOverride(groupTag) }
     }
 
-    /** Delay in ms for fetching [url] through one member, -1 on failure. */
-    @Synchronized
+    /**
+     * Delay in ms for fetching [url] through one member, -1 on failure.
+     * Audit-1029 (M29): like measureDelay, no controller monitor
+     * is held across the network probe.
+     */
     fun probeOutbound(url: String, timeoutMs: Long = 5_000, outboundTag: String? = null): Long =
         runCatching { probeOutboundResult(url, timeoutMs, outboundTag)?.delayMs ?: -1L }
             .getOrDefault(-1L)
@@ -266,13 +325,14 @@ object XrayController {
      * failure, and never throws (the old body let native throws
      * propagate despite the doc promising null on failure).
      */
-    @Synchronized
     fun probeOutboundResult(
         url: String,
         timeoutMs: Long = 5_000,
         outboundTag: String? = null,
     ): org.xrayrust.mobile.XrayOutboundProbeResult? {
-        val c = core ?: return null
+        // Audit-1029 (M29): snapshot the core under a short lock,
+        // then probe outside it — see measureDelay.
+        val c = synchronized(this) { core } ?: return null
         return runCatching { c.probeOutboundUrl(url, timeoutMs, outboundTag) }.getOrNull()
     }
 
@@ -281,8 +341,10 @@ object XrayController {
     fun trafficByTag(): Map<String, Pair<Long, Long>> {
         val snap = runCatching { core?.outboundAccountingSnapshot() }.getOrNull()
             ?: return emptyMap()
-        return snap.outbounds.mapNotNull { e ->
-            val tag = e.outboundTag ?: return@mapNotNull null
+        return snap.outbounds.map { e ->
+            // Audit-1029 (m11): see readTrafficDelta — untagged
+            // bytes are user traffic, kept under "untagged".
+            val tag = e.outboundTag ?: "untagged"
             tag to ((e.downlinkBytes + (e.activeDownlinkBytes ?: 0L)) to
                 (e.uplinkBytes + (e.activeUplinkBytes ?: 0L)))
         }.toMap()
@@ -293,7 +355,9 @@ object XrayController {
     fun activeConnectionsByTag(): Map<String, Int> {
         val snap = runCatching { core?.connectionSnapshot() }.getOrNull()
             ?: return emptyMap()
-        return snap.connections.mapNotNull { it.outboundTag }
+        // Audit-1029 (m11): untagged connections count under
+        // "untagged" instead of vanishing from the per-tag counts.
+        return snap.connections.map { it.outboundTag ?: "untagged" }
             .groupingBy { it }.eachCount()
     }
 

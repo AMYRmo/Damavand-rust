@@ -2492,11 +2492,43 @@ object XrayConfig {
         return config to core.through(secondaryPort)
     }
 
+    /**
+     * Audit-1029 (m27): the canonical geosite:/geoip: key of a
+     * pattern, or null when it names no geodata — external
+     * spellings (ext:/ext-domain:/ext-site:/ext-ip:) name the same
+     * lists, so they dedupe against the canonical spelling instead
+     * of charging the list twice against the total cap.
+     */
+    private fun canonicalGeoKey(pattern: String): String? {
+        val lower = pattern.trim().lowercase()
+        if (lower.startsWith("geosite:") || lower.startsWith("geoip:")) return lower
+        val (prefix, rest) = when {
+            lower.startsWith("ext-domain:") -> "ext-domain:" to lower.removePrefix("ext-domain:")
+            lower.startsWith("ext-site:") -> "ext-site:" to lower.removePrefix("ext-site:")
+            lower.startsWith("ext-ip:") -> "ext-ip:" to lower.removePrefix("ext-ip:")
+            lower.startsWith("ext:") -> "ext:" to lower.removePrefix("ext:")
+            else -> return null
+        }
+        val file = rest.substringBefore(':')
+        val code = rest.substringAfter(':', "")
+        if (file.isEmpty() || code.isEmpty()) return null
+        return when (prefix) {
+            "ext-ip:" -> "geoip:$code"
+            // ext: names a geosite list unless the file is a geoip one.
+            "ext:" -> if ("geoip" in file) "geoip:$code" else "geosite:$code"
+            else -> "geosite:$code"
+        }
+    }
+
     /** One custom rule → its Xray routing rule object. */
     private fun customRuleJson(rule: RoutingRule): JsonObject {
-        val pattern = rule.pattern.trim()
-        val isIp = pattern.startsWith("geoip:") ||
-            Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+(/\\d+)?$").matches(pattern)
+        val rawPattern = rule.pattern.trim()
+        // Audit-1029 (m23): an uppercase prefix is a dead rule —
+        // the parser strips only the lowercase spelling — so the
+        // prefix is lowercased at emit time (regexp: keeps its
+        // case, which changes what the regex matches).
+        val pattern = if (rawPattern.startsWith("regexp:")) rawPattern
+        else rawPattern.replaceFirst(Regex("^[^:]+:")) { it.value.lowercase() }
         val tag = when (rule.action) {
             "direct" -> "direct"
             "block" -> "block"
@@ -2504,10 +2536,29 @@ object XrayConfig {
         }
         return buildJsonObject {
             put("type", "field")
-            if (isIp) {
-                putJsonArray("ip") { add(JsonPrimitive(pattern)) }
-            } else {
-                putJsonArray("domain") { add(JsonPrimitive(pattern)) }
+            // Audit-1029 (M22): the prefixes the UI validator
+            // accepts are translated to the fields the core reads —
+            // before this, ip:/port:/source:/domain-keyword:/
+            // domain-suffix: all landed verbatim in the domain
+            // array, where the parser reads them as keyword
+            // matchers for a literal string no hostname contains.
+            when {
+                pattern.startsWith("geoip:") ||
+                    pattern.startsWith("ext-ip:") ||
+                    Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+(/\\d+)?$").matches(pattern) ->
+                    putJsonArray("ip") { add(JsonPrimitive(pattern)) }
+                pattern.startsWith("ip:") ->
+                    putJsonArray("ip") { add(JsonPrimitive(pattern.removePrefix("ip:"))) }
+                pattern.startsWith("port:") ->
+                    put("port", pattern.removePrefix("port:"))
+                pattern.startsWith("source:") ->
+                    putJsonArray("source") { add(JsonPrimitive(pattern.removePrefix("source:"))) }
+                pattern.startsWith("domain-keyword:") ->
+                    putJsonArray("domain") { add(JsonPrimitive("keyword:" + pattern.removePrefix("domain-keyword:"))) }
+                pattern.startsWith("domain-suffix:") ->
+                    putJsonArray("domain") { add(JsonPrimitive("domain:" + pattern.removePrefix("domain-suffix:"))) }
+                else ->
+                    putJsonArray("domain") { add(JsonPrimitive(pattern)) }
             }
             // 1.0.20: "proxy" is a real outbound here (the autoselect
             // group in Auto mode, the single outbound otherwise) — the
@@ -2557,12 +2608,23 @@ object XrayConfig {
                 }
             }
             putJsonObject("dns") {
+                // Audit-1029 (C5, app side): the new core DOES support
+                // config-driven FakeDNS (dns.fakeIp) — the old comment
+                // was stale, and without it no TUN flow ever learns a
+                // domain, so every geosite rule is dead in VPN mode.
+                // The fake-IP reverse map is the only way a TUN flow
+                // becomes a domain target. Default is off, so this
+                // changes nothing for default users.
+                if (settings.fakeDnsEnabled && RUST_CORE) {
+                    putJsonObject("fakeIp") {
+                        put("enabled", true)
+                        put("ipv4Pool", "198.18.0.0/15")
+                    }
+                }
                 putJsonArray("servers") {
                     // Fake DNS (3.2.0): Xray answers every query with a
                     // fake 198.18.x.x address; routing still works because
                     // it uses the sniffed domain, not the fake IP.
-                    // Rust: xray-rust has no config-driven FakeDNS —
-                    // the entry is dropped and DNS resolves for real.
                     if (settings.fakeDnsEnabled && !RUST_CORE) {
                         add(buildJsonObject {
                             put("address", "fakedns")
@@ -2692,7 +2754,11 @@ object XrayConfig {
                             // Drop them — the built-in ads rule below
                             // is gated on geoAvailable the same way.
                             val p = it.pattern.trim()
-                            if (!geoAvailable && (p.startsWith("geosite:") || p.startsWith("geoip:"))) return@forEach
+                            // Audit-1029 (M23/m27): external geo
+                            // spellings are geo references too — drop
+                            // them with the rest when geo is missing,
+                            // or the core fails to start on them.
+                            if (!geoAvailable && canonicalGeoKey(p) != null) return@forEach
                             // Rust core (1.0.4): xray-rust refuses to
                             // load a geosite entry with more than
                             // 200,000 domains (geodata.rs
@@ -2710,8 +2776,11 @@ object XrayConfig {
                             // 1.0.28 (audit #277): skip a repeated
                             // geo reference instead of charging its
                             // full list against the cap a second time.
-                            val geoKey = rule.pattern.trim().lowercase()
-                            if (geoKey.startsWith("geosite:") || geoKey.startsWith("geoip:")) {
+                            // Audit-1029 (m27): the key is canonical,
+                            // so an ext: spelling of a list already
+                            // emitted as geosite:/geoip: dedupes too.
+                            val geoKey = canonicalGeoKey(rule.pattern.trim())
+                            if (geoKey != null) {
                                 if (!seenGeoRefs.add(geoKey)) {
                                     AppLog.w("XrayConfig", "routing: skipping repeated geo reference '${rule.pattern.trim()}'")
                                     return@forEach

@@ -1639,6 +1639,17 @@ private fun AetherExitNodePicker(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
+        // Audit-1029 (m20): the exit node applies only when this
+        // Aether hop is the chain's entry hop — with another hop
+        // before it, the core dials out through that hop instead
+        // and the named exit is silently ignored.
+        Text(
+            text = "این گره خروجی فقط وقتی اعمال می‌شود که این هاپ، اولین هاپ زنجیره باشد؛ اگر هاپ دیگری قبل از آن باشد، نادیده گرفته می‌شود.",
+            fontSize = 12.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn,
+            modifier = Modifier.padding(top = 2.dp),
+        )
         // 1.0.28 (audit #276): a stored exit name matching no
         // non-Aether profile (deleted/renamed) used to show as-is
         // with no hint that every Aether profile naming it is

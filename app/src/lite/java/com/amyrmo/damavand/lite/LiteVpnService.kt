@@ -256,6 +256,10 @@ class LiteVpnService : VpnService() {
     @Volatile private var cachedNotifAccent: Int = 0xFFE5322D.toInt()
     @Volatile private var notifThemeLoaded: Boolean = false
     @Volatile private var lastDetail = ""
+    // Audit-1029 (M19): the specific reason a config build failed
+    // (e.g. a duplicated exit-node name) — shown in place of the
+    // generic "config failed" detail when set.
+    @Volatile private var aetherExitDetail: String? = null
     @Volatile private var lastError: String? = null
     @Volatile private var connectedAt: Long = 0
     @Volatile private var currentProfileName: String = ""
@@ -293,6 +297,10 @@ class LiteVpnService : VpnService() {
     // below-threshold window started — 0 over a whole window means
     // idle, not slow, and must not trigger a switch.
     @Volatile private var speedDropWindowBytes: Long = 0L
+    // Audit-1029 (M15, app side): consecutive polls where the
+    // pinned member is Dead — after two, the pin is released so
+    // Auto can pick a live member again.
+    @Volatile private var deadPinStreak: Int = 0
     // 1.0.20 (audit #19/#20): a manual single pick — see EXTRA_MANUAL.
     // Carried across kill-switch reconnects, so a dropped manual
     // session retries the same server instead of falling back.
@@ -792,6 +800,19 @@ class LiteVpnService : VpnService() {
             broadcastStatus()
             return
         }
+        // Audit-1029 (M18): a key renewal owns the core until it
+        // finishes — a connect that lands now (tile, Tasker, a
+        // kill-switch reconnect) would be killed by the renewal's
+        // finally, or kill the renewal's exit Xray itself. Refuse
+        // before claiming anything, the way the renewal refuses
+        // while connected.
+        if (AetherEngine.isRenewing) {
+            connectInFlight.set(false)
+            lastDetail = getString(R.string.aether_keys_renewing)
+            broadcastStatus()
+            broadcastLog("connect refused: a key renewal is running")
+            return
+        }
         // 1.0.20: gate decision + session flags are one atomic step
         // under lifecycleLock (stopTunnel takes the same lock).
         val gateOk = synchronized(lifecycleLock) {
@@ -1163,7 +1184,17 @@ class LiteVpnService : VpnService() {
             socksUser = "", socksPass = "", socksShareLan = false, httpProxyEnabled = false,
         )
         val cfg = XrayConfig.buildLinks(links, activeTestPort, geoReady, settings) ?: return false
-        if (!XrayController.start(cfg)) return false
+        // Audit-1029 (M24): the same geo fallback as connectWinner —
+        // a bad geo rule in the test config must not fail a working
+        // server; retry once without geo before giving up.
+        val started = if (XrayController.start(cfg)) true
+        else if (!geoReady) false
+        else {
+            AppLog.e("LiteVpnService", "real test core start failed with geo: ${XrayController.lastError} — retrying without geo")
+            val noGeoCfg = XrayConfig.buildLinks(links, activeTestPort, false, settings) ?: return false
+            XrayController.start(noGeoCfg)
+        }
+        if (!started) return false
         try {
             // 1.0.16 (audit M10): if the test SOCKS port never opens,
             // fail fast instead of burning the 3 s fetch timeout on a
@@ -1237,7 +1268,21 @@ class LiteVpnService : VpnService() {
         var exitNodeContent: String? = null
         val exitName = aetherSettings.exitNode?.trim()?.takeIf { it.isNotEmpty() }
         if (exitName != null) {
-            val exitProfile = profiles.firstOrNull { it.name == exitName && !it.isAether } ?: return null
+            // Audit-1029 (M19): the renewal's strict behaviour —
+            // a name matching two profiles is ambiguous, and picking
+            // the first silently dials out through the wrong server.
+            // Abort with a named warning instead (the renewal's
+            // singleOrNull + warn, at connect time).
+            val matches = profiles.filter { it.name == exitName && !it.isAether }
+            val exitProfile = when {
+                matches.isEmpty() -> return null
+                matches.size > 1 -> {
+                    aetherExitDetail = "گره خروجی «$exitName» دو بار در لیست سرورها هست؛ یکی را حذف یا تغییر نام دهید"
+                    broadcastLog("aether exit node '$exitName' matches ${matches.size} profiles — refusing")
+                    return null
+                }
+                else -> matches.single()
+            }
             val parsed = XrayConfig.parse(exitProfile.link) ?: return null
             exitOutbound = XrayConfig.outbound(parsed, AetherArgs.TAG_EXIT_NODE, null, settings) ?: return null
             exitNodeContent = AetherExit.digest(exitProfile.link)
@@ -1303,8 +1348,17 @@ class LiteVpnService : VpnService() {
         if (members.indexOf(aetherProfile) == 0) {
             val exitName = aetherSettings.exitNode?.trim()?.takeIf { it.isNotEmpty() }
             if (exitName != null) {
-                val exitProfile = profiles.firstOrNull { it.name == exitName && !it.isAether }
-                    ?: return ChainAetherResult.None
+                // Audit-1029 (M19): strict, as in buildAetherConfig.
+                val matches = profiles.filter { it.name == exitName && !it.isAether }
+                val exitProfile = when {
+                    matches.isEmpty() -> return ChainAetherResult.None
+                    matches.size > 1 -> {
+                        aetherExitDetail = "گره خروجی «$exitName» دو بار در لیست سرورها هست؛ یکی را حذف یا تغییر نام دهید"
+                        broadcastLog("aether exit node '$exitName' matches ${matches.size} profiles — refusing")
+                        return ChainAetherResult.None
+                    }
+                    else -> matches.single()
+                }
                 val parsed = XrayConfig.parse(exitProfile.link) ?: return ChainAetherResult.None
                 exitOutbound = XrayConfig.outbound(parsed, AetherArgs.TAG_EXIT_NODE, null, settings)
                     ?: return ChainAetherResult.None
@@ -1347,7 +1401,14 @@ class LiteVpnService : VpnService() {
         }
         // Tor without the transport binary still runs — direct Tor,
         // just no bridges where Tor is blocked; the core says so itself.
-        AetherEngine.start(this, core) { onAetherExit() }
+        // Audit-1029 (M18): start() now reports its refusal — a key
+        // renewal owns the core, so say so instead of waiting 5
+        // minutes on a core that never started.
+        if (!AetherEngine.start(this, core) { onAetherExit() }) {
+            lastDetail = if (AetherEngine.isRenewing) getString(R.string.aether_keys_renewing)
+            else getString(R.string.conn_aether_failed)
+            return false
+        }
         // 1.0.4 (A-1): the old loop waited FOREVER in 30 s slices while
         // the core stayed alive — a scanning core that never listened
         // left the UI stuck on Connecting with no way out. Five minutes
@@ -1478,11 +1539,50 @@ class LiteVpnService : VpnService() {
             }
             else -> XrayConfig.buildLinks(links, activeSocksPort, geoReady, settings)
         } ?: run {
-            lastDetail = getString(R.string.conn_config_failed)
+            // Audit-1029 (M19): the specific reason wins over the
+            // generic "config failed" when the build named one.
+            lastDetail = aetherExitDetail ?: getString(R.string.conn_config_failed)
             broadcastStatus(); stopTunnel(); return
         }
         val aetherCore = aetherResult?.second
             ?: (chainAether as? ChainAetherResult.Ok)?.core
+        // Audit-1029 (M24): one bad rule (an unknown geosite code,
+        // a stale ext: file) must not kill the whole connect when
+        // the config without geo still works — retry once with
+        // geo dropped, exactly as the !geoAvailable paths already
+        // build it, and surface the core's own error so the Logs
+        // screen says WHICH entry failed.
+        fun startCoreWithGeoFallback(
+            firstCfg: String,
+            tunFd: Int = 0,
+            // The interface MTU (the same value setMtu used) —
+            // XrayController.start's own default is the lib MTU.
+            mtu: Int = XrayController.supportedMtu(settings.mtu),
+        ): Boolean {
+            // One overload: start(cfg, tunFd = 0, mtu = MTU) —
+            // tunFd 0 means "no fd", so the proxy-only call is the
+            // same shape as the tun call.
+            if (XrayController.start(firstCfg, tunFd, mtu)) return true
+            if (!geoReady) return false
+            val firstError = XrayController.lastError
+            AppLog.e("LiteVpnService", "core start failed with geo: $firstError — retrying without geo")
+            broadcastLog("core start failed (${firstError ?: "unknown"}) — retrying without geo rules")
+            val noGeoCfg = when {
+                aetherMode -> buildAetherConfig(links, settings, false)?.first
+                chainAether is ChainAetherResult.Ok -> buildChainAetherConfig(links, settings, false)
+                    .let { it as? ChainAetherResult.Ok }?.config
+                autoMode -> XrayConfig.buildAutoSelect(
+                    links, autoTuning ?: AutoSelectTuning(), autoInitialTag,
+                    activeSocksPort, false, settings,
+                )
+                else -> XrayConfig.buildLinks(links, activeSocksPort, false, settings)
+            } ?: return false
+            val retried = XrayController.start(noGeoCfg, tunFd, mtu)
+            if (!retried) {
+                AppLog.e("LiteVpnService", "core start failed without geo too: ${XrayController.lastError}")
+            }
+            return retried
+        }
         // 3.2.8 (Auto): the session maps member tags to profile ids —
         // the UI reads it to show the live exit, and the service polls
         // it for switch events. Prepared BEFORE the core starts, so
@@ -1641,7 +1741,7 @@ class LiteVpnService : VpnService() {
             // inbound (PattNG's CoreRootService order). The SOCKS inbound
             // is forced on above (effectiveLocalProxy), because the
             // root-run hev forwards into it.
-            if (!XrayController.start(cfg, 0)) {
+            if (!startCoreWithGeoFallback(cfg, 0, XrayController.supportedMtu(settings.mtu))) {
                 lastDetail = getString(R.string.conn_core_failed, XrayController.lastError ?: "")
                 broadcastStatus(); stopTunnel(); return
             }
@@ -1667,7 +1767,7 @@ class LiteVpnService : VpnService() {
             // and closes normally in stopTunnel. HEV mode keeps the
             // bridge. The MTU must match the interface (see setMtu).
             val tunFd = if (tunMode) descriptor!!.fd else 0
-            if (!XrayController.start(cfg, tunFd, XrayController.supportedMtu(settings.mtu))) {
+            if (!startCoreWithGeoFallback(cfg, tunFd, XrayController.supportedMtu(settings.mtu))) {
                 lastDetail = getString(R.string.conn_core_failed, XrayController.lastError ?: "")
                 broadcastStatus(); stopTunnel(); return
             }
@@ -1709,7 +1809,7 @@ class LiteVpnService : VpnService() {
                 }
             }
         } else {
-            if (!XrayController.start(cfg)) {
+            if (!startCoreWithGeoFallback(cfg)) {
                 lastDetail = getString(R.string.conn_core_failed, XrayController.lastError ?: "")
                 broadcastStatus(); stopTunnel(); return
             }
@@ -2018,6 +2118,19 @@ class LiteVpnService : VpnService() {
                     // turned the speed into the change of speed and
                     // the session total into the sum of speed-ups.
                     val (down, up) = XrayController.readTrafficDelta()
+                    // Audit-1029 (m39): the core's fd pump died —
+                    // the tun fd's read/write loops exited, so no
+                    // packet will ever move again. Drop the tunnel
+                    // now instead of showing "connected" with zero
+                    // traffic. No tun-mode gate: in HEV/proxy-only
+                    // mode the core never pumps an fd, so the
+                    // counters stay 0 there.
+                    if (XrayController.tunFdLoopExits() > 0) {
+                        AppLog.e("LiteVpnService", "tun fd loop exited — dropping tunnel")
+                        broadcastLog("tun fd loop exited — dropping tunnel")
+                        onTunnelDropped()
+                        break
+                    }
                     val now = System.currentTimeMillis()
                     val dt = max(1, now - lastTime) / 1000.0
                     // 1.0.28 (audit-1027 #264): display a short
@@ -2210,7 +2323,18 @@ class LiteVpnService : VpnService() {
     private fun checkSpeedDrop(rateBps: Long, tickBytes: Long) {
         if (!speedDropEnabled) return
         if (rateBps > speedDropPeakBps) speedDropPeakBps = rateBps
-        if (speedDropPeakBps < speedDropThresholdBps * 2) return
+        // Audit-1029 (M17): the peak gate assumed a session starts
+        // fast and then degrades — a DPI-throttled-from-start
+        // session never sees a fast peak, so the switch never armed.
+        // The live degraded flag (the selected member's delay past
+        // maxPickDelayMs) arms it too: a session that is slow AND
+        // on a slow member may switch. The ceiling (candidate under
+        // 1000 ms and faster than the current), the idle-window
+        // check and the 60 s cooldown below are unchanged. A session
+        // with no delay sample yet still cannot arm — degraded
+        // needs a sample (see AutoSelect.poll).
+        val degraded = AutoSelect.session.value?.status?.degraded == true
+        if (speedDropPeakBps < speedDropThresholdBps * 2 && !degraded) return
         val now = System.currentTimeMillis()
         if (rateBps >= speedDropThresholdBps) {
             speedDropBelowSinceMs = 0L
@@ -2297,6 +2421,22 @@ class LiteVpnService : VpnService() {
             return
         }
         val session = AutoSelect.session.value ?: return
+        // Audit-1029 (M15, app side): a pinned member that stays
+        // Dead pins Auto to a corpse forever (the core-side
+        // fall-through is another batch's job). Two consecutive
+        // Dead observations release the pin — pin("") returns to
+        // automatic selection — and the poller picks a live member.
+        val pinned = session.status?.pinned
+        if (pinned != null && session.status?.member(pinned)?.health == AutoSelect.Health.Dead) {
+            deadPinStreak++
+            if (deadPinStreak >= 2) {
+                deadPinStreak = 0
+                broadcastLog("I/Auto-select: pinned member $pinned is dead — unpinning")
+                AutoSelect.pin("")
+            }
+        } else {
+            deadPinStreak = 0
+        }
         val selectedId = session.selectedProfileId ?: return
         val name = autoMemberNames[selectedId] ?: return
         val label = getString(R.string.auto_notif_remark, name)
@@ -2374,6 +2514,25 @@ class LiteVpnService : VpnService() {
 
     // ---- tunnel drop / kill switch ----
 
+    /**
+     * Audit-1029 (M28): the terminal stop of a dropped tunnel, on
+     * the main thread — stopTunnel's caller guard admits only the
+     * main thread, the current worker or the current poller, and
+     * onTunnelDropped runs on the probe thread, so a direct call
+     * was silently refused and the service never stopped. Posted
+     * like onAetherExit already does; the dropHandling guard still
+     * protects against a stale worker.
+     */
+    private fun postTerminalStop() {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            try {
+                stopTunnel()
+            } finally {
+                dropHandling.set(false)
+            }
+        }
+    }
+
     private fun onTunnelDropped() {
         // 1.0.7 (B-6): at most one drop handler runs at a time — the
         // poller and the core-shutdown callback could fire together
@@ -2403,6 +2562,10 @@ class LiteVpnService : VpnService() {
             // service itself is destroyed).
             try { HevTunCore.stop() } catch (_: Exception) {}
             try { XrayController.stop() } catch (_: Exception) {}
+            // Audit-1029 (M32): the Aether core was left running —
+            // stop it here, mirroring stopTunnel, before the
+            // reconnect is scheduled (or the terminal stop below).
+            try { AetherEngine.stop() } catch (_: Exception) {}
             val gen = sessionGen.get()
             // 1.0.28 (audit-1027 #257): "reconnect once" was an
             // unbounded loop — no counter, fixed 2 s sleep. Count
@@ -2412,11 +2575,10 @@ class LiteVpnService : VpnService() {
             if (killSwitchReconnectCount > 3) {
                 lastDetail = getString(R.string.conn_server_no_response)
                 broadcastStatus()
-                try {
-                    stopTunnel()
-                } finally {
-                    dropHandling.set(false)
-                }
+                // Audit-1029 (M28): stop on the main thread — a
+                // direct stopTunnel() from the probe thread was
+                // refused by the caller guard.
+                postTerminalStop()
                 return
             }
             val backoffMs = when (killSwitchReconnectCount) {
@@ -2455,11 +2617,8 @@ class LiteVpnService : VpnService() {
                 }
             }, "lite-reconnect").also { it.start() }
         } else {
-            try {
-                stopTunnel()
-            } finally {
-                dropHandling.set(false)
-            }
+            // Audit-1029 (M28): see above — post, do not call.
+            postTerminalStop()
         }
     }
 
