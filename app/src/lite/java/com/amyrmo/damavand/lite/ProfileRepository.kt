@@ -1785,7 +1785,7 @@ class ProfileRepository(private val context: Context) {
             // merge downstream — suffix the later one's id.
             // Audit (#6): freshIdFor must consult the ids already
             // fixed in this pass, not the original merged list.
-            val mergedFixed = mutableListOf<Profile>()
+            var mergedFixed: List<Profile> = mutableListOf()
             for (pr in merged) {
                 mergedFixed += if (mergedFixed.none { it.id == pr.id }) pr
                 else pr.copy(id = freshIdFor(pr.link, mergedFixed))
@@ -1794,7 +1794,7 @@ class ProfileRepository(private val context: Context) {
                 mergedFixed.map { it.id }.toSet()
             // Audit-1029 (M19): same exit-node re-point/clear as
             // refreshOne, before the changed comparison and save.
-            val mergedFixed = repointExitNodes(
+            mergedFixed = repointExitNodes(
                 mergedFixed,
                 existing.associateBy { it.id },
             )
