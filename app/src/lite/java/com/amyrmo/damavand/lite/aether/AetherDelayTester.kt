@@ -46,12 +46,18 @@ object AetherDelayTester {
 
     private val tunnels = Mutex()
 
+    /**
+     * Audit-1029 (M20): null when the test could not run at all —
+     * a refusal (a key renewal owns the core) is UNTESTABLE, not a
+     * failure, and the callers record nothing for it. A genuine
+     * failure still returns -1 and is stored as before.
+     */
     suspend fun measure(
         context: Context,
         settings: AetherSettings,
         aetherPort: Int,
         testUrl: String,
-    ): Long = tunnels.withLock {
+    ): Long? = tunnels.withLock {
         if (!AetherEngine.isSupported(context)) return@withLock -1L
         val core = AetherCore.of(settings, aetherPort)
         if (core.invalidListener != null || core.unreachableListener != null) return@withLock -1L
@@ -73,7 +79,11 @@ object AetherDelayTester {
             // test refuse with -1 instead of killing it. A connect
             // that lands AFTER the test started ends the test session
             // instead, and the token checks below score that -1.
-            if (!AetherEngine.startIfIdle(context, core) {}) return@withContext -1L
+            // Audit-1029 (M20): any refusal to start (a key
+            // renewal owns the core, or a live session does) means
+            // the test never ran — return null so the callers store
+            // no false -1 ping for the profile.
+            if (!AetherEngine.startIfIdle(context, core) {}) return@withContext null
             // 1.0.7 (A-16): stop ONLY this test's session — a real
             // connect that replaced it meanwhile must not lose its
             // core to this test's finally.
