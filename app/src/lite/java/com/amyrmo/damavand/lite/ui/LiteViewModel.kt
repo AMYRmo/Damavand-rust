@@ -2263,7 +2263,6 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     context = context,
                     kind = kind,
                     arguments = arguments,
-                    exit = current.exit,
                     exitPort = exitPort,
                     onOutput = ::aetherKeysAppendLog,
                 )
