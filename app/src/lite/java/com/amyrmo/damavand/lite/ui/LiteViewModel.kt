@@ -1018,6 +1018,15 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             setConnectionError(strings.getString(R.string.conn_no_server))
             return
         }
+        // Audit-1029 (M18): a key renewal owns the core until it
+        // finishes — a connect started now would be killed by the
+        // renewal's finally, or kill the renewal's exit Xray. The
+        // service gate covers tile/Tasker paths; this is the VM
+        // choke point every UI connect path shares.
+        if (_aetherKeysRenewing.value) {
+            setConnectionError(strings.getString(R.string.aether_keys_renewing))
+            return
+        }
         if (_connection.value.state == ConnState.CONNECTING &&
             System.currentTimeMillis() - lastConnectAt < 30_000
         ) {
@@ -2228,7 +2237,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         val kind = AetherKeys.kindOf(arguments) ?: return
         _aetherKeysRenewing.value = true
         aetherKeysRenewJob = viewModelScope.launch {
-            var exitStarted = false
+            // Audit-1029 (M18): the generation of the exit Xray this
+            // renewal starts — the finally stops it only while it is
+            // still that generation, never a tunnel a connect started
+            // after it (XrayController.generation bumps on start).
+            var exitGeneration = -1L
             try {
                 if (_connection.value.state == ConnState.CONNECTED || _connection.value.state == ConnState.CONNECTING) {
                     _aetherKeysNotice.value = strings.getString(R.string.aether_keys_renew_blocked)
@@ -2255,7 +2268,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                         _aetherKeysNotice.value = strings.getString(R.string.aether_keys_exit_failed, node)
                         return@launch
                     }
-                    exitStarted = true
+                    exitGeneration = XrayController.generation
                     exitPort = renewExitPort
                 }
                 aetherKeysAppendLog(strings.getString(R.string.aether_keys_renewing))
@@ -2271,7 +2284,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     // By now the core and the exit it dialled out through have ended, and the new keys are in place.
                     aetherKeysAppendLog(strings.getString(R.string.aether_keys_renewed))
-                    showAetherKeys(keys, onlyChanges = false)
+                    // Audit-1029 (M21): only the keys that actually
+                    // changed are logged — the final line names what
+                    // the renewal did, instead of re-listing every key.
+                    showAetherKeys(keys, onlyChanges = true)
                     _aetherKeysNotice.value = strings.getString(R.string.aether_keys_renewed)
                 }
             } catch (e: CancellationException) {
@@ -2280,7 +2296,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(NonCancellable) { showAetherKeys(AetherIdentityManager.keys(context), onlyChanges = true) }
                 throw e
             } finally {
-                if (exitStarted) XrayController.stop()
+                // Audit-1029 (M18): stop the exit Xray only when it
+                // is still the core this renewal started — a connect
+                // that began after it must keep its tunnel.
+                if (exitGeneration >= 0) XrayController.stopIfGeneration(exitGeneration)
                 _aetherKeysRenewing.value = false
             }
         }
