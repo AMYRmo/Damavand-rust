@@ -17,6 +17,16 @@ object BackupManager {
 
     private const val VERSION = 1
 
+    /**
+     * Audit-1029 (M25): routing rules dropped by the last import
+     * validation for failing isValidRoutingPattern (or an unknown
+     * action) — reported in the log, and readable here after
+     * importJson returns.
+     */
+    @Volatile
+    var droppedRoutingRules: Int = 0
+        private set
+
     /** Build the bundle JSON from the app's current data. */
     // 1.0.7 (D-1): suspend — the settings read used to runBlocking
     // with no try around it, so a DataStore error killed the whole
@@ -338,6 +348,7 @@ object BackupManager {
      * on the next load. Throws on the first bad section.
      */
     private fun validateDataSections(bundle: JSONObject) {
+        droppedRoutingRules = 0
         fun bad(section: String): Nothing =
             throw IllegalArgumentException("backup section $section is malformed")
         // 1.0.28 (audit-1027): duplicate profile ids — reject, so
@@ -374,11 +385,35 @@ object BackupManager {
             val rules = routing.opt("rules")
             if (rules != null && rules !== JSONObject.NULL && rules !is JSONArray) bad("routing.rules")
             if (rules is JSONArray) {
+                // Audit-1029 (M25): a restored rule is validated
+                // the same way the dialog and addRules validate
+                // one — a bad pattern (ext:geosite.dat, port:443,
+                // an invalid IP) or action is DROPPED, not staged,
+                // or it would kill every connect after the restore.
+                // Malformed (non-object / missing fields) rules still
+                // fail the whole import, as before.
+                val kept = JSONArray()
+                var dropped = 0
                 for (i in 0 until rules.length()) {
                     val r = rules.get(i)
                     if (r !is JSONObject || r.optString("id").isEmpty() ||
                         r.optString("pattern").isEmpty() || r.optString("action").isEmpty()
                     ) bad("routing.rules")
+                    if (!isValidRoutingPattern(r.optString("pattern")) ||
+                        r.optString("action") !in setOf("proxy", "direct", "block")
+                    ) {
+                        dropped++
+                        continue
+                    }
+                    kept.put(r)
+                }
+                droppedRoutingRules = dropped
+                if (dropped > 0) {
+                    AppLog.w(
+                        "BackupManager",
+                        "backup restore: dropped $dropped invalid routing rule(s)",
+                    )
+                    routing.put("rules", kept)
                 }
             }
             val mode = routing.opt("mode")
