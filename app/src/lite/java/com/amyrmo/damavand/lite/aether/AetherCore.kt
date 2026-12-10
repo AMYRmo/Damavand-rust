@@ -293,9 +293,10 @@ data class AetherExit(
 ) {
 
     /**
-     * What tells this exit-node from another in another process, without what it is made of: a digest
-     * of it, which the session's core carries in its environment, see [AetherEngine.EXIT_ENV]. A
-     * node and its content join only where there are some, so that the key of any other exit-node stays what it was.
+     * What tells this exit-node from another, without what it is made of: a digest of it. The
+     * spawned core used to carry it in its environment (PATTNG_AETHER_EXIT); the in-process core
+     * takes no such value, and the key now only identifies the exit for the app's own bookkeeping.
+     * A node and its content join only where there are some, so that the key of any other exit-node stays what it was.
      */
     val key: String
         get() = digest((listOf(finalMask, dialMode, hops) + listOfNotNull(node, nodeContent)).joinToString("\u0000") { it.orEmpty() })
