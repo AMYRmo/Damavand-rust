@@ -2527,8 +2527,12 @@ object XrayConfig {
         // the parser strips only the lowercase spelling — so the
         // prefix is lowercased at emit time (regexp: keeps its
         // case, which changes what the regex matches).
-        val pattern = if (rawPattern.startsWith("regexp:")) rawPattern
-        else Regex("^[^:]+:").replaceFirst(rawPattern) { it.value.lowercase() }
+        // (fix 1.0.30b: the Regex.replaceFirst lambda form does not
+        // resolve under Kotlin 2.4.21 — same error in both the String and
+        // Regex-receiver forms — so the prefix is lowercased by index.)
+        val colon = rawPattern.indexOf(':')
+        val pattern = if (rawPattern.startsWith("regexp:") || colon < 0) rawPattern
+        else rawPattern.substring(0, colon).lowercase() + rawPattern.substring(colon)
         val tag = when (rule.action) {
             "direct" -> "direct"
             "block" -> "block"
