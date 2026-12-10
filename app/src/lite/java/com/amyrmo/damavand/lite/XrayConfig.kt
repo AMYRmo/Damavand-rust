@@ -2528,7 +2528,7 @@ object XrayConfig {
         // prefix is lowercased at emit time (regexp: keeps its
         // case, which changes what the regex matches).
         val pattern = if (rawPattern.startsWith("regexp:")) rawPattern
-        else rawPattern.replaceFirst(Regex("^[^:]+:")) { it.value.lowercase() }
+        else Regex("^[^:]+:").replaceFirst(rawPattern) { it.value.lowercase() }
         val tag = when (rule.action) {
             "direct" -> "direct"
             "block" -> "block"
