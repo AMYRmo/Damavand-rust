@@ -337,6 +337,50 @@ class ProfileRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Audit-1029 (M19): the exit-node re-point/clear pass the
+     * manual delete/rename/link-edit paths already do, for a
+     * refresh merge — [oldById] is the pre-merge list by id,
+     * [merged] the post-merge one. A profile the panel renamed
+     * (same id, new name) re-points every Aether profile naming
+     * the old name; a profile the panel removed clears the
+     * exitNode of Aether profiles naming it — unless another
+     * surviving profile still carries that name, in which case
+     * the name still resolves and nothing is touched.
+     */
+    private fun repointExitNodes(
+        merged: List<Profile>,
+        oldById: Map<String, Profile>,
+    ): List<Profile> {
+        val newById = merged.associateBy { it.id }
+        val renames = oldById.mapNotNull { (id, old) ->
+            val new = newById[id]
+            if (new != null && new.name != old.name) old.name to new.name else null
+        }.toMap()
+        if (renames.isEmpty()) {
+            val removedNames = oldById.filterKeys { it !in newById }.values.map { it.name }.toSet()
+            if (removedNames.isEmpty()) return merged
+        }
+        val removedNames = oldById.filterKeys { it !in newById }.values.map { it.name }.toSet()
+        val survivingNames = merged.filter { !it.isAether }.map { it.name }.toSet()
+        return merged.map { pr ->
+            if (!pr.isAether) return@map pr
+            val settings = AetherSettings.fromJson(pr.aetherJson)
+            val exit = settings.exitNode?.trim().orEmpty()
+            if (exit.isEmpty()) return@map pr
+            val renamedTo = renames[exit]
+            when {
+                renamedTo != null -> pr.copy(
+                    aetherJson = AetherSettings.toJson(settings.copy(exitNode = renamedTo)),
+                )
+                exit in removedNames && exit !in survivingNames -> pr.copy(
+                    aetherJson = AetherSettings.toJson(settings.copy(exitNode = null)),
+                )
+                else -> pr
+            }
+        }
+    }
+
     /** A copy of [profile] with a fresh id and a localized «copy» suffix in its name. */
     fun duplicateProfile(profile: Profile): Profile {
         synchronized(fileLock) {
@@ -1043,10 +1087,18 @@ class ProfileRepository(private val context: Context) {
                     }
                     removedIds = existing.map { it.id }.toSet() -
                         (kept + freshFixed).map { it.id }.toSet()
-                    saveProfiles(kept + freshFixed)
+                    // Audit-1029 (M19): a panel rename/remove strands
+                    // an Aether profile's exitNode on a dangling name
+                    // — re-point / clear it before saving, the same
+                    // pass delete/rename already do.
+                    val merged = repointExitNodes(
+                        kept + freshFixed,
+                        existing.associateBy { it.id },
+                    )
+                    saveProfiles(merged)
                     // Prune chains whose members vanished with the
                     // removed servers (same rule as removeSubscription).
-                    val alive = (kept + freshFixed).map { it.id }.toSet()
+                    val alive = merged.map { it.id }.toSet()
                     val pruned = loadChains().mapNotNull { chain ->
                         val members = chain.memberIds.filter { it in alive }
                         if (members.size < 2) null else chain.copy(memberIds = members)
@@ -1740,6 +1792,12 @@ class ProfileRepository(private val context: Context) {
             }
             removedIds = existing.map { it.id }.toSet() -
                 mergedFixed.map { it.id }.toSet()
+            // Audit-1029 (M19): same exit-node re-point/clear as
+            // refreshOne, before the changed comparison and save.
+            val mergedFixed = repointExitNodes(
+                mergedFixed,
+                existing.associateBy { it.id },
+            )
             val changed = mergedFixed.map { it.id to it }.toMap() !=
                 existing.map { it.id to it }.toMap()
             if (changed) saveProfiles(mergedFixed)
