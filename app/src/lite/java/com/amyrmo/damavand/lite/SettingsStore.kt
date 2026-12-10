@@ -34,6 +34,82 @@ const val HOME_DESIGN_PORTAL = "portal"
 const val HOME_DESIGN_PEAK = "peak"
 
 /**
+ * Audit-1029 (m28): whether one DNS server entry is usable — an IP,
+ * an IP:port, a bracketed IPv6 [IP]:port, or a DoH/DoT URL shape the
+ * core's parser accepts (https://, https+local://, tcp://,
+ * tcp+local://, tls://, quic+local://). "localhost" / "fakedns" are
+ * hard parse errors in the core, so they are rejected here with a
+ * field error instead of failing every connect; the TUN-reserved
+ * 198.18.0.1 / 198.18.0.2 are rejected the same way. A bare
+ * hostname is NOT accepted — the parser would silently treat it as
+ * a domain server resolved via the system fallback.
+ */
+fun isValidDnsServer(raw: String): Boolean {
+    val value = raw.trim()
+    if (value.isEmpty() || value.any { it.isWhitespace() }) return false
+    if (value.equals("localhost", ignoreCase = true) || value.equals("fakedns", ignoreCase = true)) return false
+    val lower = value.lowercase()
+    for (scheme in listOf("https://", "https+local://", "tcp://", "tcp+local://", "tls://", "quic+local://")) {
+        if (lower.startsWith(scheme)) {
+            val rest = value.substring(scheme.length)
+            return rest.isNotEmpty() && !rest.contains('#') && rest.substringBefore('/').isNotEmpty()
+        }
+    }
+    if (value.startsWith("[")) {
+        // [IPv6] or [IPv6]:port.
+        val close = value.indexOf(']')
+        if (close < 0) return false
+        val ip = value.substring(1, close)
+        if (!isValidIpv6(ip)) return false
+        val tail = value.substring(close + 1)
+        if (tail.isEmpty()) return true
+        if (!tail.startsWith(':')) return false
+        val port = tail.substring(1).toIntOrNull() ?: return false
+        return port in 1..65535
+    }
+    val colonCount = value.count { it == ':' }
+    if (colonCount > 1) return isValidIpv6(value)
+    if (colonCount == 1) {
+        val host = value.substringBefore(':')
+        val port = value.substringAfter(':').toIntOrNull() ?: return false
+        return port in 1..65535 && isValidIpv4(host) && host !in setOf("198.18.0.1", "198.18.0.2")
+    }
+    return isValidIpv4(value) && value !in setOf("198.18.0.1", "198.18.0.2")
+}
+
+private fun isValidIpv4(value: String): Boolean {
+    val parts = value.split('.')
+    if (parts.size != 4) return false
+    return parts.all { it.toIntOrNull() in 0..255 && it == it.toInt().toString() }
+}
+
+private fun isValidIpv6(value: String): Boolean {
+    if (value.isEmpty() || value.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' && it != ':' && it != '.' }) return false
+    val halves = value.split("::")
+    if (halves.size > 2) return false
+    fun groupsOf(part: String): List<String> = if (part.isEmpty()) emptyList() else part.split(':')
+    val groups = groupsOf(halves[0]) + if (halves.size == 2) groupsOf(halves[1]) else emptyList()
+    var count = 0
+    for ((index, group) in groups.withIndex()) {
+        count += when {
+            '.' in group -> if (index == groups.lastIndex && isValidIpv4(group)) 2 else return false
+            group.isNotEmpty() && group.length <= 4 -> 1
+            else -> return false
+        }
+    }
+    return if (halves.size == 2) count <= 7 else count == 8
+}
+
+/**
+ * Audit-1029 (m28): the validated, capped DNS server list for one
+ * raw setting — the SAME list the config emitter and the VPN
+ * interface's addDnsServer use, so the system DNS and the core DNS
+ * can never disagree. At most two servers: Android takes two.
+ */
+fun validatedDnsServers(raw: String): List<String> =
+    raw.split(",").map { it.trim() }.filter { it.isNotEmpty() && isValidDnsServer(it) }.take(2)
+
+/**
  * Lite settings (DataStore). Defaults follow the design spec:
  * kill switch OFF, auto-connect OFF, battery saver ON, subscription
  * auto-update ON, preferred core AUTO.
@@ -369,7 +445,15 @@ class SettingsStore(private val context: Context) {
     suspend fun setMux(v: Boolean) = context.liteDataStore.edit { it[KEY_MUX] = v }
     suspend fun setSniffing(v: Boolean) = context.liteDataStore.edit { it[KEY_SNIFFING] = v }
     suspend fun setFragment(v: Boolean) = context.liteDataStore.edit { it[KEY_FRAGMENT] = v }
-    suspend fun setDnsServers(v: String) = context.liteDataStore.edit { it[KEY_DNS_SERVERS] = v }
+    // Audit-1029 (m28): only validated servers are stored — an
+    // invalid entry (localhost, a typo, a third server) never
+    // reaches the config. A value with nothing valid in it keeps
+    // the previous setting instead of storing an empty one.
+    suspend fun setDnsServers(v: String) {
+        val clean = validatedDnsServers(v)
+        if (clean.isEmpty()) return
+        context.liteDataStore.edit { it[KEY_DNS_SERVERS] = clean.joinToString(",") }
+    }
     suspend fun setRoutingMode(v: String) {
         if (v in setOf("global", "bypass_lan", "bypass_ir", "bypass_lan_ir", "custom")) {
             context.liteDataStore.edit { it[KEY_ROUTING_MODE] = v }
@@ -718,7 +802,11 @@ class SettingsStore(private val context: Context) {
             muxEnabled = prefs[KEY_MUX] ?: false,
             sniffingEnabled = prefs[KEY_SNIFFING] ?: true,
             fragmentEnabled = prefs[KEY_FRAGMENT] ?: false,
-            dnsServers = (prefs[KEY_DNS_SERVERS] ?: "8.8.8.8,1.1.1.1").split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            // Audit-1029 (m28): the same validated, capped list
+            // the VPN interface gets (addDnsServer takes two) —
+            // a stale stored value with a bad entry is filtered
+            // here too, not only at save time.
+            dnsServers = validatedDnsServers(prefs[KEY_DNS_SERVERS] ?: "8.8.8.8,1.1.1.1")
                 .ifEmpty { listOf("8.8.8.8", "1.1.1.1") },
             routingMode = prefs[KEY_ROUTING_MODE]?.takeIf { it in setOf("global", "bypass_lan", "bypass_ir", "bypass_lan_ir", "custom") } ?: "bypass_lan",
             customRules = routing.rules,
