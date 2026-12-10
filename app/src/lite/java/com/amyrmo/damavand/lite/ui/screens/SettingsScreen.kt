@@ -71,6 +71,7 @@ import com.amyrmo.damavand.lite.HOME_DESIGN_PORTAL
 import com.amyrmo.damavand.lite.LiteTileService
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.XrayConfig
+import com.amyrmo.damavand.lite.isValidDnsServer
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
 import com.amyrmo.damavand.lite.ui.theme.AccentPalettes
@@ -457,18 +458,16 @@ fun SettingsScreen(
                 checked = localDns,
                 onCheckedChange = { vm.setLocalDns(it) }
             )
-            // Rust variant: the rust core has no FakeDNS — the toggle
-            // would do nothing, so it is hidden. The stored value is
-            // kept, and the config emitter ignores it.
-            if (!XrayConfig.RUST_CORE) {
-                GroupDivider()
-                SwitchRow(
-                    titleRes = R.string.fake_dns_title,
-                    descRes = R.string.fake_dns_desc,
-                    checked = fakeDns,
-                    onCheckedChange = { vm.setFakeDns(it) }
-                )
-            }
+            // Audit-1029 (C5, app side): the new core DOES support
+            // config-driven FakeDNS (dns.fakeIp) — the toggle is no
+            // longer hidden. Off by default, as before.
+            GroupDivider()
+            SwitchRow(
+                titleRes = R.string.fake_dns_title,
+                descRes = R.string.fake_dns_desc,
+                checked = fakeDns,
+                onCheckedChange = { vm.setFakeDns(it) }
+            )
             GroupDivider()
             TextEditRow(
                 titleRes = R.string.domestic_dns_title,
@@ -1064,7 +1063,24 @@ fun SettingsScreen(
         val (titleRes, descRes, initial, onSave) = when (field) {
             "dns" -> Quadruple(
                 R.string.dns_title, R.string.dns_desc, dnsServers,
-                { v: String -> vm.setDnsServers(v); true }
+                { v: String ->
+                    // Audit-1029 (m28): reject the whole value when
+                    // any entry is not a usable server — localhost
+                    // and fakedns are hard parse errors in the core,
+                    // so they must never be saved. The field error
+                    // names the bad entry; the stored value is kept.
+                    val entries = v.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    val bad = entries.firstOrNull { !isValidDnsServer(it) }
+                    if (entries.isEmpty() || bad != null) {
+                        AppNotificationManager.show(
+                            if (bad != null) "سرور DNS معتبر نیست: $bad" else "سرور DNS وارد کنید"
+                        )
+                        false
+                    } else {
+                        vm.setDnsServers(v)
+                        true
+                    }
+                }
             )
             "socks_port" -> Quadruple(
                 R.string.socks_port_title, R.string.socks_port_desc, socksPort,
