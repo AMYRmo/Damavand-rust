@@ -292,9 +292,6 @@ object AetherIdentityManager {
     private val identityField = Regex("""^(device_id|ipv4|ipv6)\s*=\s*"([^"]*)"$""")
     private val multilineDelimiter = Regex("\"\"\"|'''")
 
-    /** The core's last word in a registration, once every key it was asked for is saved. */
-    private val keysRegistered = Regex("""identities ready: \S""")
-
     /** One renewal at a time: they share [RENEWAL_DIR]. */
     private val renewal = Mutex()
 
@@ -329,21 +326,19 @@ object AetherIdentityManager {
      * [AetherKeys], and puts them in place of the keys in use once all of them are there. Until then
      * the keys in use stay where they are, untouched, so a failure, a cancellation or the app being
      * killed leaves them in use; the keys of another kind are never touched. The core dials out
-     * through the exit-node [exit]; [exitPort] is the SOCKS port of the exit Xray the caller started
-     * for it, or null when the run dials out directly. Returns the new keys, or null when the keys in use stay.
+     * through the exit Xray on [exitPort], or directly when it is null. Returns the new keys, or null when the keys in use stay.
      */
     suspend fun renew(
         context: Context,
         kind: AetherKeyKind,
         arguments: List<String>,
-        exit: AetherExit,
         exitPort: Int? = null,
         onOutput: (String) -> Unit,
     ): List<AetherKey>? = renewal.withLock {
         val workDir = workDir(context)
         val renewalDir = renewalDir(context)
         val files = filesOf(kind)
-        if (!renew(workDir, renewalDir, files) { register(context, arguments, exit, exitPort, renewalDir, onOutput) }) return@withLock null
+        if (!renew(workDir, renewalDir, files) { register(context, arguments, exitPort, renewalDir, onOutput) }) return@withLock null
         withContext(Dispatchers.IO) {
             if (!settle(workDir, renewalDir)) {
                 AppLog.w("AetherIdentity", "the new keys are ready but not all in place yet; the next core start moves the rest")
@@ -379,13 +374,13 @@ object AetherIdentityManager {
     /**
      * Runs the core once on [arguments] to register the keys they ask for into [renewalDir]: it
      * registers them, through a carrier if the arguments name one, and ends without scanning or
-     * opening a tunnel. The run is over at its word that the keys are saved, which it writes at the
-     * info level.
+     * opening a tunnel. The run is over when the job finishes cleanly; the job prints no log
+     * lines any more, so the keys page stays quiet until the outcome line. The caller still
+     * verifies the identity files themselves.
      */
     private suspend fun register(
         context: Context,
         arguments: List<String>,
-        exit: AetherExit,
         exitPort: Int?,
         renewalDir: File,
         onOutput: (String) -> Unit,
@@ -393,11 +388,6 @@ object AetherIdentityManager {
         val withExit = if (exitPort != null) AetherCore(arguments).through(exitPort).arguments else arguments
         val withInfo = withInfoLines(withExit)
         val timeoutMs = if (reachesWarpThroughCarrier(withInfo)) RENEW_THROUGH_CARRIER_TIMEOUT_MS else RENEW_TIMEOUT_MS
-        // runOneShot returns the matched line (String?) — the keys
-        // renewal succeeded iff a line matched, so the Boolean is
-        // the null check, not the lambda's own result. (The lambda
-        // must return String? — the line when registered, else null —
-        // because that is what runOneShot's match takes.)
         // 3.2.17 (#60): the renewal runs on the main thread (the
         // ViewModel launches it there) and the run blocks for up to
         // 4 minutes (10 through a carrier) — so the whole call moves
@@ -408,10 +398,9 @@ object AetherIdentityManager {
                 context = context,
                 arguments = withInfo,
                 identityDir = renewalDir,
-                exitKey = exit.key,
                 timeoutMs = timeoutMs,
                 onOutput = onOutput,
-            ) { line -> line.takeIf(::isRegistered) } != null
+            )
         }
     }
 
@@ -419,7 +408,7 @@ object AetherIdentityManager {
     private fun reachesWarpThroughCarrier(arguments: List<String>): Boolean =
         AetherArgs.torModeOf(arguments) == AetherTor.REVERSE || AetherArgs.psiphonModeOf(arguments) == AetherPsiphon.REVERSE
 
-    /** The arguments with info lines: the ready word is an info line, so the run must write them. */
+    /** The arguments with info lines, as the core's own default has them. */
     private fun withInfoLines(arguments: List<String>): List<String> =
         if (showsInfo(arguments)) arguments else AetherArgs.withoutOption(arguments, "--log-level") + listOf("--log-level", "info")
 
@@ -516,8 +505,6 @@ object AetherIdentityManager {
      */
     fun sharesIdentity(first: AetherProtocol, second: AetherProtocol): Boolean =
         first.overMasque == second.overMasque
-
-    internal fun isRegistered(line: String): Boolean = keysRegistered.containsMatchIn(line)
 
     /**
      * Gathers new keys in [renewalDir] through [register] and moves them over the keys in [workDir]
