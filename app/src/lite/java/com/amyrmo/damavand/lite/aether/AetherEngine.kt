@@ -106,6 +106,9 @@ object AetherEngine {
 
     val isRunning: Boolean get() = session != null
 
+    /** Audit-1029 (M18/M20): true while a key renewal owns the core — no session may start then. */
+    val isRenewing: Boolean get() = oneShotActive
+
     /** What to tell the user of the session core that ended on its own last. */
     fun stoppedMessage(): String? = stoppedChainEnd ?: if (stoppedForEchKey) {
         NO_ECH_KEY_TEXT
@@ -131,12 +134,14 @@ object AetherEngine {
      * Starts the session job for [core]. Any running session is ended
      * first, so a start that follows comes up only once the old job is
      * gone. [onExit] runs when the job ends on its own (not when [stop]
-     * ends it — the caller already knows then). A no-op while a key
-     * renewal runs: the renewal owns the core until it finishes.
+     * ends it — the caller already knows then). Returns false (and
+     * starts nothing) while a key renewal runs: the renewal owns the
+     * core until it finishes — Audit-1029 (M18), so the caller can
+     * say "renewal running" instead of a generic "Aether failed".
      */
     @Synchronized
-    fun start(context: Context, core: AetherCore, onExit: () -> Unit) {
-        startLocked(context, core, onExit)
+    fun start(context: Context, core: AetherCore, onExit: () -> Unit): Boolean {
+        return startLocked(context, core, onExit)
     }
 
     /**
@@ -152,14 +157,13 @@ object AetherEngine {
     @Synchronized
     fun startIfIdle(context: Context, core: AetherCore, onExit: () -> Unit): Boolean {
         if (session != null || oneShotActive) return false
-        startLocked(context, core, onExit)
-        return true
+        return startLocked(context, core, onExit)
     }
 
-    private fun startLocked(context: Context, core: AetherCore, onExit: () -> Unit) {
+    private fun startLocked(context: Context, core: AetherCore, onExit: () -> Unit): Boolean {
         if (oneShotActive) {
             AppLog.w(TAG, "AetherCore: a key renewal is running; the session start is refused")
-            return
+            return false
         }
         val old = session
         session = null
@@ -183,7 +187,7 @@ object AetherEngine {
         } catch (e: Exception) {
             AppLog.e(TAG, "AetherCore: failed to start the core", e)
             onExit()
-            return
+            return false
         }
         val next = Session(
             core.port,
@@ -196,6 +200,7 @@ object AetherEngine {
         stoppedChainEnd = null
         stoppedError = null
         thread(name = "aether-core-poll", isDaemon = true) { pollSession(next) }
+        return true
     }
 
     /**
@@ -379,12 +384,95 @@ object AetherEngine {
             .takeIf { it.isNotEmpty() }?.joinToString(":")?.let { set("SSL_CERT_DIR", it) }
         set("HOME", workDir.absolutePath)
         set("TMPDIR", context.cacheDir.absolutePath)
-        if ("--tor" !in arguments && "--tor-reverse" !in arguments && "--tor-only" !in arguments) set("AETHER_TOR", "")
-        if ("--psiphon" !in arguments && "--psiphon-reverse" !in arguments && "--psiphon-only" !in arguments) set("AETHER_PSIPHON", "")
-        if ("--upstream" !in arguments) set("AETHER_UPSTREAM", "")
-        if (AetherArgs.PSIPHON_SERVER_ENTRIES !in arguments) set("AETHER_PSIPHON_SERVER_ENTRIES", "")
-        if ("--tor-bridge" !in arguments && "--tor-bridges" !in arguments && "--no-tor-bridges" !in arguments) set("AETHER_TOR_BRIDGES", "")
-        if ("--exit-loc" !in arguments) set("AETHER_EXIT_LOC", "")
+        // Audit-1029 (C3, app-side defence in depth): the core's
+        // argument parser only ever sets/appends its variables, so
+        // a run inherits a stale value from the run before it
+        // unless the app clears it first. The *append* variables
+        // are reset to "" UNCONDITIONALLY, before the core starts,
+        // even when the argv names them — append reads the
+        // pre-existing value, so a conditional reset is skipped
+        // exactly on the runs that accumulate (a deleted bridge
+        // tried forever, six --tor-pt entries per run).
+        set("AETHER_TOR_BRIDGES", "")
+        set("AETHER_TOR_PT", "")
+        set("AETHER_TOR_PT_DIR", "")
+        // Every other variable buildArguments / buildFinalArguments
+        // / AetherKeys.arguments / the fingerprint arguments can
+        // set, reset to "" where the argv names no flag for it.
+        // Empty is the core's own "off" for each of these (vendored
+        // tor.rs, psiphon.rs, upstream.rs, exitloc.rs, and the
+        // one-way fingerprint flags, which a fingerprint without
+        // them leaves unset). The always-set variables (--bind,
+        // --config / --masque-config / --wg-config, --log-level,
+        // --h2/--h3, --psiphon-config / --psiphon-dir / --psiphon-bin)
+        // are overwritten by parse_args on every run and need no reset.
+        val resets = listOf(
+            listOf("--tor", "--tor-reverse", "--tor-only") to "AETHER_TOR",
+            listOf("--psiphon", "--psiphon-reverse", "--psiphon-only") to "AETHER_PSIPHON",
+            listOf("--upstream") to "AETHER_UPSTREAM",
+            listOf("--http-proxy") to "AETHER_HTTP_PROXY",
+            listOf(AetherArgs.PSIPHON_SERVER_ENTRIES) to "AETHER_PSIPHON_SERVER_ENTRIES",
+            listOf("--exit-loc") to "AETHER_EXIT_LOC",
+            listOf("--tor-bridge-file") to "AETHER_TOR_BRIDGE_FILE",
+            listOf("--tor-relays") to "AETHER_TOR_RELAYS",
+            listOf("--tor-relay-ports") to "AETHER_TOR_RELAY_PORTS",
+            listOf("--tor-bind") to "AETHER_TOR_BIND",
+            listOf("--tor-http") to "AETHER_TOR_HTTP",
+            listOf("--tor-dir") to "AETHER_TOR_DIR",
+            listOf("--psiphon-bind") to "AETHER_PSIPHON_BIND",
+            listOf("--psiphon-http") to "AETHER_PSIPHON_HTTP",
+            listOf("--psiphon-mode") to "AETHER_PSIPHON_MODE",
+            listOf("--psiphon-cdn-ips") to "AETHER_PSIPHON_CDN_IPS",
+            listOf("--psiphon-cdn-sni") to "AETHER_PSIPHON_CDN_SNI",
+            listOf("--psiphon-cdn-sets") to "AETHER_PSIPHON_CDN_SETS",
+            listOf("--psiphon-region") to "AETHER_PSIPHON_REGION",
+            listOf("--protocol", "--masque", "--wg", "--wireguard", "--warp", "--gool", "--wiw", "--gool-peer", "--gool-classic", "--mim", "--masque-in-masque") to "AETHER_PROTOCOL",
+            listOf("--scan", "--turbo", "--balanced", "--thorough", "--verified", "--stealth", "--ironclad") to "AETHER_SCAN",
+            listOf("--ip", "-4", "-6", "--dual") to "AETHER_IP",
+            listOf("--quick-reconnect", "--no-quick-reconnect") to "AETHER_QUICK_RECONNECT",
+            listOf("--dns") to "AETHER_DNS",
+            listOf("--noize") to "AETHER_NOIZE",
+            listOf("--masque-sni") to "AETHER_MASQUE_SNI",
+            listOf("--fragment") to "AETHER_MASQUE_H2_FRAGMENT",
+            listOf("--fragment-size") to "AETHER_MASQUE_H2_FRAGMENT_SIZE",
+            listOf("--fragment-delay") to "AETHER_MASQUE_H2_FRAGMENT_DELAY",
+            listOf("--ech") to "AETHER_ECH",
+            listOf("--ech-dns") to "AETHER_ECH_DNS",
+            listOf("--ech-domain") to "AETHER_ECH_DOMAIN",
+            listOf("--peer") to "AETHER_PEER",
+            listOf("--wg-peer") to "AETHER_WG_PEER",
+            listOf("--gool-peer") to "AETHER_GOOL_INNER",
+            listOf("--gool-classic") to "AETHER_GOOL_MODE",
+            listOf("--wiw-outer", "--gool-outer", "--outer-peer") to "AETHER_WIW_OUTER_PEER",
+            listOf("--wiw-inner", "--gool-inner", "--inner-peer") to "AETHER_WIW_INNER_PEER",
+            listOf("--wiw-peers", "--gool-peers", "--wiw-scan", "--gool-scan") to "AETHER_WIW_PEERS",
+            listOf("--mim-outer") to "AETHER_MIM_OUTER_PEER",
+            listOf("--mim-inner") to "AETHER_MIM_INNER_PEER",
+            listOf("--mim-peers", "--mim-scan") to "AETHER_MIM_PEERS",
+            listOf("--register") to "AETHER_REGISTER",
+            listOf("--api-address") to "AETHER_API_ADDRESS",
+            listOf("--api-sni") to "AETHER_API_SNI",
+            listOf("--api-host") to "AETHER_API_HOST",
+            listOf("--tls-ciphers") to "AETHER_TLS_CIPHERS",
+            listOf("--tls13-ciphers") to "AETHER_TLS13_CIPHERS",
+            listOf("--tls-groups") to "AETHER_TLS_GROUPS",
+            listOf("--tls-key-shares") to "AETHER_TLS_KEY_SHARES",
+            listOf("--tls-sigalgs") to "AETHER_TLS_SIGALGS",
+            listOf("--tls-cert-compression") to "AETHER_TLS_CERT_COMPRESSION",
+            listOf("--tls-alps") to "AETHER_TLS_ALPS",
+            listOf("--tls-trust-anchors") to "AETHER_TLS_TRUST_ANCHORS",
+            listOf("--tls-server-padding") to "AETHER_TLS_SERVER_PADDING",
+            listOf("--disable-grease") to "AETHER_DISABLE_GREASE",
+            listOf("--enable-grease-sigalgs") to "AETHER_ENABLE_GREASE_SIGALGS",
+            listOf("--enable-ech-grease") to "AETHER_ENABLE_ECH_GREASE",
+            listOf("--disable-ocsp-stapling") to "AETHER_DISABLE_OCSP_STAPLING",
+            listOf("--disable-sct") to "AETHER_DISABLE_SCT",
+            listOf("--disable-session-ticket") to "AETHER_DISABLE_SESSION_TICKET",
+            listOf("--disable-extension-permutation") to "AETHER_DISABLE_EXTENSION_PERMUTATION",
+        )
+        for ((flags, name) in resets) {
+            if (flags.none { it in arguments }) set(name, "")
+        }
     }
 
     /** The core's log level: the app's core log level, mapped onto the levels the core accepts. */
@@ -561,10 +649,22 @@ object AetherEngine {
                 return false
             }
             val deadline = System.currentTimeMillis() + timeoutMs
+            val startedAt = System.currentTimeMillis()
+            var lastHeartbeatSec = 0L
             var ok = false
             try {
                 while (System.currentTimeMillis() < deadline) {
                     currentCoroutineContext().ensureActive()
+                    // Audit-1029 (M21): the job prints no log lines
+                    // while it registers, so the keys page stayed
+                    // quiet for up to 4 minutes and read as hung —
+                    // a heartbeat every ~15 s says it is still
+                    // working, with the elapsed time.
+                    val elapsedSec = (System.currentTimeMillis() - startedAt) / 1000
+                    if (elapsedSec >= 15 && elapsedSec - lastHeartbeatSec >= 15) {
+                        lastHeartbeatSec = elapsedSec
+                        onOutput("هنوز در حال ثبت‌نام است… $elapsedSec ثانیه گذشت")
+                    }
                     val reply = runCatching { XrayCore.aetherJobPoll(jobId) }.getOrNull()
                     val poll = reply?.let(::parsePoll)
                     if (poll?.optString("state") == "done") {
