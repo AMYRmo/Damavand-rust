@@ -38,9 +38,14 @@ fun isValidRoutingPattern(raw: String): Boolean {
     val prefix = pattern.substring(0, colon)
     val rest = pattern.substring(colon + 1)
     if (rest.isEmpty()) return false
+    // Audit-1029 (m23): the prefix match is case-sensitive on
+    // purpose — an uppercase GEOSITE:/GEOIP: prefix is a dead rule
+    // (the core strips only the lowercase spelling), so it is
+    // rejected here instead of saved.
     if (prefix !in setOf(
             "domain", "full", "domain-keyword", "domain-suffix",
-            "geosite", "geoip", "ip", "ext", "regexp", "port", "source"
+            "geosite", "geoip", "ip", "ext", "ext-ip", "ext-domain",
+            "ext-site", "regexp", "port", "source"
         )
     ) return false
     return when (prefix) {
@@ -63,13 +68,31 @@ fun isValidRoutingPattern(raw: String): Boolean {
             }
         }
         "source" -> isValidIpv4(rest) || isValidCidr(rest)
-        "ext" -> rest.isNotEmpty() && !rest.contains(':')
+        // Audit-1029 (M23): the old branch accepted exactly the
+        // form the parser rejects (ext:geosite.dat, no colon) and
+        // rejected the valid one (ext:geosite.dat:cn). An external
+        // reference must be file:code — the file, then the code
+        // (which may carry @attribute filters, as geosite: does).
+        "ext", "ext-ip", "ext-domain", "ext-site" -> {
+            val parts = rest.split(':')
+            parts.size == 2 && parts[0].isNotEmpty() &&
+                parts[0].all { it.isLetterOrDigit() || it in ".-_" } &&
+                isValidGeoCode(parts[1])
+        }
         // The core uses Go RE2, not Java Regex: reject lookahead,
         // lookbehind and backreferences at validation time, or a
         // Java-valid pattern fails at core start.
         "regexp" -> runCatching { Regex(rest); true }.getOrDefault(false) &&
             !Regex("\\(\\?<?[=!]|\\[1-9]").containsMatchIn(rest)
         else -> false
+    }
+}
+
+/** Audit-1029 (M23): a geodata code, with optional @attribute filters (as the parser accepts). */
+private fun isValidGeoCode(value: String): Boolean {
+    if (value.isEmpty()) return false
+    return value.split('@').all { part ->
+        part.isNotEmpty() && part.all { it.isLetterOrDigit() || it in "-_" }
     }
 }
 
