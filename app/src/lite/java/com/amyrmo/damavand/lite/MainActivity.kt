@@ -44,6 +44,7 @@ import com.amyrmo.damavand.lite.ui.ConnectionUiState
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.LiteBottomBar
 import com.amyrmo.damavand.lite.ui.components.LiteHeader
+import com.amyrmo.damavand.lite.ui.screens.ConnectionDetailsScreen
 import com.amyrmo.damavand.lite.ui.screens.LogsScreen
 import com.amyrmo.damavand.lite.ui.screens.PerAppScreen
 import com.amyrmo.damavand.lite.ui.screens.PeakHomeScreen
@@ -530,6 +531,7 @@ private fun LiteRoot(
                             SubScreen.PER_APP -> PerAppScreen(vm = vm, onBack = { subScreen = null })
                             SubScreen.LOGS -> LogsScreen(vm = vm, onBack = { subScreen = null })
                             SubScreen.QR_SCAN -> ScannerScreen(vm = vm, onBack = { subScreen = null })
+                            SubScreen.CONNECTION_DETAILS -> ConnectionDetailsScreen(vm = vm, connection = connection, onBack = { subScreen = null })
                         }
                     } else {
                         TabContent(
@@ -549,6 +551,7 @@ private fun LiteRoot(
                             onImportFile = onImportFile,
                             onImportGeo = onImportGeo,
                             onOpenQrScan = { subScreen = SubScreen.QR_SCAN },
+                            onOpenConnectionDetails = { subScreen = SubScreen.CONNECTION_DETAILS },
                             summitScroll = summitScroll,
                             portalScroll = portalScroll,
                             peakScroll = peakScroll,
@@ -590,6 +593,7 @@ private fun TabContent(
     onImportFile: () -> Unit,
     onImportGeo: (String) -> Unit,
     onOpenQrScan: () -> Unit,
+    onOpenConnectionDetails: () -> Unit,
     summitScroll: androidx.compose.foundation.ScrollState,
     portalScroll: androidx.compose.foundation.ScrollState,
     peakScroll: androidx.compose.foundation.ScrollState,
@@ -650,7 +654,7 @@ private fun TabContent(
             onImportFile = onImportFile,
             onOpenSubscriptions = { onNavigate(SubScreen.SUBSCRIPTIONS) },
         )
-        2 -> StatsScreen(vm = vm, connection = connection, scrollState = statsScroll)
+        2 -> StatsScreen(vm = vm, connection = connection, scrollState = statsScroll, onOpenConnectionDetails = onOpenConnectionDetails)
         3 -> SettingsScreen(
             vm = vm,
             scrollState = settingsScroll,

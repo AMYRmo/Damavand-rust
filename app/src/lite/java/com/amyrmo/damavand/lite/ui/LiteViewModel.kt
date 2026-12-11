@@ -21,6 +21,8 @@ import com.amyrmo.damavand.lite.AppLog
 import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.AutoSelect
 import com.amyrmo.damavand.lite.AutoSelectIds
+import com.amyrmo.damavand.lite.DnsLeakCheck
+import com.amyrmo.damavand.lite.SpeedTest
 import com.amyrmo.damavand.lite.aether.AetherArgs
 import com.amyrmo.damavand.lite.aether.AetherDelayTester
 import com.amyrmo.damavand.lite.aether.AetherEngine
@@ -120,6 +122,28 @@ enum class StatsRange(val days: Int) { TODAY(1), WEEK(7), MONTH(30) }
 /** A subscription error shown under its card: a string plus an
  *  optional number (the HTTP status, 1.0.1.2 #111). */
 data class SubError(val resId: Int, val arg: Int? = null)
+
+/** Speed test phases (Wave B, items 2 + 9). */
+enum class SpeedTestPhase { LATENCY, DOWNLOAD, UPLOAD }
+
+/** In-tunnel speed test state (Wave B, items 2 + 9). */
+sealed interface SpeedTestState {
+    data object Idle : SpeedTestState
+    data class Running(val phase: SpeedTestPhase, val downBytesPerSec: Long, val upBytesPerSec: Long) : SpeedTestState
+    data class Done(val downBytesPerSec: Long, val upBytesPerSec: Long, val pingMs: Long) : SpeedTestState
+    data object Failed : SpeedTestState
+}
+
+/** DNS leak check verdict (Wave B, item 9). */
+enum class DnsLeakVerdict { NO_LEAK, LEAK, UNKNOWN }
+
+/** DNS leak check state (Wave B, item 9). */
+sealed interface DnsLeakState {
+    data object Idle : DnsLeakState
+    data object Running : DnsLeakState
+    data class Done(val exitIp: String, val tunnelResolverIp: String?, val systemResolverIp: String?, val verdict: DnsLeakVerdict) : DnsLeakState
+    data object Failed : DnsLeakState
+}
 
 class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -670,6 +694,114 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     /** Cancel a running test-all / real-test-all (3.2.18, #62). */
     fun cancelTestAll() {
         testJob?.cancel()
+    }
+
+    // ---- speed test + DNS leak check (Wave B, items 2 + 9) ----
+
+    private val _speedTest = MutableStateFlow<SpeedTestState>(SpeedTestState.Idle)
+    val speedTest: StateFlow<SpeedTestState> = _speedTest.asStateFlow()
+    private var speedTestJob: Job? = null
+
+    private val _dnsLeak = MutableStateFlow<DnsLeakState>(DnsLeakState.Idle)
+    val dnsLeak: StateFlow<DnsLeakState> = _dnsLeak.asStateFlow()
+
+    /**
+     * Run the in-tunnel speed test for the current session. Refused
+     * while disconnected — without a live tunnel there is nothing to
+     * measure through, and testing the phone's direct internet would
+     * report a speed that is not the VPN's. The live SOCKS port comes
+     * from the service (the random-port setting changes it per
+     * connect), not from settings.
+     */
+    fun runSpeedTest() {
+        if (_speedTest.value is SpeedTestState.Running) return
+        if (_connection.value.state != ConnState.CONNECTED) return
+        val port = LiteVpnService.liveSocksPort
+        speedTestJob?.cancel()
+        speedTestJob = viewModelScope.launch(Dispatchers.IO) {
+            _speedTest.value = SpeedTestState.Running(SpeedTestPhase.LATENCY, 0, 0)
+            try {
+                val result = SpeedTest.run(port) { phase, down, up ->
+                    _speedTest.value = SpeedTestState.Running(
+                        when (phase) {
+                            SpeedTest.Phase.LATENCY -> SpeedTestPhase.LATENCY
+                            SpeedTest.Phase.DOWNLOAD -> SpeedTestPhase.DOWNLOAD
+                            SpeedTest.Phase.UPLOAD -> SpeedTestPhase.UPLOAD
+                        },
+                        down,
+                        up
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    _speedTest.value = SpeedTestState.Done(
+                        result.downBytesPerSec,
+                        result.upBytesPerSec,
+                        result.pingMs
+                    )
+                }
+            } catch (e: CancellationException) {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    _speedTest.value = SpeedTestState.Idle
+                }
+                throw e
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    _speedTest.value = SpeedTestState.Failed
+                }
+            }
+        }
+    }
+
+    /** Cancel a running speed test (the state returns to Idle). */
+    fun cancelSpeedTest() {
+        speedTestJob?.cancel()
+    }
+
+    /**
+     * Run the DNS leak check: the test hostname resolved through the
+     * tunnel's configured resolver and through the system resolver,
+     * then compared. Refused while disconnected — with no tunnel the
+     * comparison has no "inside the tunnel" side to compare against.
+     * The verdict compares resolver IPs with each other: same
+     * resolver → no leak; different resolvers → leak; either side
+     * unanswered, or a FakeDNS placeholder answer (198.18/19.x.x),
+     * → inconclusive, never a leak verdict.
+     */
+    fun runDnsLeakCheck() {
+        if (_dnsLeak.value is DnsLeakState.Running) return
+        if (_connection.value.state != ConnState.CONNECTED) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _dnsLeak.value = DnsLeakState.Running
+            val exitIp = _connection.value.ip
+            val resolver = try {
+                settings.dnsServersNow()
+            } catch (_: Exception) {
+                "8.8.8.8,1.1.1.1"
+            }.split(",")
+                .map { it.trim() }
+                .firstOrNull { it.matches(Regex("[0-9.:]+")) }
+                ?: "8.8.8.8"
+            val result = runCatching { DnsLeakCheck.run(resolver) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (result == null) {
+                    _dnsLeak.value = DnsLeakState.Failed
+                    return@withContext
+                }
+                val verdict = when {
+                    result.tunnelResolverIp == null || result.systemResolverIp == null -> DnsLeakVerdict.UNKNOWN
+                    result.systemResolverIp.startsWith("198.18.") ||
+                        result.systemResolverIp.startsWith("198.19.") -> DnsLeakVerdict.UNKNOWN
+                    result.tunnelResolverIp == result.systemResolverIp -> DnsLeakVerdict.NO_LEAK
+                    else -> DnsLeakVerdict.LEAK
+                }
+                _dnsLeak.value = DnsLeakState.Done(
+                    exitIp,
+                    result.tunnelResolverIp,
+                    result.systemResolverIp,
+                    verdict
+                )
+            }
+        }
     }
 
     // ---- subscription import ----
@@ -1660,8 +1792,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      * profile's own Xray instance. Sequential (the core is a singleton)
      * and refused while connected, because starting a test instance
      * would stop the live tunnel.
+     *
+     * Wave B (item 2): [onDone] runs after a full sweep, like
+     * [testAll]'s — the subscription auto-actions (sort / remove)
+     * now hang off the RealPing results instead of the TCP sweep.
      */
-    fun testAllRealPing() {
+    fun testAllRealPing(onDone: (() -> Unit)? = null) {
         if (_isTesting.value) return
         if (_connection.value.state == ConnState.CONNECTED ||
             _connection.value.state == ConnState.CONNECTING
@@ -1711,6 +1847,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     testJob = null
                 }
             }
+            // Reached only on a full run — a cancel throws out of the
+            // try above, so post-test actions (onDone) are skipped.
+            withContext(Dispatchers.Main) { onDone?.invoke() }
         }
         realPingJob = testJob
     }
@@ -2496,6 +2635,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      * PattNG subscription post-update actions (3.2.0): auto-test after
      * an update, then auto-sort and auto-remove-invalid once the test
      * finishes. Each toggle is independent.
+     *
+     * Wave B (item 2): the test is RealPing — a real tunnel test per
+     * profile — so the sort orders by real-traffic pings and the
+     * remove step runs on RealPing results. RealPing starts its own
+     * core per profile and refuses while connected, so beside a live
+     * tunnel the TCP sweep ([testAll]) stays as the fallback. The
+     * remove step itself is unchanged and parse-based: a failed ping
+     * is not an invalid profile (1.0.16, audit DATA-1).
      */
     private fun runSubscriptionAutoActions() {
         viewModelScope.launch {
@@ -2503,14 +2650,22 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             val autoSort = try { settings.subAutoSortNow() } catch (_: Exception) { false }
             val autoRemove = try { settings.subAutoRemoveInvalidNow() } catch (_: Exception) { false }
             if (!autoTest && !autoSort && !autoRemove) return@launch
-            if (autoTest) {
-                testAll {
-                    if (autoSort) sortProfilesByPing()
-                    if (autoRemove) deleteInvalidProfiles()
-                }
-            } else {
+            val afterTest = {
                 if (autoSort) sortProfilesByPing()
                 if (autoRemove) deleteInvalidProfiles()
+            }
+            if (autoTest) {
+                val connected = _connection.value.state == ConnState.CONNECTED ||
+                    _connection.value.state == ConnState.CONNECTING
+                if (connected) {
+                    // RealPing cannot run beside a live tunnel —
+                    // fall back to the TCP sweep for this update.
+                    testAll { afterTest() }
+                } else {
+                    testAllRealPing { afterTest() }
+                }
+            } else {
+                afterTest()
             }
         }
     }

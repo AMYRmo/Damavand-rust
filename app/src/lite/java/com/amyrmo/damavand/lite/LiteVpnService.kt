@@ -87,6 +87,16 @@ class LiteVpnService : VpnService() {
         @Volatile
         var tunnelConnected = false
 
+        /**
+         * The SOCKS port the live tunnel actually listens on (Wave B):
+         * the configured port, or the random one when the random-port
+         * setting is on — the ViewModel reads this for the in-tunnel
+         * speed test instead of guessing from settings. Synced in
+         * startTunnel beside activeSocksPort.
+         */
+        @Volatile
+        var liveSocksPort: Int = SOCKS_PORT
+
         // 3.2.26 (Oblivion GeoService._providers/_ispProviders): the
         // location chain — Cloudflare trace first, then ipwho.is,
         // ipinfo.io, ipapi.co, ip-api.com. One endpoint is not
@@ -972,6 +982,7 @@ class LiteVpnService : VpnService() {
             true
         }
         activeSocksPort = if (dynamicPort) (20000..39900).random() else settings0.socksPort
+        liveSocksPort = activeSocksPort
         activeTestPort = (activeSocksPort + 100).coerceAtMost(65535)
         proxyOnlyMode = proxyOnly
         // 3.2.10 (PattNG root mode): root wins over proxy-only — both
