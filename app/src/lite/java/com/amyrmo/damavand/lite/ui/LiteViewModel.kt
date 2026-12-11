@@ -714,7 +714,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     private var dnsScanJob: Job? = null
 
     /** The live tunnel's SOCKS port (0 when the service never published one). */
-    private fun liveSocksPort(): Int {
+    private suspend fun liveSocksPort(): Int {
         val live = LiteVpnService.liveSocksPort
         if (live > 0) return live
         return runCatching { settings.socksPortNow() }.getOrElse { 1082 }

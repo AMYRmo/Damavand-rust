@@ -347,7 +347,7 @@ object DnsScanner {
             // exit, so the probe never leaks a lookup to the local DNS.
             raw.connect(InetSocketAddress.createUnresolved(host, port), timeoutMs)
             raw.soTimeout = timeoutMs
-            val ssl = SSLSocketFactory.getDefault().createSocket(raw, host, port, true) as javax.net.ssl.SSLSocket
+            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, port, true) as javax.net.ssl.SSLSocket
             ssl.soTimeout = timeoutMs
             try {
                 ssl.startHandshake()
