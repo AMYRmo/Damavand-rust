@@ -430,8 +430,8 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 rule = null,
                 existingPatterns = rules.map { it.pattern }.toSet(),
                 onDismiss = { showAddRule = false },
-                onSave = { name, pattern, action, _ ->
-                    vm.addRoutingRule(name, pattern, action)
+                onSave = { name, pattern, action, _, network ->
+                    vm.addRoutingRule(name, pattern, action, network)
                     showAddRule = false
                 }
             )
@@ -446,13 +446,14 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 rule = editing,
                 existingPatterns = rules.filter { it.id != editing.id }.map { it.pattern }.toSet(),
                 onDismiss = { ruleToEditId = null },
-                onSave = { name, pattern, action, locked ->
+                onSave = { name, pattern, action, locked, network ->
                     vm.updateRoutingRule(
                         editing.copy(
                             name = name.trim().ifEmpty { pattern.trim() },
                             pattern = pattern.trim(),
                             action = action,
-                            locked = locked
+                            locked = locked,
+                            network = network
                         )
                     )
                     ruleToEditId = null
@@ -718,7 +719,17 @@ private fun ReorderableCollectionItemScope.RoutingRuleRow(
                 text = stringResource(actionRes) +
                     // 1.0.6 (PattNG P76): a locked ruleset rule says so
                     // next to its action, and has no delete button.
-                    if (rule.locked) " • " + stringResource(R.string.routing_rule_locked) else "",
+                    if (rule.locked) " • " + stringResource(R.string.routing_rule_locked) else "" +
+                    // Wave B item 5: a network-scoped rule says which
+                    // network it applies on ("any" rules say nothing).
+                    if (rule.network != "any") " • " + stringResource(
+                        when (rule.network) {
+                            "wifi" -> R.string.routing_network_wifi
+                            "mobile" -> R.string.routing_network_mobile
+                            "ethernet" -> R.string.routing_network_ethernet
+                            else -> R.string.routing_network_any
+                        }
+                    ) else "",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = when (rule.action) {
@@ -788,12 +799,16 @@ private fun RuleDialog(
     rule: RoutingRule?,
     existingPatterns: Set<String> = emptySet(),
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Boolean) -> Unit
+    onSave: (String, String, String, Boolean, String) -> Unit
 ) {
     var name by rememberSaveable { mutableStateOf(rule?.name ?: "") }
     var pattern by rememberSaveable { mutableStateOf(rule?.pattern ?: "") }
     var action by rememberSaveable { mutableStateOf(rule?.action ?: "proxy") }
     var locked by rememberSaveable { mutableStateOf(rule?.locked ?: false) }
+    // Wave B item 5: the network this rule applies on — "any"
+    // (every network) is the default, so an old rule keeps
+    // applying everywhere until the user scopes it.
+    var network by rememberSaveable { mutableStateOf(rule?.network ?: "any") }
     // 1.0.20 (audit): the dialog used to accept duplicates and
     // invalid patterns — both silently saved a rule that matches
     // nothing. Validate live and block the save.
@@ -931,6 +946,57 @@ private fun RuleDialog(
                         )
                     }
                 }
+                // Wave B item 5: the network this rule applies on.
+                // A scoped rule only reaches the core config while
+                // the device is on that network (the service rebuilds
+                // the config when the type changes mid-session).
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.routing_rule_network),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn
+                )
+                Spacer(Modifier.height(4.dp))
+                for ((value, res) in listOf(
+                    "any" to R.string.routing_network_any,
+                    "wifi" to R.string.routing_network_wifi,
+                    "mobile" to R.string.routing_network_mobile,
+                    "ethernet" to R.string.routing_network_ethernet,
+                )) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clickable { network = value }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .border(1.5.dp, LiteColors.hairlineStrong, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (network == value) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(LiteColors.accent, CircleShape)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = stringResource(res),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                }
             }
             // Lock (1.0.6): only when editing — a new rule starts
             // unlocked.
@@ -965,7 +1031,7 @@ private fun RuleDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(name, pattern, action, locked) },
+                onClick = { onSave(name, pattern, action, locked, network) },
                 enabled = pattern.isNotBlank() && patternErrorRes == null
             ) {
                 Text(
