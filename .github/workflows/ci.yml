@@ -56,7 +56,11 @@ jobs:
           set -e
           ls -l app/libs/dmcore-mobile-0.11.2.aar
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            for lib in libtor libobfs4proxy libsnowflake libconjure libsnispoof libhev-socks5-tunnel libzeptun-jni libpsiphon-tunnel-core liblyrebird libhevsockstun; do
+            # 1.0.33: libc++_shared.so is the C++ runtime the rewritten
+            # DMcore (0.11.x) libxray_ffi.so needs — 1.0.29–1.0.32
+            # shipped without it, so every connect died at native load.
+            # It is committed under jniLibs like the other sidecars.
+            for lib in libtor libobfs4proxy libsnowflake libconjure libsnispoof libhev-socks5-tunnel libzeptun-jni libpsiphon-tunnel-core liblyrebird libhevsockstun libc++_shared; do
               [ -f "app/src/main/jniLibs/$abi/$lib.so" ] || { echo "::error::$abi/$lib.so is missing"; exit 1; }
             done
           done
