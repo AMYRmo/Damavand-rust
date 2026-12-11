@@ -633,6 +633,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     // ---- geo ----
     val geoState = geo.state
 
+    // Wave B (item 3): the selected geo-file source ("fdeghy"
+    // default) — Settings shows the picker, downloadGeo uses it.
+    val geoSource = settings.geoSource
+
+    fun setGeoSource(id: String) {
+        viewModelScope.launch { settings.setGeoSource(id) }
+    }
+
     // 1.0.6 (PattNG P76, 0a55a90f): which asset file is downloading
     // from its URL right now (geoip / geosite / psiphon), or null.
     // The Settings row for that asset shows a spinner while set.
@@ -2958,6 +2966,8 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             onDone(RulesetImporter.ImportResult.Failed)
             return
         }
+        if (_rulesetImport.value == RulesetImportState.Importing) return
+        _rulesetImport.value = RulesetImportState.Importing
         viewModelScope.launch(Dispatchers.IO) {
             val connected = _connection.value.state == ConnState.CONNECTED
             val proxyOn = settings.httpProxy.first()
@@ -2969,6 +2979,57 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             )
             withContext(Dispatchers.Main) {
                 refreshRouting()
+                publishRulesetResult(result)
+                onDone(result)
+            }
+        }
+    }
+
+    // ---- ruleset import via QR (Wave B, item 4) ----
+    private val _rulesetImport = MutableStateFlow<RulesetImportState>(RulesetImportState.Idle)
+    val rulesetImport: StateFlow<RulesetImportState> = _rulesetImport.asStateFlow()
+
+    sealed interface RulesetImportState {
+        data object Idle : RulesetImportState
+        data object Importing : RulesetImportState
+        data class Imported(val result: RulesetImporter.ImportResult.Imported) : RulesetImportState
+        data object Failed : RulesetImportState
+        data object Empty : RulesetImportState
+    }
+
+    fun resetRulesetImport() {
+        _rulesetImport.value = RulesetImportState.Idle
+    }
+
+    private fun publishRulesetResult(result: RulesetImporter.ImportResult) {
+        _rulesetImport.value = when (result) {
+            is RulesetImporter.ImportResult.Imported -> RulesetImportState.Imported(result)
+            RulesetImporter.ImportResult.Failed -> RulesetImportState.Failed
+            RulesetImporter.ImportResult.Empty -> RulesetImportState.Empty
+        }
+    }
+
+    /**
+     * Import a ruleset from raw JSON text (Wave B, item 4): the QR
+     * path — a scanned QR code can carry the ruleset JSON itself
+     * instead of a URL. Same conversion + merge as the URL import.
+     */
+    fun importRulesetText(text: String, onDone: (RulesetImporter.ImportResult) -> Unit = {}) {
+        if (_rulesetImport.value == RulesetImportState.Importing) return
+        _rulesetImport.value = RulesetImportState.Importing
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = RulesetImporter.parse(text)
+            val result = if (items == null) {
+                RulesetImporter.ImportResult.Failed
+            } else {
+                RulesetImporter.importItems(
+                    routingStore, items,
+                    _profiles.value.map { it.name }.toSet(),
+                )
+            }
+            withContext(Dispatchers.Main) {
+                refreshRouting()
+                publishRulesetResult(result)
                 onDone(result)
             }
         }
@@ -3261,7 +3322,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadGeo() {
         viewModelScope.launch {
-            geo.download { percent ->
+            // Wave B (item 3): the pair downloads from the selected
+            // source — FDeghy by default.
+            val source = GeoDownloader.GeoSource.fromId(settings.geoSource.first())
+            geo.download(source) { percent ->
                 // Progress is reflected in geo.state (Downloading).
             }
         }
@@ -3290,10 +3354,18 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     val assetGeositeUrl = settings.assetGeositeUrl
     val assetPsiphonUrl = settings.assetPsiphonUrl
 
-    /** The built-in URL an asset downloads from when the user set none. */
-    fun defaultAssetUrl(kind: String): String = when (kind) {
-        "geoip" -> GeoDownloader.DEFAULT_GEOIP_URL
-        "geosite" -> GeoDownloader.DEFAULT_GEOSITE_URL
+    /** The built-in URL an asset downloads from when the user set none — per the selected geo source (Wave B, item 3). */
+    fun defaultAssetUrl(kind: String, source: String = "fdeghy"): String = when (kind) {
+        "geoip" -> when (GeoDownloader.GeoSource.fromId(source)) {
+            GeoDownloader.GeoSource.LOYALSOLDIER -> GeoDownloader.LOYALSOLDIER_GEOIP_URL
+            GeoDownloader.GeoSource.V2FLY -> "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
+            else -> GeoDownloader.DEFAULT_GEOIP_URL
+        }
+        "geosite" -> when (GeoDownloader.GeoSource.fromId(source)) {
+            GeoDownloader.GeoSource.LOYALSOLDIER -> GeoDownloader.LOYALSOLDIER_GEOSITE_URL
+            GeoDownloader.GeoSource.V2FLY -> "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
+            else -> GeoDownloader.DEFAULT_GEOSITE_URL
+        }
         "psiphon" -> com.amyrmo.damavand.lite.aether.PsiphonServerList.PSIPHON_SERVERS_URL
         else -> ""
     }
