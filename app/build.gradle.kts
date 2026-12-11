@@ -143,5 +143,5 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.camera:camera-view:1.3.4")
     implementation("com.google.android.gms:play-services-mlkit-barcode-scanning:18.3.1")
-    implementation(files("libs/dmcore-mobile-0.11.1.aar"))
+    implementation(files("libs/dmcore-mobile-0.11.2.aar"))
 }
