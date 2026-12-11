@@ -49,8 +49,8 @@ import com.amyrmo.damavand.lite.RoutingStore
 import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.SettingsStore
 import com.amyrmo.damavand.lite.Subscription
-import com.amyrmo.damavand.lite.XrayConfig
-import com.amyrmo.damavand.lite.XrayController
+import com.amyrmo.damavand.lite.DMcoreConfig
+import com.amyrmo.damavand.lite.DMcoreController
 import com.amyrmo.damavand.lite.ui.screens.SortMode
 import com.amyrmo.damavand.lite.ui.theme.AccentPalettes
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
@@ -146,7 +146,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     /** The single fastest profile by last test (lowest ping > 0).
      * 1.0.20 (audit UI-27): Aether profiles never join — they have no
      * ping and no server to test, so a stale fastest pick used to hand
-     * an Aether link to the Xray path. */
+     * an Aether link to the DMcore path. */
     val fastestProfile: Profile?
         get() = _profiles.value.filter { !it.isAether && it.lastPingMs > 0 }.minByOrNull { it.lastPingMs }
 
@@ -539,7 +539,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearLogs() = AppLog.clear()
 
-    // ---- core error log (3.2.0): the Xray error log file, written by
+    // ---- core error log (3.2.0): the DMcore error log file, written by
     // the core itself (log.error in the generated config). ----
     private val _coreLogLines = MutableStateFlow<List<String>>(emptyList())
     val coreLogLines: StateFlow<List<String>> = _coreLogLines.asStateFlow()
@@ -547,7 +547,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshCoreLog() {
         viewModelScope.launch(Dispatchers.IO) {
             val lines = try {
-                val f = java.io.File(context.filesDir, "xray-error.log")
+                val f = java.io.File(context.filesDir, "dmcore-error.log")
                 if (!f.exists()) emptyList()
                 else f.readLines().takeLast(300)
             } catch (_: Exception) {
@@ -560,7 +560,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun clearCoreLog() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                java.io.File(context.filesDir, "xray-error.log").writeText("")
+                java.io.File(context.filesDir, "dmcore-error.log").writeText("")
             } catch (_: Exception) {
             }
             _coreLogLines.value = emptyList()
@@ -632,7 +632,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 // 1.0.5: the rust variant checks its own repo (tags
                 // rust-vX.Y.Z), not the Lite repo (tags vX.Y.Z).
-                val rust = XrayConfig.RUST_CORE
+                val rust = DMcoreConfig.RUST_CORE
                 val repo = if (rust) "AMYRmo/Damavand-rust" else "AMYRmo/Damavand"
                 val url = java.net.URL(
                     "https://api.github.com/repos/$repo/releases?per_page=20"
@@ -715,7 +715,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     private var testJob: Job? = null
 
     // The running real-ping sweep (testAllRealPing), if any. It drives
-    // the process-wide XrayController — every profile it tests starts
+    // the process-wide DMcoreController — every profile it tests starts
     // a core (which stops the running one) and stops it afterwards —
     // so it must be finished before the VPN service starts its own
     // core, or the sweep kills the freshly connected tunnel.
@@ -772,7 +772,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      * (or [timeoutMs] passes). True when the service acked the stop;
      * false on timeout — the caller still proceeds, since the service
      * may already be dead, but the wait makes the common case (a
-     * slow Xray stop) land before the next step runs.
+     * slow DMcore stop) land before the next step runs.
      */
     private suspend fun disconnectAndWait(timeoutMs: Long = 8_000L): Boolean {
         val before = System.currentTimeMillis()
@@ -1078,7 +1078,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Audit-1029 (M18): a key renewal owns the core until it
         // finishes — a connect started now would be killed by the
-        // renewal's finally, or kill the renewal's exit Xray. The
+        // renewal's finally, or kill the renewal's exit DMcore. The
         // service gate covers tile/Tasker paths; this is the VM
         // choke point every UI connect path shares.
         if (_aetherKeysRenewing.value) {
@@ -1108,7 +1108,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Stop a real-ping sweep first (and wait for its finally,
             // which stops its test core): otherwise its next profile
-            // restarts XrayController and its finally stops it —
+            // restarts DMcoreController and its finally stops it —
             // tearing down the core the service just connected with.
             realPingJob?.takeIf { it.isActive }?.cancelAndJoin()
             val kill = settings.killSwitchNow()
@@ -1131,7 +1131,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     autoId?.let { putExtra(LiteVpnService.EXTRA_AUTO_ID, it) }
                 }
                 // 3.2.10 (Aether): the service builds the Aether
-                // config and starts the core beside Xray.
+                // config and starts the core beside DMcore.
                 if (aether) putExtra(LiteVpnService.EXTRA_AETHER, true)
                 if (manual) putExtra(LiteVpnService.EXTRA_MANUAL, true)
                 profileId?.let { putExtra(LiteVpnService.EXTRA_PROFILE_ID, it) }
@@ -1511,7 +1511,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         selectProfile(profile.id)
         // 1.0.20 (audit UI-29): connect() refuses Aether in root mode
         // and starts Aether through its own path — connectTo() ignored
-        // both and handed every link to Xray. Mirror connect() here.
+        // both and handed every link to DMcore. Mirror connect() here.
         if (profile.isAether) {
             if (isRootModeNow()) {
                 setConnectionError(strings.getString(R.string.aether_root_unsupported))
@@ -1729,7 +1729,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Test all with REAL ping (3.2.0, PattNG TestAllRealPing): a real
      * tunnel test per profile — the delay-test URL fetched through the
-     * profile's own Xray instance. Sequential (the core is a singleton)
+     * profile's own DMcore instance. Sequential (the core is a singleton)
      * and refused while connected, because starting a test instance
      * would stop the live tunnel.
      */
@@ -1751,9 +1751,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         testJob = viewModelScope.launch(Dispatchers.IO) {
             val geoReady = GeoDownloader(context).isReady()
             val settingsSnapshot = try {
-                settings.xraySettingsNow(RoutingStore(context))
+                settings.dmcoreSettingsNow(RoutingStore(context))
             } catch (_: Exception) {
-                XrayConfig.XraySettings()
+                DMcoreConfig.DMcoreSettings()
             }
             val testUrl = try { settings.testUrlNow() } catch (_: Exception) {
                 "https://www.google.com/generate_204"
@@ -1806,20 +1806,20 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     // 3.2.18 (#62): this is now a SUSPEND function and cooperative —
     // a cancel ends the SOCKS wait and aborts the in-flight fetch
     // instead of blocking up to the 8 s read timeout. The finally
-    // below still stops the test Xray core on every path.
+    // below still stops the test DMcore core on every path.
     private suspend fun realPingOne(
         profile: Profile,
         geoReady: Boolean,
-        settingsSnapshot: XrayConfig.XraySettings,
+        settingsSnapshot: DMcoreConfig.DMcoreSettings,
         testUrl: String,
         ipApiUrl: String,
     ): Pair<Long, String> {
         currentCoroutineContext().ensureActive()
         // The service is not running here (testAllRealPing refuses while
         // connected), so the fixed test port 1180 cannot collide.
-        val cfg = XrayConfig.buildLinks(listOf(profile.link), 1180, geoReady, settingsSnapshot)
+        val cfg = DMcoreConfig.buildLinks(listOf(profile.link), 1180, geoReady, settingsSnapshot)
             ?: return -1L to ""
-        if (!XrayController.start(cfg)) return -1L to ""
+        if (!DMcoreController.start(cfg)) return -1L to ""
         return try {
             val t0 = System.currentTimeMillis()
             while (System.currentTimeMillis() - t0 < 3000) {
@@ -1876,7 +1876,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         } catch (_: Exception) {
             -1L to ""
         } finally {
-            XrayController.stop()
+            DMcoreController.stop()
         }
     }
 
@@ -1958,7 +1958,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // 1.0.7 (U-7): the old code waited a fixed 1.5 s and only
             // reconnected when the state was exactly DISCONNECTED —
-            // a slow Xray stop (or an ERROR state) meant the restart
+            // a slow DMcore stop (or an ERROR state) meant the restart
             // silently never happened. Wait for the service's own
             // stopped broadcast, then reconnect unconditionally: a
             // failed reconnect reports itself through the connection
@@ -2024,7 +2024,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         val badIds = _profiles.value.filter {
             // 3.2.10 (Aether): an Aether profile's link is not a
             // share link — it is never invalid by the parser.
-            !it.isAether && XrayConfig.parse(it.link) == null
+            !it.isAether && DMcoreConfig.parse(it.link) == null
         }.map { it.id }.toSet()
         deleteProfiles(badIds)
     }
@@ -2279,7 +2279,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     // -- WARP keys (3.2.11, PattNG ServerAetherKeysActivity) ------------
 
-    /** The SOCKS port of the Xray the keys renewal dials out through, when it names an exit-node profile. */
+    /** The SOCKS port of the DMcore the keys renewal dials out through, when it names an exit-node profile. */
     private val renewExitPort = 10825
 
     /** Loads the keys page's settings and the keys in use (call when the keys dialog opens). The log starts fresh,
@@ -2371,10 +2371,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
      * Gets new keys as the settings say: registers them with a run of the core, which dials out through the exit-node
      * of the settings, and puts them in place of the keys in use once all of them are ready.
      *
-     * Lite adaptations (PattNG renews through a second Xray instance; Lite has none):
-     * - While a tunnel is connected the renewal is refused: the exit Xray the run needs would end the tunnel, and
+     * Lite adaptations (PattNG renews through a second DMcore instance; Lite has none):
+     * - While a tunnel is connected the renewal is refused: the exit DMcore the run needs would end the tunnel, and
      *   the keys in use belong to the running session.
-     * - With an exit-node profile named, the exit runs on Lite's own XrayController on [renewExitPort] and is
+     * - With an exit-node profile named, the exit runs on Lite's own DMcoreController on [renewExitPort] and is
      *   stopped again after the run, whatever the outcome.
      */
     fun renewAetherKeys() {
@@ -2399,10 +2399,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         val kind = AetherKeys.kindOf(arguments) ?: return
         _aetherKeysRenewing.value = true
         aetherKeysRenewJob = viewModelScope.launch {
-            // Audit-1029 (M18): the generation of the exit Xray this
+            // Audit-1029 (M18): the generation of the exit DMcore this
             // renewal starts — the finally stops it only while it is
             // still that generation, never a tunnel a connect started
-            // after it (XrayController.generation bumps on start).
+            // after it (DMcoreController.generation bumps on start).
             var exitGeneration = -1L
             try {
                 if (_connection.value.state == ConnState.CONNECTED || _connection.value.state == ConnState.CONNECTING) {
@@ -2420,17 +2420,17 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                         _aetherKeysNotice.value = strings.getString(R.string.aether_keys_exit_missing, node)
                         return@launch
                     }
-                    val cfg = XrayConfig.build(
+                    val cfg = DMcoreConfig.build(
                         exitProfile.link,
                         renewExitPort,
                         geoAvailable = false,
-                        settings = settings.xraySettingsNow(RoutingStore(context)),
+                        settings = settings.dmcoreSettingsNow(RoutingStore(context)),
                     )
-                    if (cfg == null || !XrayController.start(cfg)) {
+                    if (cfg == null || !DMcoreController.start(cfg)) {
                         _aetherKeysNotice.value = strings.getString(R.string.aether_keys_exit_failed, node)
                         return@launch
                     }
-                    exitGeneration = XrayController.generation
+                    exitGeneration = DMcoreController.generation
                     exitPort = renewExitPort
                 }
                 aetherKeysAppendLog(strings.getString(R.string.aether_keys_renewing))
@@ -2458,10 +2458,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(NonCancellable) { showAetherKeys(AetherIdentityManager.keys(context), onlyChanges = true) }
                 throw e
             } finally {
-                // Audit-1029 (M18): stop the exit Xray only when it
+                // Audit-1029 (M18): stop the exit DMcore only when it
                 // is still the core this renewal started — a connect
                 // that began after it must keep its tunnel.
-                if (exitGeneration >= 0) XrayController.stopIfGeneration(exitGeneration)
+                if (exitGeneration >= 0) DMcoreController.stopIfGeneration(exitGeneration)
                 _aetherKeysRenewing.value = false
             }
         }
@@ -3284,7 +3284,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     // 3.2.11 (PattNG ImportConfigLocal): import configs from a local
     // file — share links (one per line, plain or base64) or a full raw
-    // Xray JSON config (stored as a custom:// profile, like the manual
+    // DMcore JSON config (stored as a custom:// profile, like the manual
     // editor). onResult gets the number of newly added profiles, or -1
     // when nothing usable was found.
     fun importFile(uri: Uri, onResult: (Int) -> Unit) {

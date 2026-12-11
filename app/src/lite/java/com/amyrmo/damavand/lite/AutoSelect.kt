@@ -10,7 +10,7 @@ import org.json.JSONObject
  * Auto-select (DMcore) — a thin status reader, exactly like
  * ZedSecure's core/AutoSelect.kt. The policy (probe schedule,
  * scoring, switch hysteresis, failover) lives inside DMcore's
- * `autoselect` outbound, ported from CluvexStudio/Xray-core
+ * `autoselect` outbound, ported from the upstream autoselect implementation
  * `proxy/autoselect`; this object only polls the core's status JSON,
  * tracks the selected member and switch history for the UI, pins a
  * member on request, and reports network changes.
@@ -70,7 +70,7 @@ data class AutoSelectTuning(
     // a selected member slower than this is degraded, however
     // much better relatively than its peers (the old switchRatio
     // alone lets Auto sit on a ~1500 ms pick). Emitted into the
-    // group settings by XrayConfig.buildAutoSelect; the service's
+    // group settings by DMcoreConfig.buildAutoSelect; the service's
     // speed-drop candidate must also be under it (service file).
     val maxPickDelayMs: Int = 1000,
 )
@@ -130,7 +130,7 @@ object AutoSelect {
         initialTag: String? = null,
     ) {
         // Tuning and the remembered pick already went into the config
-        // (XrayConfig.buildAutoSelect); the reader keeps the tuning
+        // (DMcoreConfig.buildAutoSelect); the reader keeps the tuning
         // too, for the degraded flag (audit #259).
         pending = Session(profileId, memberProfiles, null, initialTag, tuning)
     }
@@ -166,8 +166,8 @@ object AutoSelect {
      */
     fun poll(): List<Event> {
         val current = _session.value ?: return emptyList()
-        if (!XrayController.isRunning) return emptyList()
-        val rawStatus = XrayController.autoselectStatusJson()
+        if (!DMcoreController.isRunning) return emptyList()
+        val rawStatus = DMcoreController.autoselectStatusJson()
         val status = parse(rawStatus)
             .firstOrNull { it.tag == GROUP_TAG }
             // The ago fields change every poll; zero them so an
@@ -254,11 +254,11 @@ object AutoSelect {
         // pinned state, and in a manual session the plain "proxy"
         // outbound is not an autoselect group at all. Refuse
         // unless an Auto session is live.
-        if (_session.value == null || !XrayController.isRunning) return false
+        if (_session.value == null || !DMcoreController.isRunning) return false
         // 1.0.20: no poll() here — the old call advanced the event
         // baseline past the pin's own switch event, so pinning never
         // logged its switch. The service poller picks it up ~1 s later.
-        return XrayController.autoselectPin(GROUP_TAG, memberTag)
+        return DMcoreController.autoselectPin(GROUP_TAG, memberTag)
     }
 
     /** The network changed: the core re-measures every member now. */
@@ -266,8 +266,8 @@ object AutoSelect {
         // 1.0.20 (audit): fire-and-forget with no session check —
         // a report with no core running vanished silently. Only
         // report into a live Auto session.
-        if (_session.value == null || !XrayController.isRunning) return
-        XrayController.autoselectNetworkChanged()
+        if (_session.value == null || !DMcoreController.isRunning) return
+        DMcoreController.autoselectNetworkChanged()
     }
 
     /**

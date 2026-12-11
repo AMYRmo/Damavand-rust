@@ -13,10 +13,10 @@ import kotlinx.serialization.json.buildJsonObject
  * survives panel refreshes.
  *
  * Differences from ZedSecure, deliberate:
- * - NO `core` field: Damavand runs a single Xray core, so a
+ * - NO `core` field: Damavand runs a single DMcore core, so a
  *   `core=singbox` param would be dead — `withCore` is not ported.
  * - The Base64 / percent helpers are Damavand's own
- *   ([XrayConfig.percentDecode], local Base64 with padding repair,
+ *   ([DMcoreConfig.percentDecode], local Base64 with padding repair,
  *   `URLEncoder` + `%20` for spaces — the same encoding
  *   ManualConfigDialog uses for link building).
  */
@@ -68,7 +68,7 @@ internal object SubscriptionPresets {
             // Audit: strip whitespace and percent-escapes (%3D padding,
             // as some panels emit) before the strict base64 decode, or
             // the whole preset was skipped for those SS links.
-            val clean = XrayConfig.percentDecode(authority.trim().replace(Regex("\\s"), ""))
+            val clean = DMcoreConfig.percentDecode(authority.trim().replace(Regex("\\s"), ""))
                 .replace('-', '+').replace('_', '/')
             val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
             String(java.util.Base64.getDecoder().decode(padded), Charsets.UTF_8)
@@ -191,9 +191,9 @@ internal object SubscriptionPresets {
             }
             val ech = preset.echConfigList.trim()
             // Audit: ECH is never emitted for the Rust core
-            // (XrayConfig gates echConfigList on !RUST_CORE) nor on
+            // (DMcoreConfig gates echConfigList on !RUST_CORE) nor on
             // Reality links, so writing ech= only misleads.
-            val echApplicable = !XrayConfig.RUST_CORE &&
+            val echApplicable = !DMcoreConfig.RUST_CORE &&
                 value("security")?.lowercase() != "reality"
             if (ech.isNotEmpty() && echApplicable) {
                 set("ech", ech)
@@ -254,7 +254,7 @@ internal object SubscriptionPresets {
         }
         // Audit: ECH is never emitted for the Rust core — do not
             // write it into the link.
-        val ech = if (XrayConfig.RUST_CORE) "" else preset.echConfigList.trim()
+        val ech = if (DMcoreConfig.RUST_CORE) "" else preset.echConfigList.trim()
         // 1.0.20: the old code wrote "fm": "" / "cs": "" instead of
         // removing the keys — a downstream parser may treat an
         // empty-string value as present-but-broken.
@@ -278,10 +278,10 @@ internal object SubscriptionPresets {
     private fun encode(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-    private fun decode(value: String): String = XrayConfig.percentDecode(value)
+    private fun decode(value: String): String = DMcoreConfig.percentDecode(value)
 
     /** Base64 with padding repaired (URL-safe first, then standard) —
-     * the same shape as XrayConfig.b64decode, which is private. */
+     * the same shape as DMcoreConfig.b64decode, which is private. */
     private fun b64decodeUtf8(text: String): String? {
         val clean = text.trim().replace(Regex("\\s"), "")
         if (clean.isEmpty()) return null

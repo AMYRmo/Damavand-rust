@@ -236,9 +236,9 @@ object AetherKeys {
  *   key files are the siblings the core derives from those paths — wg.toml, wg-secondary.toml, masque.toml,
  *   masque-secondary.toml, masque-gool.toml — not PattNG's aether-wg.toml / aether-masque.toml names.
  * - The renewal run is a one-shot core run through [AetherEngine.runOneShot], not PattNG's withProcess:
- *   Lite has no second Xray instance, so a renewal that dials out through an exit-node profile runs the
- *   exit through Lite's own XrayController (the ViewModel starts it on a spare SOCKS port and stops it
- *   after), and a renewal while a tunnel is connected is refused outright — starting that Xray would
+ *   Lite has no second DMcore instance, so a renewal that dials out through an exit-node profile runs the
+ *   exit through Lite's own DMcoreController (the ViewModel starts it on a spare SOCKS port and stops it
+ *   after), and a renewal while a tunnel is connected is refused outright — starting that DMcore would
  *   end the tunnel.
  * - No LogUtil: AppLog instead.
  */
@@ -326,7 +326,7 @@ object AetherIdentityManager {
      * [AetherKeys], and puts them in place of the keys in use once all of them are there. Until then
      * the keys in use stay where they are, untouched, so a failure, a cancellation or the app being
      * killed leaves them in use; the keys of another kind are never touched. The core dials out
-     * through the exit Xray on [exitPort], or directly when it is null. Returns the new keys, or null when the keys in use stay.
+     * through the exit DMcore on [exitPort], or directly when it is null. Returns the new keys, or null when the keys in use stay.
      */
     suspend fun renew(
         context: Context,

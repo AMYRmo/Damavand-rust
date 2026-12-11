@@ -52,7 +52,7 @@ data class AetherCore(val arguments: List<String>, val exit: AetherExit = Aether
     /**
      * PattNG: the option of the listener the app dials, see [AetherArgs.listenerFlagOf], when the core takes its
      * address but the app does not reach it there; null when it does, or when the command names none and the app gives it
-     * one. The app dials the core on 127.0.0.1 (the Xray outbound, the readiness probe, the port checks), which a listener
+     * one. The app dials the core on 127.0.0.1 (the DMcore outbound, the readiness probe, the port checks), which a listener
      * on 0.0.0.0 or :: answers as well, see [AetherArgs.reachesLoopback], but one on 127.0.0.2, ::1 or a network's
      * address does not: the session would stay connecting.
      */
@@ -136,8 +136,8 @@ data class AetherCore(val arguments: List<String>, val exit: AetherExit = Aether
     val hasUpstream: Boolean get() = AetherArgs.UPSTREAM in arguments
 
     /**
-     * This core dialling out through the SOCKS inbound on [port] of the loopback address, which Xray
-     * serves so that what the core sends leaves through Xray. A core told an upstream of its own keeps it.
+     * This core dialling out through the SOCKS inbound on [port] of the loopback address, which DMcore
+     * serves so that what the core sends leaves through DMcore. A core told an upstream of its own keeps it.
      */
     fun through(port: Int): AetherCore =
         if (hasUpstream) this else copy(arguments = arguments + listOf(AetherArgs.UPSTREAM, "socks5://${AetherArgs.LOOPBACK}:$port"))
@@ -264,7 +264,7 @@ data class AetherCore(val arguments: List<String>, val exit: AetherExit = Aether
 
 /**
  * PattNG: the exit-node of an Aether core, the outbound that what the core dials out through leaves
- * Xray by. As a rule it is a plain freedom outbound with the finalMask and the dialMode of the core's
+ * DMcore by. As a rule it is a plain freedom outbound with the finalMask and the dialMode of the core's
  * Aether profile, as an ordinary profile sets them on its own outbound: an Aether profile's outbound
  * only reaches the core on the loopback address, where they would do nothing.
  *

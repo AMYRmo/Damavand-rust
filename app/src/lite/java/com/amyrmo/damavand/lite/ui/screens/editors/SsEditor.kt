@@ -2,7 +2,7 @@ package com.amyrmo.damavand.lite.ui.screens.editors
 
 import androidx.compose.runtime.Composable
 import com.amyrmo.damavand.lite.R
-import com.amyrmo.damavand.lite.XrayConfig
+import com.amyrmo.damavand.lite.DMcoreConfig
 
 /**
  * Shadowsocks editor (1.0.5, PattNG's ServerShadowsocksActivity):
@@ -31,7 +31,7 @@ internal fun SsEditor(ctx: EditorCtx) {
     // coreRejectReason already refuses such a member at build time.
     ManualCycleRow(
         labelRes = R.string.manual_method,
-        options = XrayConfig.SS_METHODS.toList(),
+        options = DMcoreConfig.SS_METHODS.toList(),
         selected = f("method").ifEmpty { "aes-256-gcm" },
         onSelect = { setF("method", it) }
     )

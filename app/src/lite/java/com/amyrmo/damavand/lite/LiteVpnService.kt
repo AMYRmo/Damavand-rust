@@ -37,7 +37,7 @@ import java.net.URL
 import kotlin.math.max
 
 /**
- * Damavand Lite — minimal VPN service (Xray core + hev tun bridge).
+ * Damavand Lite — minimal VPN service (DMcore core + hev tun bridge).
  *
  * Lite rules (see the design spec):
  * - No wake lock (wake lock off by default; the foreground service keeps
@@ -48,7 +48,7 @@ import kotlin.math.max
  * - Kill switch: on an UNEXPECTED tunnel drop with the kill switch on, the
  *   tun stays established (traffic entering it is dropped) while the
  *   service reconnects up to three times with backoff. An intentional disconnect closes the tun.
- * - One core per connection (Xray only).
+ * - One core per connection (DMcore only).
  */
 class LiteVpnService : VpnService() {
 
@@ -272,7 +272,7 @@ class LiteVpnService : VpnService() {
     // random one when dynamic-port is on; the test port is always +100.
     @Volatile private var activeSocksPort: Int = SOCKS_PORT
     @Volatile private var activeTestPort: Int = TEST_PORT
-    // Proxy-only mode (3.2.0): Xray + SOCKS, no tun, no hev bridge.
+    // Proxy-only mode (3.2.0): DMcore + SOCKS, no tun, no hev bridge.
     @Volatile private var proxyOnlyMode: Boolean = false
     // Root mode (3.2.10, PattNG): no tun either — system traffic is
     // steered into the core's SOCKS inbound by iptables + a root-run hev.
@@ -308,7 +308,7 @@ class LiteVpnService : VpnService() {
     @Volatile private var currentProfileId: String? = null
     @Volatile private var currentChainId: String? = null
     // Aether mode (3.2.10, PattNG): the link is an Aether profile;
-    // the config is buildAether and the core process runs beside Xray.
+    // the config is buildAether and the core process runs beside DMcore.
     @Volatile private var aetherMode: Boolean = false
     @Volatile private var autoSessionActive: Boolean = false
     private var networkWatch: android.net.ConnectivityManager.NetworkCallback? = null
@@ -445,7 +445,7 @@ class LiteVpnService : VpnService() {
             }
         } catch (_: Exception) {
         }
-        // Rust variant: the xray-rust API has no core-shutdown callback,
+        // Rust variant: the DMcore API has no core-shutdown callback,
         // so nothing is registered here. A core that dies unexpectedly is
         // caught by the service poller (probe failures with no traffic
         // flowing, the 1.0.12 gate) instead of a callback.
@@ -505,7 +505,7 @@ class LiteVpnService : VpnService() {
 
     // ---- notification (3.1.2: like the main Damavand app — the
     // server name as the title, live speeds as the text, the TOTAL
-    // session volume as the short-critical chip, Xray as the
+    // session volume as the short-critical chip, DMcore as the
     // sub-text, a running chronometer, and a disconnect action) ----
 
     private fun createChannel() {
@@ -667,7 +667,7 @@ class LiteVpnService : VpnService() {
             .setContentTitle(currentProfileName.ifBlank { getString(R.string.app_name) })
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
-            .setSubText(when { aetherMode -> "Aether"; else -> "Xray" })
+            .setSubText(when { aetherMode -> "Aether"; else -> "DMcore" })
             // 3.2.0: the total session volume as the short critical chip
             // (status-bar chip on Android 15+ with promoted ongoing).
             .setShortCriticalText(formatBytes(totalDown + totalUp))
@@ -808,7 +808,7 @@ class LiteVpnService : VpnService() {
         // Audit-1029 (M18): a key renewal owns the core until it
         // finishes — a connect that lands now (tile, Tasker, a
         // kill-switch reconnect) would be killed by the renewal's
-        // finally, or kill the renewal's exit Xray itself. Refuse
+        // finally, or kill the renewal's exit DMcore itself. Refuse
         // before claiming anything, the way the renewal refuses
         // while connected.
         if (AetherEngine.isRenewing) {
@@ -959,7 +959,7 @@ class LiteVpnService : VpnService() {
     ) {
         // 3.2.0: resolve the per-connect ports before any test runs, so
         // the test port and the connect port always belong together.
-        val settings0 = loadXraySettings()
+        val settings0 = loadDMcoreSettings()
         val (dynamicPort, proxyOnly, root) = try {
             kotlinx.coroutines.runBlocking {
                 val s = SettingsStore(applicationContext)
@@ -1071,7 +1071,7 @@ class LiteVpnService : VpnService() {
         }
         // 3.2.13 (PattNG chain + Aether): a chain with an Aether hop
         // cannot pre-test — its config needs the core, which only
-        // starts beside Xray in connectWinner — so it skips the real
+        // starts beside DMcore in connectWinner — so it skips the real
         // test, as a standalone Aether profile does. (Two Aether hops
         // are refused there, with their own message.)
         val chainHasAether = chosen.size > 1 && runCatching {
@@ -1175,7 +1175,7 @@ class LiteVpnService : VpnService() {
         return null
     }
 
-    /** Start Xray with [links] on the resolved test port and fetch the test URL through it. */
+    /** Start DMcore with [links] on the resolved test port and fetch the test URL through it. */
     private fun realTest(links: List<String>, testUrl: String, gen: Int): Boolean {
         val geoReady = GeoDownloader(applicationContext).isReady()
         // The fastest-connect probe talks SOCKS to the core, so the
@@ -1184,20 +1184,20 @@ class LiteVpnService : VpnService() {
         // no auth. With a SOCKS user set, the inbound would demand
         // username/password, which java.net's SOCKS client never sends,
         // so every real test (and with it every connect) would fail.
-        val settings = loadXraySettings().copy(
+        val settings = loadDMcoreSettings().copy(
             tunMode = false, localProxyEnabled = true,
             socksUser = "", socksPass = "", socksShareLan = false, httpProxyEnabled = false,
         )
-        val cfg = XrayConfig.buildLinks(links, activeTestPort, geoReady, settings) ?: return false
+        val cfg = DMcoreConfig.buildLinks(links, activeTestPort, geoReady, settings) ?: return false
         // Audit-1029 (M24): the same geo fallback as connectWinner —
         // a bad geo rule in the test config must not fail a working
         // server; retry once without geo before giving up.
-        val started = if (XrayController.start(cfg)) true
+        val started = if (DMcoreController.start(cfg)) true
         else if (!geoReady) false
         else {
-            AppLog.e("LiteVpnService", "real test core start failed with geo: ${XrayController.lastError} — retrying without geo")
-            val noGeoCfg = XrayConfig.buildLinks(links, activeTestPort, false, settings) ?: return false
-            XrayController.start(noGeoCfg)
+            AppLog.e("LiteVpnService", "real test core start failed with geo: ${DMcoreController.lastError} — retrying without geo")
+            val noGeoCfg = DMcoreConfig.buildLinks(links, activeTestPort, false, settings) ?: return false
+            DMcoreController.start(noGeoCfg)
         }
         if (!started) return false
         try {
@@ -1234,31 +1234,31 @@ class LiteVpnService : VpnService() {
             // 1.0.4 (B-3): stop the test core ONLY when this session is
             // still the current one — an old worker's finally used to
             // stop the NEW session's core mid-connect.
-            if (sessionGen.get() == gen) XrayController.stop()
+            if (sessionGen.get() == gen) DMcoreController.stop()
         }
     }
 
     /** Settings snapshot for one config build (defaults on any failure). */
-    private fun loadXraySettings(): XrayConfig.XraySettings {
+    private fun loadDMcoreSettings(): DMcoreConfig.DMcoreSettings {
         return try {
             val s = kotlinx.coroutines.runBlocking {
-                SettingsStore(applicationContext).xraySettingsNow(RoutingStore(applicationContext))
+                SettingsStore(applicationContext).dmcoreSettingsNow(RoutingStore(applicationContext))
             }
             // 3.2.0: the core error log lives in the app files dir.
             s.copy(
                 errorLogPath = java.io.File(
-                    applicationContext.filesDir, "xray-error.log"
+                    applicationContext.filesDir, "dmcore-error.log"
                 ).absolutePath
             )
         } catch (_: Exception) {
-            XrayConfig.XraySettings()
+            DMcoreConfig.DMcoreSettings()
         }
     }
 
     /** The Aether config + routed core for [links]' single Aether profile, or null when it cannot be built. */
     private fun buildAetherConfig(
         links: List<String>,
-        settings: XrayConfig.XraySettings,
+        settings: DMcoreConfig.DMcoreSettings,
         geoReady: Boolean,
     ): Pair<String, AetherCore>? {
         val repo = ProfileRepository(applicationContext)
@@ -1288,11 +1288,11 @@ class LiteVpnService : VpnService() {
                 }
                 else -> matches.single()
             }
-            val parsed = XrayConfig.parse(exitProfile.link) ?: return null
-            exitOutbound = XrayConfig.outbound(parsed, AetherArgs.TAG_EXIT_NODE, null, settings) ?: return null
+            val parsed = DMcoreConfig.parse(exitProfile.link) ?: return null
+            exitOutbound = DMcoreConfig.outbound(parsed, AetherArgs.TAG_EXIT_NODE, null, settings) ?: return null
             exitNodeContent = AetherExit.digest(exitProfile.link)
         }
-        return XrayConfig.buildAether(
+        return DMcoreConfig.buildAether(
             aetherSettings,
             // 3.2.11 (PattNG): the listen port is a setting, not a constant.
             aetherPort = try {
@@ -1302,7 +1302,7 @@ class LiteVpnService : VpnService() {
             },
             socksPort = activeSocksPort,
             geoAvailable = geoReady,
-            xraySettings = settings,
+            dmcoreSettings = settings,
             exitOutbound = exitOutbound,
             exitNodeContent = exitNodeContent,
         )
@@ -1330,11 +1330,11 @@ class LiteVpnService : VpnService() {
      * only when the Aether hop IS the entry hop: then the core's own
      * exit is the named profile, as in a standalone Aether connect;
      * with an entry side the exit is the digest of that side instead
-     * (XrayConfig.buildChainWithAether).
+     * (DMcoreConfig.buildChainWithAether).
      */
     private fun buildChainAetherConfig(
         links: List<String>,
-        settings: XrayConfig.XraySettings,
+        settings: DMcoreConfig.DMcoreSettings,
         geoReady: Boolean,
     ): ChainAetherResult {
         if (links.size < 2) return ChainAetherResult.None
@@ -1364,8 +1364,8 @@ class LiteVpnService : VpnService() {
                     }
                     else -> matches.single()
                 }
-                val parsed = XrayConfig.parse(exitProfile.link) ?: return ChainAetherResult.None
-                exitOutbound = XrayConfig.outbound(parsed, AetherArgs.TAG_EXIT_NODE, null, settings)
+                val parsed = DMcoreConfig.parse(exitProfile.link) ?: return ChainAetherResult.None
+                exitOutbound = DMcoreConfig.outbound(parsed, AetherArgs.TAG_EXIT_NODE, null, settings)
                     ?: return ChainAetherResult.None
                 exitNodeContent = AetherExit.digest(exitProfile.link)
             }
@@ -1375,12 +1375,12 @@ class LiteVpnService : VpnService() {
         } catch (_: Exception) {
             AetherArgs.SOCKS_PORT
         }
-        val built = XrayConfig.buildChainWithAether(
+        val built = DMcoreConfig.buildChainWithAether(
             members,
             aetherPort = aetherPort,
             socksPort = activeSocksPort,
             geoAvailable = geoReady,
-            xraySettings = settings,
+            dmcoreSettings = settings,
             exitOutbound = exitOutbound,
             exitNodeContent = exitNodeContent,
         ) ?: return ChainAetherResult.None
@@ -1388,7 +1388,7 @@ class LiteVpnService : VpnService() {
     }
 
     /**
-     * Starts the Aether core process after Xray is up and waits for its
+     * Starts the Aether core process after DMcore is up and waits for its
      * listener to answer a SOCKS greeting; false when it never comes up.
      * Runs on the connect worker thread.
      * 1.0.1.2 (#64): PattNG loops awaitListening(30 s) while the core
@@ -1464,10 +1464,10 @@ class LiteVpnService : VpnService() {
     private fun connectWinner(links: List<String>, gen: Int) {
         if (!sessionLive(gen)) return
         val geoReady = GeoDownloader(applicationContext).isReady()
-        val baseSettings = loadXraySettings()
+        val baseSettings = loadDMcoreSettings()
         // 3.2.9 (PattNG, the rest): tun mode + local-proxy switch.
         // HEV on = Lite's current path (core behind SOCKS, HEV bridges
-        // the tun fd). HEV off = Xray's own tun inbound reads the VPN
+        // the tun fd). HEV off = DMcore's own tun inbound reads the VPN
         // fd straight from the core. The local proxy is forced on in
         // VPN+HEV mode (HEV forwards into it), in proxy-only mode (it
         // IS the service) and when LAN sharing is on — PattNG's
@@ -1486,10 +1486,10 @@ class LiteVpnService : VpnService() {
             (useHev && !proxyOnlyMode) || proxyOnlyMode || baseSettings.socksShareLan || rootMode
         val settings = baseSettings.copy(tunMode = tunMode, localProxyEnabled = effectiveLocalProxy)
         // 3.2.10 (Aether): the config is buildAether and the core
-        // process runs beside Xray — it starts after Xray below.
+        // process runs beside DMcore — it starts after DMcore below.
         val aetherResult = if (aetherMode) buildAetherConfig(links, settings, geoReady) else null
         // 3.2.13 (PattNG chain + Aether): a chain with exactly one
-        // Aether hop runs on one core beside Xray, like a standalone
+        // Aether hop runs on one core beside DMcore, like a standalone
         // Aether profile; two Aether hops need two cores and one runs.
         val chainAether = if (!aetherMode && !autoMode) buildChainAetherConfig(links, settings, geoReady) else ChainAetherResult.None
         if (chainAether is ChainAetherResult.TwoAetherHops) {
@@ -1537,12 +1537,12 @@ class LiteVpnService : VpnService() {
             aetherMode -> aetherResult?.first
             chainAether is ChainAetherResult.Ok -> chainAether.config
             autoMode -> {
-                XrayConfig.buildAutoSelect(
+                DMcoreConfig.buildAutoSelect(
                     links, autoTuning ?: AutoSelectTuning(), autoInitialTag,
                     activeSocksPort, geoReady, settings,
                 )
             }
-            else -> XrayConfig.buildLinks(links, activeSocksPort, geoReady, settings)
+            else -> DMcoreConfig.buildLinks(links, activeSocksPort, geoReady, settings)
         } ?: run {
             // Audit-1029 (M19): the specific reason wins over the
             // generic "config failed" when the build named one.
@@ -1561,30 +1561,30 @@ class LiteVpnService : VpnService() {
             firstCfg: String,
             tunFd: Int = 0,
             // The interface MTU (the same value setMtu used) —
-            // XrayController.start's own default is the lib MTU.
-            mtu: Int = XrayController.supportedMtu(settings.mtu),
+            // DMcoreController.start's own default is the lib MTU.
+            mtu: Int = DMcoreController.supportedMtu(settings.mtu),
         ): Boolean {
             // One overload: start(cfg, tunFd = 0, mtu = MTU) —
             // tunFd 0 means "no fd", so the proxy-only call is the
             // same shape as the tun call.
-            if (XrayController.start(firstCfg, tunFd, mtu)) return true
+            if (DMcoreController.start(firstCfg, tunFd, mtu)) return true
             if (!geoReady) return false
-            val firstError = XrayController.lastError
+            val firstError = DMcoreController.lastError
             AppLog.e("LiteVpnService", "core start failed with geo: $firstError — retrying without geo")
             broadcastLog("core start failed (${firstError ?: "unknown"}) — retrying without geo rules")
             val noGeoCfg = when {
                 aetherMode -> buildAetherConfig(links, settings, false)?.first
                 chainAether is ChainAetherResult.Ok -> buildChainAetherConfig(links, settings, false)
                     .let { it as? ChainAetherResult.Ok }?.config
-                autoMode -> XrayConfig.buildAutoSelect(
+                autoMode -> DMcoreConfig.buildAutoSelect(
                     links, autoTuning ?: AutoSelectTuning(), autoInitialTag,
                     activeSocksPort, false, settings,
                 )
-                else -> XrayConfig.buildLinks(links, activeSocksPort, false, settings)
+                else -> DMcoreConfig.buildLinks(links, activeSocksPort, false, settings)
             } ?: return false
-            val retried = XrayController.start(noGeoCfg, tunFd, mtu)
+            val retried = DMcoreController.start(noGeoCfg, tunFd, mtu)
             if (!retried) {
-                AppLog.e("LiteVpnService", "core start failed without geo too: ${XrayController.lastError}")
+                AppLog.e("LiteVpnService", "core start failed without geo too: ${DMcoreController.lastError}")
             }
             return retried
         }
@@ -1640,7 +1640,7 @@ class LiteVpnService : VpnService() {
         } catch (_: Exception) {
             true
         }
-        // Proxy-only mode (3.2.0): no tun at all — Xray + SOCKS only,
+        // Proxy-only mode (3.2.0): no tun at all — DMcore + SOCKS only,
         // like RakhshApp. The tun + hev bridge are skipped entirely.
         // Root mode (3.2.10): no tun either — iptables + a root-run hev
         // steer system traffic into the core's SOCKS inbound instead.
@@ -1658,8 +1658,8 @@ class LiteVpnService : VpnService() {
             Builder().apply {
                 setSession(getString(R.string.app_name))
                 // One MTU for the interface and the core: the rust lib
-                // only runs 1280..9000 (XrayController.supportedMtu).
-                setMtu(XrayController.supportedMtu(settings.mtu))
+                // only runs 1280..9000 (DMcoreController.supportedMtu).
+                setMtu(DMcoreController.supportedMtu(settings.mtu))
                 addAddress(settings.ifaceAddr, 30)
                 addRoute("0.0.0.0", 0)
                 if (withIpv6) {
@@ -1746,8 +1746,8 @@ class LiteVpnService : VpnService() {
             // inbound (PattNG's CoreRootService order). The SOCKS inbound
             // is forced on above (effectiveLocalProxy), because the
             // root-run hev forwards into it.
-            if (!startCoreWithGeoFallback(cfg, 0, XrayController.supportedMtu(settings.mtu))) {
-                lastDetail = getString(R.string.conn_core_failed, XrayController.lastError ?: "")
+            if (!startCoreWithGeoFallback(cfg, 0, DMcoreController.supportedMtu(settings.mtu))) {
+                lastDetail = getString(R.string.conn_core_failed, DMcoreController.lastError ?: "")
                 broadcastStatus(); stopTunnel(); return
             }
             // hev must dial the SOCKS inbound this core really has: the
@@ -1767,16 +1767,16 @@ class LiteVpnService : VpnService() {
             if (previousTun != null && previousTun !== descriptor) {
                 try { previousTun.close() } catch (_: Exception) {}
             }
-            // Xray-tun mode (3.2.9): hand the VPN fd to the core — the
+            // DMcore-tun mode (3.2.9): hand the VPN fd to the core — the
             // rust fd is Borrowed, so the descriptor stays owned here
             // and closes normally in stopTunnel. HEV mode keeps the
             // bridge. The MTU must match the interface (see setMtu).
             val tunFd = if (tunMode) descriptor!!.fd else 0
-            if (!startCoreWithGeoFallback(cfg, tunFd, XrayController.supportedMtu(settings.mtu))) {
-                lastDetail = getString(R.string.conn_core_failed, XrayController.lastError ?: "")
+            if (!startCoreWithGeoFallback(cfg, tunFd, DMcoreController.supportedMtu(settings.mtu))) {
+                lastDetail = getString(R.string.conn_core_failed, DMcoreController.lastError ?: "")
                 broadcastStatus(); stopTunnel(); return
             }
-            // 3.2.10 (Aether): Xray is up — start the core now, before
+            // 3.2.10 (Aether): DMcore is up — start the core now, before
             // the tun bridge forwards traffic into the SOCKS inbound.
             if (aetherCore != null && !startAether(aetherCore, gen)) {
                 broadcastStatus(); stopTunnel(); return
@@ -1800,7 +1800,7 @@ class LiteVpnService : VpnService() {
                         // when the lib lacks TunMtu) with 1500, and hev
                         // must read packets of the size the interface
                         // really carries.
-                        this, descriptor!!, activeSocksPort, XrayController.supportedMtu(settings.mtu),
+                        this, descriptor!!, activeSocksPort, DMcoreController.supportedMtu(settings.mtu),
                         settings.ifaceAddr,
                         if (tunHasIpv6) "fc00::10:10:14:1" else null,
                         pipeline = true,
@@ -1815,10 +1815,10 @@ class LiteVpnService : VpnService() {
             }
         } else {
             if (!startCoreWithGeoFallback(cfg)) {
-                lastDetail = getString(R.string.conn_core_failed, XrayController.lastError ?: "")
+                lastDetail = getString(R.string.conn_core_failed, DMcoreController.lastError ?: "")
                 broadcastStatus(); stopTunnel(); return
             }
-            // 3.2.10 (Aether): Xray is up — start the core now.
+            // 3.2.10 (Aether): DMcore is up — start the core now.
             if (aetherCore != null && !startAether(aetherCore, gen)) {
                 broadcastStatus(); stopTunnel(); return
             }
@@ -2154,7 +2154,7 @@ class LiteVpnService : VpnService() {
                     // counters — so use it as-is. Differencing it again
                     // turned the speed into the change of speed and
                     // the session total into the sum of speed-ups.
-                    val (down, up) = XrayController.readTrafficDelta()
+                    val (down, up) = DMcoreController.readTrafficDelta()
                     // Audit-1029 (m39): the core's fd pump died —
                     // the tun fd's read/write loops exited, so no
                     // packet will ever move again. Drop the tunnel
@@ -2162,7 +2162,7 @@ class LiteVpnService : VpnService() {
                     // traffic. No tun-mode gate: in HEV/proxy-only
                     // mode the core never pumps an fd, so the
                     // counters stay 0 there.
-                    if (XrayController.tunFdLoopExits() > 0) {
+                    if (DMcoreController.tunFdLoopExits() > 0) {
                         AppLog.e("LiteVpnService", "tun fd loop exited — dropping tunnel")
                         broadcastLog("tun fd loop exited — dropping tunnel")
                         onTunnelDropped()
@@ -2200,13 +2200,13 @@ class LiteVpnService : VpnService() {
                     // log rides the same 30 s cadence.
                     if (now - lastSettingsRefreshMs >= 30_000L) {
                         refreshSettingsCache()
-                        AppLog.e("LiteVpnService", "raw stats: ${XrayController.rawStats()}")
+                        AppLog.e("LiteVpnService", "raw stats: ${DMcoreController.rawStats()}")
                         lastSettingsRefreshMs = now
                     }
                     // 3.2.8 (Auto): poll the group's live status — the
                     // notification follows the live exit member.
                     // Rust variant: this poll IS the Auto policy loop
-                    // (probes, failover, switching — xray-rust has no
+                    // (probes, failover, switching — DMcore has no
                     // autoselect outbound of its own), so it must run
                     // under Battery Saver too, at the slower 10 s tick.
                     // Skipping it (the Go-era #93 rule) pinned Auto to
@@ -2288,9 +2288,9 @@ class LiteVpnService : VpnService() {
                     // users see it — the core fails over inside the
                     // probe dial if the selected member is dead.
                     val probe = if (autoMode && autoSessionActive) {
-                        XrayController.probeOutbound(currentTestUrl, 5_000, "proxy")
+                        DMcoreController.probeOutbound(currentTestUrl, 5_000, "proxy")
                     } else {
-                        XrayController.measureDelay(currentTestUrl)
+                        DMcoreController.measureDelay(currentTestUrl)
                     }
                     if (probe >= 0) {
                         probePingMs = probe
@@ -2567,7 +2567,7 @@ class LiteVpnService : VpnService() {
         if (!scoped) return
         broadcastLog(getString(R.string.log_network_type_changed))
         try { HevTunCore.stop() } catch (_: Exception) {}
-        try { XrayController.stop() } catch (_: Exception) {}
+        try { DMcoreController.stop() } catch (_: Exception) {}
         try { AetherEngine.stop() } catch (_: Exception) {}
         handoverGate.runClaimed(
             { sessionLive(gen) && currentLinks.isNotEmpty() },
@@ -2640,12 +2640,12 @@ class LiteVpnService : VpnService() {
         try { updateNotification() } catch (_: Exception) {}
         if (killSwitchOn) {
             // Kill switch: keep the tun established so traffic entering it
-            // is dropped (hev/Xray are stopped, nothing reads the tun),
+            // is dropped (hev/DMcore are stopped, nothing reads the tun),
             // and reconnect up to three times with backoff. The tun is
             // only closed on an intentional disconnect (or when the
             // service itself is destroyed).
             try { HevTunCore.stop() } catch (_: Exception) {}
-            try { XrayController.stop() } catch (_: Exception) {}
+            try { DMcoreController.stop() } catch (_: Exception) {}
             // Audit-1029 (M32): the Aether core was left running —
             // stop it here, mirroring stopTunnel, before the
             // reconnect is scheduled (or the terminal stop below).
@@ -2792,7 +2792,7 @@ class LiteVpnService : VpnService() {
         // 1.0.7 (B-4): only close the tun once hev has really
         // stopped — otherwise the close waits on a background thread.
         val hevStopped = try { HevTunCore.stop() } catch (_: Exception) { false }
-        try { XrayController.stop() } catch (_: Exception) {}
+        try { DMcoreController.stop() } catch (_: Exception) {}
         val descriptor = tun
         tun = null
         closeTunAfterHev(descriptor, hevStopped)
@@ -2837,7 +2837,7 @@ class LiteVpnService : VpnService() {
             // 1.0.7 (B-4): same rule as stopTunnel — the descriptor
             // must not be closed under a still-stopping hev.
             val hevStopped = try { HevTunCore.stop() } catch (_: Exception) { false }
-            try { XrayController.stop() } catch (_: Exception) {}
+            try { DMcoreController.stop() } catch (_: Exception) {}
             if (descriptor != null) {
                 if (tun === descriptor) tun = null
                 closeTunAfterHev(descriptor, hevStopped)
@@ -2888,7 +2888,7 @@ class LiteVpnService : VpnService() {
         // 1.0.20 (audit): drop the controller's retained VpnService
         // handle with the service, or a recreated service hands a
         // stale, destroyed instance to the next core.
-        XrayController.clearVpnService()
+        DMcoreController.clearVpnService()
         // 3.2.10 (PattNG root mode): rules out before the core dies,
         // even when the service is killed without a clean stopTunnel.
         if (rootMode) {
@@ -2897,7 +2897,7 @@ class LiteVpnService : VpnService() {
         // 1.0.7 (B-4): only close the tun once hev has really
         // stopped — otherwise the close waits on a background thread.
         val hevStopped = try { HevTunCore.stop() } catch (_: Exception) { false }
-        try { XrayController.stop() } catch (_: Exception) {}
+        try { DMcoreController.stop() } catch (_: Exception) {}
         val descriptor = tun
         tun = null
         closeTunAfterHev(descriptor, hevStopped)

@@ -263,8 +263,8 @@ class SettingsStore(private val context: Context) {
     val socksPort: Flow<String> = context.liteDataStore.data.map {
         val raw = it[KEY_SOCKS_PORT]?.toIntOrNull()?.coerceIn(1, 65535)
         when {
-            raw == null -> if (XrayConfig.RUST_CORE) "1082" else "1080"
-            raw == 1080 && XrayConfig.RUST_CORE -> "1082"
+            raw == null -> if (DMcoreConfig.RUST_CORE) "1082" else "1080"
+            raw == 1080 && DMcoreConfig.RUST_CORE -> "1082"
             else -> raw.toString()
         }
     }
@@ -396,7 +396,7 @@ class SettingsStore(private val context: Context) {
 
     // 3.2.9 (PattNG): dynamic color (off — Damavand Red stays the
     // default), local proxy (on — the SOCKS inbound other apps use),
-    // HEV tunnel (on — Lite's current tun path; off is Xray's own
+    // HEV tunnel (on — Lite's current tun path; off is DMcore's own
     // tun inbound reading the VPN fd).
     val dynamicColor: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_DYNAMIC_COLOR] ?: false }
@@ -462,7 +462,7 @@ class SettingsStore(private val context: Context) {
     // 3.1.0 (PattNG): connection settings.
     // Audit (#73): string setters validate (or coerce) instead of
     // storing any garbage verbatim — a corrupt/restored value used
-    // to flow straight into the Xray config or the UI. Invalid
+    // to flow straight into the DMcore config or the UI. Invalid
     // input is ignored, keeping the previous good value.
     suspend fun setTestUrl(v: String) {
         val t = v.trim()
@@ -747,7 +747,7 @@ class SettingsStore(private val context: Context) {
     suspend fun testUrlNow(): String = testUrl.first()
     suspend fun dnsServersNow(): String = dnsServers.first()
     // 3.2.0. (Rust variant default 1082 — see the socksPort Flow above.)
-    suspend fun socksPortNow(): Int = socksPort.first().toIntOrNull()?.coerceIn(1, 65535) ?: if (XrayConfig.RUST_CORE) 1082 else 1080
+    suspend fun socksPortNow(): Int = socksPort.first().toIntOrNull()?.coerceIn(1, 65535) ?: if (DMcoreConfig.RUST_CORE) 1082 else 1080
     suspend fun homeDesignNow(): String = homeDesign.first()
     suspend fun mtuNow(): Int = mtu.first().toIntOrNull()?.coerceIn(576, 9000) ?: 1500
     suspend fun ifaceAddrNow(): String = ifaceAddr.first().trim().ifEmpty { "10.8.0.2" }
@@ -836,8 +836,8 @@ class SettingsStore(private val context: Context) {
         )
     }
 
-    /** The full Xray settings snapshot for one connection build. */
-    suspend fun xraySettingsNow(routingStore: RoutingStore): XrayConfig.XraySettings {
+    /** The full DMcore settings snapshot for one connection build. */
+    suspend fun dmcoreSettingsNow(routingStore: RoutingStore): DMcoreConfig.DMcoreSettings {
         // Audit (#27): ONE DataStore read for the whole snapshot —
         // the old code called .first() ~25 times, so an edit landing
         // mid-build produced a torn mix (new SOCKS port with old mux,
@@ -850,11 +850,11 @@ class SettingsStore(private val context: Context) {
         }.toMap()
         val socksPortRaw = prefs[KEY_SOCKS_PORT]?.toIntOrNull()?.coerceIn(1, 65535)
         val socksPort = when {
-            socksPortRaw == null -> if (XrayConfig.RUST_CORE) 1082 else 1080
-            socksPortRaw == 1080 && XrayConfig.RUST_CORE -> 1082
+            socksPortRaw == null -> if (DMcoreConfig.RUST_CORE) 1082 else 1080
+            socksPortRaw == 1080 && DMcoreConfig.RUST_CORE -> 1082
             else -> socksPortRaw
         }
-        return XrayConfig.XraySettings(
+        return DMcoreConfig.DMcoreSettings(
             muxEnabled = prefs[KEY_MUX] ?: false,
             sniffingEnabled = prefs[KEY_SNIFFING] ?: true,
             fragmentEnabled = prefs[KEY_FRAGMENT] ?: false,

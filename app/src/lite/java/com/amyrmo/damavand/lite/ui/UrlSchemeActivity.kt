@@ -208,7 +208,7 @@ class UrlSchemeActivity : ComponentActivity() {
 
     /**
      * A .dmv file (1.0.1.2, #92): a Lite backup bundle, or plain link
-     * text — one config per line, or a single raw Xray JSON config.
+     * text — one config per line, or a single raw DMcore JSON config.
      */
     private fun importFile(uri: Uri?) {
         if (uri == null) {
@@ -230,7 +230,7 @@ class UrlSchemeActivity : ComponentActivity() {
                 false
             } else {
                 val trimmed = text.trim()
-                // 1.0.20: a raw Xray JSON config holding "version"
+                // 1.0.20: a raw DMcore JSON config holding "version"
                 // + a "profiles"/"subscriptions" key used to be
                 // misdetected as a backup and "successfully" import
                 // nothing — require real JSON arrays.

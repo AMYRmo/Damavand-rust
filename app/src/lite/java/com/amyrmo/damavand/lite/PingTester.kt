@@ -13,7 +13,7 @@ import java.net.Socket
  *
  * 1.0.7 (ZedSecure parity): this used to also run a TLS handshake
  * with HTTPS hostname verification (1.0.7 C-16 in the Go line — a
- * server whose cert belonged to another SNI pinged green while Xray
+ * server whose cert belonged to another SNI pinged green while DMcore
  * refused it). That handshake is the wrong test on Amir's network:
  * his operator's DPI kills TLS handshakes to Cloudflare IPs (the
  * 1.0.12 disconnect proof — CF :2053 dials reset ~30x in 3 min),
@@ -82,7 +82,7 @@ object PingTester {
     }
 
     fun ping(profile: Profile, preferIpv6: Boolean = false): Long {
-        val parsed = XrayConfig.parse(profile.link) ?: return -1
+        val parsed = DMcoreConfig.parse(profile.link) ?: return -1
         // 1.0.17 (W21): resolve BEFORE the timer — see the class doc.
         val target = runCatching { resolveTarget(parsed.addr, preferIpv6) }.getOrNull() ?: return -1
         val t0 = SystemClock.elapsedRealtime()

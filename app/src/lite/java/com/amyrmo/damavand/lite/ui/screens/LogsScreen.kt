@@ -201,7 +201,7 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(16.dp))
-        // Source switch (3.2.0): app log vs the Xray core error log.
+        // Source switch (3.2.0): app log vs the DMcore core error log.
         // 1.0.33: + the crash files the handler wrote to filesDir.
         // 1.0.34: + All — app log + newest crash file combined.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

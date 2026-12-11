@@ -163,7 +163,7 @@ object TaskerLauncher {
                     // 1.0.20 (audit): the candidates used to include
                     // Aether profiles (no !isAether filter, unlike
                     // the tile and the ViewModel) — a stale positive
-                    // ping sent an aether:// link to the Xray test
+                    // ping sent an aether:// link to the DMcore test
                     // path. Exclude them here too.
                     val candidates = profiles.filter { !it.isAether && it.lastPingMs > 0 }
                         .sortedBy { it.lastPingMs }.take(5).map { it.link }

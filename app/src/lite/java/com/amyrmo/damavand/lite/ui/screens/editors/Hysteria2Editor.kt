@@ -149,7 +149,7 @@ internal fun Hysteria2Editor(ctx: EditorCtx) {
     ) {
         // 1.0.20: ECH is dropped by this core — hide those two
         // fields (pinning via vcn/pcs below still works).
-        if (!com.amyrmo.damavand.lite.XrayConfig.RUST_CORE) {
+        if (!com.amyrmo.damavand.lite.DMcoreConfig.RUST_CORE) {
             ManualField(
                 labelRes = R.string.manual_ech,
                 value = f("ech"),

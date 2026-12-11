@@ -211,21 +211,21 @@
     <string name="settings_group_socks">SOCKS</string>
     <string name="settings_group_misc">Misc</string>
     <string name="proxy_only_title">Proxy only</string>
-    <string name="proxy_only_desc">No system tunnel; only Xray and SOCKS run</string>
+    <string name="proxy_only_desc">No system tunnel; only DMcore and SOCKS run</string>
     <string name="proxy_only_perapp_note">In this mode the per-app selection does not apply — no tunnel is created, so every app must set the proxy itself</string>
     <string name="route_only_title">Only specified routes</string>
     <string name="route_only_desc">Traffic with no rule goes direct, not through the proxy</string>
     <string name="local_dns_title">Local DNS</string>
     <string name="local_dns_desc">The tunnel uses the configured DNS</string>
     <string name="fake_dns_title">Fake DNS</string>
-    <string name="fake_dns_desc">Xray gives every domain a fake IP and routes by domain</string>
+    <string name="fake_dns_desc">DMcore gives every domain a fake IP and routes by domain</string>
     <string name="http_proxy_title">HTTP proxy</string>
     <string name="http_proxy_desc">An HTTP proxy opens on SOCKS port + 1</string>
     <!-- 3.2.9 — local proxy + HEV tun (PattNG) -->
     <string name="local_proxy_title">Local proxy</string>
     <string name="local_proxy_desc">SOCKS and HTTP inbounds for other apps</string>
     <string name="use_hev_title">HEV tunnel</string>
-    <string name="use_hev_desc">On: the HEV bridge; off: Xray\'s built-in tun</string>
+    <string name="use_hev_desc">On: the HEV bridge; off: DMcore\'s built-in tun</string>
     <!-- 3.2.10 — root mode (PattNG) -->
     <string name="root_mode_title">Root mode</string>
     <string name="root_mode_desc">System-wide routing via iptables; needs a rooted phone</string>
@@ -248,7 +248,7 @@
     <string name="auto_start_boot_title">Start on boot</string>
     <string name="auto_start_boot_desc">Connect the last server after the phone boots</string>
     <string name="socks_port_title">SOCKS port</string>
-    <string name="socks_port_desc">The port Xray serves SOCKS on; default 1080</string>
+    <string name="socks_port_desc">The port DMcore serves SOCKS on; default 1080</string>
     <string name="socks_user_title">SOCKS username</string>
     <string name="socks_user_desc">Empty means no authentication</string>
     <string name="socks_pass_title">SOCKS password</string>
@@ -278,7 +278,7 @@
     <string name="sub_auto_remove_invalid_title">Remove broken ones after test</string>
     <string name="sub_auto_remove_invalid_desc">After testing, delete broken servers</string>
     <string name="core_loglevel_title">Core log level</string>
-    <string name="core_loglevel_desc">How much of the Xray log is recorded; tap to change</string>
+    <string name="core_loglevel_desc">How much of the DMcore log is recorded; tap to change</string>
     <string name="domain_strategy_title">Domain strategy</string>
     <string name="domain_strategy_desc">How domains are resolved in routing; tap to change</string>
     <string name="domestic_dns_title">Domestic DNS</string>
@@ -409,8 +409,8 @@
     <string name="manual_outbound_json">Outbound (JSON)</string>
     <string name="manual_outbound_json_hint">A single outbound — not a full config, just one outbound; the “proxy” tag is added on save.</string>
     <string name="manual_section_masque_warp">WARP</string>
-    <string name="manual_json">Xray config (full JSON)</string>
-    <string name="manual_json_hint">A full Xray config — it must have an outbound tagged “proxy” and a SOCKS inbound on the SOCKS port from Settings.</string>
+    <string name="manual_json">DMcore config (full JSON)</string>
+    <string name="manual_json_hint">A full DMcore config — it must have an outbound tagged “proxy” and a SOCKS inbound on the SOCKS port from Settings.</string>
     <string name="manual_invalid">Fill in the required fields</string>
     <string name="manual_plaintext_warning">Warning: no encryption — this config sends traffic unencrypted, and anyone on the path can read it</string>
     <string name="manual_added">Config added</string>
@@ -816,7 +816,7 @@
     <string name="aether_keys_hint_ech">Hides the server name of the calls to the WARP API; without a usable ECH key, no WARP key is requested</string>
     <string name="aether_exit_node_freedom">freedom (default)</string>
     <string name="aether_hint_exit_node">The core dials out through this profile\'s outbound, as through a hop of a proxy chain; finalMask and dialMode below are for freedom only</string>
-    <string name="aether_command_custom">Edited by hand: this command runs as written, and the settings above are not applied, except for Xray-core settings</string>
+    <string name="aether_command_custom">Edited by hand: this command runs as written, and the settings above are not applied, except for DMcore settings</string>
     <string name="aether_action_use_settings">Use the settings</string>
     <string name="aether_log_title">Log</string>
     <string name="aether_log_copy">Copy</string>

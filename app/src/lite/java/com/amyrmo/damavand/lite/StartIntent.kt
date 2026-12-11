@@ -55,7 +55,7 @@ object StartIntent {
                 // 1.0.6 (C-11): a missing member used to shorten the
                 // chain silently (mapNotNull) — traffic then took
                 // fewer hops than the user defined. Like
-                // XrayConfig.buildChain, refuse the whole chain when
+                // DMcoreConfig.buildChain, refuse the whole chain when
                 // any hop cannot be resolved.
                 val resolved = chain.memberIds.map { id ->
                     profiles.firstOrNull { it.id == id }?.link ?: return null

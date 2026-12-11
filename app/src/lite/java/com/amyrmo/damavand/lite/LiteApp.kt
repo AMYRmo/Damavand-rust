@@ -14,8 +14,8 @@ import java.util.Locale
  *
  * 2.0.0 (full rewrite): the 1.1.x builds died on launch twice with a
  * black screen and no UI. The launch path now contains NO native-code
- * loading at all: the Xray core (libxray_ffi) is loaded lazily on the first
- * connect / ping test, via XrayController.start(). A broken native lib
+ * loading at all: the DMcore core (libxray_ffi) is loaded lazily on the first
+ * connect / ping test, via DMcoreController.start(). A broken native lib
  * can therefore never kill the launch — it can only fail a connect
  * attempt, with a readable error. The only work done here is installing
  * the global crash handler (which writes crash-<time>.txt) and handing
@@ -61,7 +61,7 @@ class LiteApp : Application() {
         // process, so persist it — init first, before anything logs.
         AppLog.init(this)
         // Context only — no native code is touched here (see class doc).
-        XrayController.setAppContext(this)
+        DMcoreController.setAppContext(this)
         // 1.0.1.2 (#113): the digit style used to be set only by the
         // Activity (LocaleHelper.wrap) — when the service ran without
         // it (tile, Tasker, boot, process restart) the notification

@@ -89,7 +89,7 @@ import com.amyrmo.damavand.lite.aether.AetherTor
 import com.amyrmo.damavand.lite.aether.AetherTorBridges
 import com.amyrmo.damavand.lite.aether.AetherTorRelays
 import com.amyrmo.damavand.lite.aether.AetherTransport
-import com.amyrmo.damavand.lite.XrayConfig
+import com.amyrmo.damavand.lite.DMcoreConfig
 import com.amyrmo.damavand.lite.ui.ConnState
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
@@ -524,7 +524,7 @@ private fun AetherConfigEditor(
                 // Rust variant: sockopt.dialMode is rejected by the
                 // rust checker — the emitter drops it, so the field is
                 // hidden (the stored value is kept for round-trip).
-                if (!XrayConfig.RUST_CORE) {
+                if (!DMcoreConfig.RUST_CORE) {
                     AetherDropdownField(
                         labelRes = R.string.aether_keys_dial_mode,
                         value = dialMode,
@@ -1042,7 +1042,7 @@ private fun AetherKeysDialog(vm: LiteViewModel, profiles: List<Profile>, onDismi
                 // Rust variant: sockopt.dialMode is rejected by the
                 // rust checker — the emitter drops it, so the field is
                 // hidden (the stored value is kept for round-trip).
-                if (!XrayConfig.RUST_CORE) {
+                if (!DMcoreConfig.RUST_CORE) {
                     AetherDropdownField(
                         labelRes = R.string.aether_keys_dial_mode,
                         value = settings.dialMode,

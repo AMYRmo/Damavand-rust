@@ -31,7 +31,7 @@ import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.CertPinFetcher
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.R
-import com.amyrmo.damavand.lite.XrayConfig
+import com.amyrmo.damavand.lite.DMcoreConfig
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.screens.editors.CustomOutboundEditor
 import com.amyrmo.damavand.lite.ui.screens.editors.EditorCtx
@@ -56,7 +56,7 @@ import java.net.URLEncoder
 /**
  * Manual per-protocol editor (3.2.0, PattNG): build a config link field
  * by field instead of pasting one. Covers VLESS, VMess, Trojan,
- * Shadowsocks, SOCKS, HTTP, Hysteria2, WireGuard, plus a raw Xray JSON
+ * Shadowsocks, SOCKS, HTTP, Hysteria2, WireGuard, plus a raw DMcore JSON
  * profile (custom://). The built link goes through the same parser as
  * pasted links, so an invalid field set fails loudly instead of
  * connecting broken.
@@ -106,7 +106,7 @@ fun EditConfigDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, (Boolean) -> Unit) -> Unit
 ) {
-    val parsed = remember(profile.link) { XrayConfig.parse(profile.link) } ?: run {
+    val parsed = remember(profile.link) { DMcoreConfig.parse(profile.link) } ?: run {
         // Unparseable — the caller falls back to the raw link dialog.
         onDismiss()
         return
@@ -123,7 +123,7 @@ fun EditConfigDialog(
 }
 
 /** The parsed link → the editor's field map (PattNG's field set). */
-private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, String> {
+private fun fieldsFromParsed(p: DMcoreConfig.Parsed, name: String): Map<String, String> {
     val f = mutableMapOf<String, String>()
     f["name"] = name
     f["addr"] = p.addr
@@ -677,14 +677,14 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
     }
     // 1.0.28 (audit-1027): values the emitter used to drop silently —
     // reject at save (the dialog shows its error state).
-    if (proto == "vless" && !XrayConfig.isValidVlessEncryption(f["encryption"].orEmpty())) return null
+    if (proto == "vless" && !DMcoreConfig.isValidVlessEncryption(f["encryption"].orEmpty())) return null
     val xhttpNet = f["net"].orEmpty()
-    if ((xhttpNet == "xhttp" || xhttpNet == "splithttp") && !XrayConfig.isValidXhttpExtra(f["extra"].orEmpty())) return null
+    if ((xhttpNet == "xhttp" || xhttpNet == "splithttp") && !DMcoreConfig.isValidXhttpExtra(f["extra"].orEmpty())) return null
     if (proto == "wg") {
-        if (!XrayConfig.isValidWgReserved(f["reserved"].orEmpty())) return null
-        if (!XrayConfig.isValidWgMtu(f["mtu"].orEmpty())) return null
+        if (!DMcoreConfig.isValidWgReserved(f["reserved"].orEmpty())) return null
+        if (!DMcoreConfig.isValidWgMtu(f["mtu"].orEmpty())) return null
     }
-    if (proto == "masque" && !XrayConfig.isValidMasqueHeaders(f["headers"].orEmpty())) return null
+    if (proto == "masque" && !DMcoreConfig.isValidMasqueHeaders(f["headers"].orEmpty())) return null
     // 1.0.20 (audit): Hysteria2 bandwidth / hopping used to be
     // silently dropped when unparseable (a bare number, "abc",
     // a reversed range) — the user thought the value was saved.
@@ -703,7 +703,7 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
         val v = normalizeBandwidth(value)
         if (v.isEmpty()) return true
         return Regex("""\d+(\.\d+)?\s*(Kbps|Mbps|Gbps|KBps|MBps|GBps|Kbit|Mbit|Gbit)?""", RegexOption.IGNORE_CASE)
-            .matches(v) && XrayConfig.Hy2Tuning.toMbpsInt(v) > 0
+            .matches(v) && DMcoreConfig.Hy2Tuning.toMbpsInt(v) > 0
     }
 
     fun isValidHopPorts(value: String): Boolean {
@@ -1015,8 +1015,8 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 // become 1 Mbps on save).
                 "mport" to f["hopPorts"].orEmpty(),
                 "hopinterval" to f["hopInterval"].orEmpty(),
-                "upmbps" to (XrayConfig.Hy2Tuning.toMbpsInt(normalizeBandwidth(f["brutalUp"].orEmpty())).takeIf { it > 0 }?.toString() ?: ""),
-                "downmbps" to (XrayConfig.Hy2Tuning.toMbpsInt(normalizeBandwidth(f["brutalDown"].orEmpty())).takeIf { it > 0 }?.toString() ?: ""),
+                "upmbps" to (DMcoreConfig.Hy2Tuning.toMbpsInt(normalizeBandwidth(f["brutalUp"].orEmpty())).takeIf { it > 0 }?.toString() ?: ""),
+                "downmbps" to (DMcoreConfig.Hy2Tuning.toMbpsInt(normalizeBandwidth(f["brutalDown"].orEmpty())).takeIf { it > 0 }?.toString() ?: ""),
             ) + frag
         }
         "wg" -> {

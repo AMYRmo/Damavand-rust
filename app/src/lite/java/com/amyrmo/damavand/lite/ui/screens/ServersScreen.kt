@@ -79,7 +79,7 @@ import com.amyrmo.damavand.lite.QrShare
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.Profile
 import com.amyrmo.damavand.lite.Subscription
-import com.amyrmo.damavand.lite.XrayConfig
+import com.amyrmo.damavand.lite.DMcoreConfig
 import com.amyrmo.damavand.lite.aether.AetherFmt
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.SubError
@@ -1280,7 +1280,7 @@ fun ServersScreen(
                 onDismiss = { editProfileId = null }
             )
         } else {
-        val parsed = XrayConfig.parse(editing.link)
+        val parsed = DMcoreConfig.parse(editing.link)
         if (parsed != null && parsed.proto != "custom") {
             EditConfigDialog(
                 profile = editing,
@@ -2217,7 +2217,7 @@ private fun ServerRow(
         // 1.0.17: ZedSecure/PattNG-style protocol line, parsed from the
         // link itself so it always matches what the core dials.
         val protocolLine = remember(profile.link, profile.isAether) {
-            if (profile.isAether) "AETHER" else XrayConfig.protocolLine(profile.link)
+            if (profile.isAether) "AETHER" else DMcoreConfig.protocolLine(profile.link)
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -2509,10 +2509,10 @@ private fun EditProfileDialog(
                     // any junk with :// saved and only failed at
                     // connect time. Parse it like the core does.
                     // Aether profiles are aether:// links, which
-                    // XrayConfig.parse does not cover — AetherFmt
+                    // DMcoreConfig.parse does not cover — AetherFmt
                     // parses those, so editing one is not refused.
                     val trimmed = link.trim()
-                    val valid = XrayConfig.parse(trimmed) != null ||
+                    val valid = DMcoreConfig.parse(trimmed) != null ||
                         AetherFmt.parse(trimmed) != null
                     if (!valid) {
                         linkError = true

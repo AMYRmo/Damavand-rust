@@ -20,7 +20,7 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Parses vless/vmess/trojan/ss share links and builds the minimal Xray
+ * Parses vless/vmess/trojan/ss share links and builds the minimal DMcore
  * JSON the app needs: one SOCKS inbound on localhost + proxy
  * outbound(s). Chains link the hops with sockopt.dialerProxy, exactly
  * the way PattNG does (CoreConfigManager.handleProxyChainResolvedOutbound):
@@ -28,23 +28,23 @@ import java.util.Locale
  * each hop dials its server through the next hop toward the entry.
  * No rulesets beyond the private-range / torrent / ads-geo rules.
  *
- * 3.1.0 (PattNG): [XraySettings] carries the connection settings the
+ * 3.1.0 (PattNG): [DMcoreSettings] carries the connection settings the
  * user can change in Settings — MUX, sniffing, fragment, DNS servers
  * and the routing mode + custom rules.
  */
-object XrayConfig {
+object DMcoreConfig {
 
     /**
-     * Rust variant: this tree emits configs for the xray-rust core
+     * Rust variant: this tree emits configs for the DMcore core
      * (0.10.1) only — never for the Go core. The RUST_CORE branches
-     * below are the sanitizer rules from the amng_xray_rust_config
+     * below are the sanitizer rules from the amng core-config
      * skill: fields the rust checker rejects are not emitted here,
      * so a config that builds is a config the core accepts.
      */
     internal const val RUST_CORE = true
 
     /** Connection settings snapshot (defaults = the 3.0.0 behaviour). */
-    data class XraySettings(
+    data class DMcoreSettings(
         val muxEnabled: Boolean = false,
         val sniffingEnabled: Boolean = true,
         val fragmentEnabled: Boolean = false,
@@ -55,7 +55,7 @@ object XrayConfig {
         // type at build time — "any" (unknown) / "wifi" / "mobile" /
         // "ethernet". Custom rules whose RoutingRule.networkType does not
         // match are dropped in assemble(); SettingsStore fills this
-        // in xraySettingsNow, so every config build sees the live type.
+        // in dmcoreSettingsNow, so every config build sees the live type.
         val networkType: String = NetworkType.ANY,
         // 3.2.0 (PattNG parity). Rust variant default 1082: Damavand
         // (Go core) listens on 1080, and the two apps install side by
@@ -85,12 +85,12 @@ object XrayConfig {
         // 3.2.11 (PattNG full parity): IPv6 on by default — gates the
         // WireGuard IPv6 addresses/allowed-IPs and the tun's IPv6 side.
         val ipv6Enabled: Boolean = true,
-        // 3.2.9 (PattNG, the rest): Xray-tun mode (no HEV — the core
+        // 3.2.9 (PattNG, the rest): DMcore-tun mode (no HEV — the core
         // reads the VPN fd itself) and the local-proxy switch. The
         // SOCKS/HTTP inbounds exist only when localProxyEnabled.
         val tunMode: Boolean = false,
         val localProxyEnabled: Boolean = true,
-        // 3.2.0: Xray writes its error log here (shown in Logs).
+        // 3.2.0: DMcore writes its error log here (shown in Logs).
         val errorLogPath: String = "",
     )
 
@@ -232,7 +232,7 @@ object XrayConfig {
 
     /**
      * 1.0.8 (slice 5, Hysteria2 bandwidth + port hopping) — the fork
-     * mapping, verified against CluvexStudio/Xray-core @ 7b4c3ceb1534:
+     * mapping, verified against the upstream autoselect policy @ 7b4c3ceb1534:
      *
      * Bandwidth: `finalmask.quicParams.brutalUp/brutalDown` are
      * Bandwidth strings (infra/conf/transport_method.go: `type
@@ -367,10 +367,10 @@ object XrayConfig {
             val up = bandwidthBps(p.hyBrutalUp)
             val down = bandwidthBps(p.hyBrutalDown)
             if (p.hyBrutalUp.isNotBlank() && up < 65536) {
-                AppLog.w("XrayConfig", "Hy2 brutalUp invalid or below 65536 B/s, dropping: ${p.hyBrutalUp}")
+                AppLog.w("DMcoreConfig", "Hy2 brutalUp invalid or below 65536 B/s, dropping: ${p.hyBrutalUp}")
             }
             if (p.hyBrutalDown.isNotBlank() && down < 65536) {
-                AppLog.w("XrayConfig", "Hy2 brutalDown invalid or below 65536 B/s, dropping: ${p.hyBrutalDown}")
+                AppLog.w("DMcoreConfig", "Hy2 brutalDown invalid or below 65536 B/s, dropping: ${p.hyBrutalDown}")
             }
             val goodUp = if (up >= 65536) p.hyBrutalUp.trim() else ""
             val goodDown = if (down >= 65536) p.hyBrutalDown.trim() else ""
@@ -387,7 +387,7 @@ object XrayConfig {
             val ports = p.hyHopPorts.trim()
             if (ports.isEmpty()) return null
             if (!validHopPorts(ports)) {
-                AppLog.w("XrayConfig", "Hy2 hop ports invalid, dropping: $ports")
+                AppLog.w("DMcoreConfig", "Hy2 hop ports invalid, dropping: $ports")
                 return null
             }
             val (from, to) = hopInterval(p) ?: return null
@@ -417,7 +417,7 @@ object XrayConfig {
      * with nothing usable left, the defaults apply (IPv4-only when
      * IPv6 is off).
      */
-    internal fun masqueRemoteDnsServers(p: Parsed, settings: XraySettings): List<String> {
+    internal fun masqueRemoteDnsServers(p: Parsed, settings: DMcoreSettings): List<String> {
         val parsed = p.masqueRemoteDns.split(",")
             .map { it.trim().removePrefix("[").removeSuffix("]") }
             .filter { it.isNotEmpty() && isIpLiteral(it) }
@@ -428,7 +428,7 @@ object XrayConfig {
     }
 
     /** Local (WARP) addresses for a MASQUE profile, same fallback rule. */
-    internal fun masqueLocalAddresses(p: Parsed, settings: XraySettings): List<String> {
+    internal fun masqueLocalAddresses(p: Parsed, settings: DMcoreSettings): List<String> {
         val parsed = p.masqueLocalAddress.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         val list = parsed.ifEmpty { MASQUE_LOCAL_ADDRESS_DEFAULT.split(",") }
         return list.filter { settings.ipv6Enabled || !it.contains(":") }
@@ -486,7 +486,7 @@ object XrayConfig {
      * IP literals — ports, hostnames and DoH URLs would make the
      * checker reject the whole config. No default: unset means the
      * key is omitted (unlike MASQUE, which falls back to 1.1.1.1). */
-    private fun wgRemoteDnsServers(p: Parsed, settings: XraySettings): List<String> =
+    private fun wgRemoteDnsServers(p: Parsed, settings: DMcoreSettings): List<String> =
         p.wgRemoteDns.split(",")
             .map { it.trim().removePrefix("[").removeSuffix("]") }
             .filter { it.isNotEmpty() && isIpLiteral(it) }
@@ -609,7 +609,7 @@ object XrayConfig {
                 )
             }
             if (proto == "custom") {
-                // custom://<base64url(full Xray config JSON)>
+                // custom://<base64url(full DMcore config JSON)>
                 val json = b64decode(rest) ?: return null
                 if (!json.trimStart().startsWith("{")) return null
                 return Parsed(
@@ -1070,7 +1070,7 @@ object XrayConfig {
      * - ss://<b64(method:password@host:port)>
      * - ss://<b64(method:password)>@host:port
      * - ss://method:password@host:port
-     * A plugin= query means an obfs plugin Xray does not run, so those
+     * A plugin= query means an obfs plugin DMcore does not run, so those
      * links are rejected instead of connecting broken. The method and
      * password travel in [Parsed.id] as "method:password".
      */
@@ -1160,7 +1160,7 @@ object XrayConfig {
         )
     }
 
-    private fun streamSettings(p: Parsed, settings: XraySettings): JsonObject {
+    private fun streamSettings(p: Parsed, settings: DMcoreSettings): JsonObject {
         val net = p.net.lowercase()
         return buildJsonObject {
             put("network", net)
@@ -1169,7 +1169,7 @@ object XrayConfig {
             // before) and cipher suites; REALITY builds realitySettings
             // instead of tlsSettings (publicKey/shortId from pbk/sid).
             // A link without either stays plain.
-            // 3.2.9: allowInsecure is REMOVED in this Xray-core
+            // 3.2.9: allowInsecure is REMOVED in this DMcore
             // (infra/conf TLSConfig.Build fails the whole config when
             // it is true, pointing at pcs/vcn instead) — it is parsed
             // and kept for the editor/round-trip, but NEVER emitted.
@@ -1311,7 +1311,7 @@ object XrayConfig {
                 "ws" -> putJsonObject("wsSettings") {
                     put("path", p.path.ifEmpty { "/" })
                     // Rust core (1.0.4): `host` inside `headers` is
-                    // deprecated — xray-rust warns on every WS outbound
+                    // deprecated — DMcore warns on every WS outbound
                     // ("use the independent `host` field"). Emit it as
                     // its own field under RUST_CORE.
                     if (RUST_CORE) {
@@ -1329,7 +1329,7 @@ object XrayConfig {
                     put("path", p.path.ifEmpty { "/" })
                     put("host", p.host.ifEmpty { p.sni.ifEmpty { p.addr } })
                 }
-                // 1.0.1.3: ZedSecure XrayJsonBuilder.streamSettingsBase
+                // 1.0.1.3: ZedSecure streamSettingsBase
                 // verbatim — ONE branch for "xhttp" + "splithttp", the
                 // settings key is always "xhttpSettings", mode defaults
                 // to "auto", and extra is parsed into a JSON OBJECT and
@@ -1540,7 +1540,7 @@ object XrayConfig {
         p: Parsed,
         tag: String,
         dialerProxy: String? = null,
-        settings: XraySettings = XraySettings(),
+        settings: DMcoreSettings = DMcoreSettings(),
     ): JsonObject? {
         // 1.0.16 (audit W1): the 1.0.9 validator only guarded Auto —
         // a single/chain profile carrying a value the core rejects
@@ -1563,7 +1563,7 @@ object XrayConfig {
                 isValidVlessEncryption(p.encryption)
             if (!vlessEncrypted && !isPlaintextServerExempt(p.addr)) return null
         }
-        // Chain hop: Xray reads dialerProxy ONLY from
+        // Chain hop: DMcore reads dialerProxy ONLY from
         // streamSettings.sockopt — the outbound object itself has no
         // "sockopt" field, and an unknown key there is silently ignored
         // (the hop would then dial its server directly).
@@ -1615,9 +1615,9 @@ object XrayConfig {
                                     put("id", p.id)
                                     put("encryption", p.encryption.ifBlank { "none" })
                                     put("flow", p.flow)
-                                    // 3.2.0 (PattNG mux XUDP QUIC): Xray's
+                                    // 3.2.0 (PattNG mux XUDP QUIC): DMcore's
                                     // MuxConfig has NO quic field (verified
-                                    // against xray-core infra/conf/xray.go:
+                                    // against the upstream core config:
                                     // only enabled/concurrency/
                                     // xudpConcurrency/xudpProxyUDP443).
                                     // The real QUIC-style XUDP switch is
@@ -1704,9 +1704,9 @@ object XrayConfig {
             // "udp") — but Hysteria2 still never connected, and
             // Auto (whose first member is the Hysteria2 link) died
             // with it. 1.0.2, root-caused against PattNG + the fork
-            // (CluvexStudio/Xray-core @ 7b4c3ceb1534):
+            // (upstream @ 7b4c3ceb1534):
             //  1. The fork has NO "hysteria2" protocol at all:
-            //     infra/conf/xray.go registers only "hysteria" ->
+            //     the upstream config registers only "hysteria" ->
             //     HysteriaClientConfig{version, address, port}
             //     (version MUST be 2), and proxy/ has no hysteria2
             //     package. "hysteria2" made the core reject the
@@ -1835,7 +1835,7 @@ object XrayConfig {
                                 reserved.forEach { add(JsonPrimitive(it)) }
                             }
                         } else {
-                            AppLog.w("XrayConfig", "WireGuard reserved must be 3 bytes 0..255, dropping: ${p.wgReserved}")
+                            AppLog.w("DMcoreConfig", "WireGuard reserved must be 3 bytes 0..255, dropping: ${p.wgReserved}")
                         }
                     }
                     // 1.0.8 (PattNG WireguardFmt): remote DNS — bare
@@ -1897,7 +1897,7 @@ object XrayConfig {
     }
 
     /**
-     * Full Xray config JSON for one link, with a SOCKS inbound on [socksPort].
+     * Full DMcore config JSON for one link, with a SOCKS inbound on [socksPort].
      * When [geoAvailable] is true (geoip.dat + geosite.dat downloaded into
      * the core asset dir), a geo-based rule is added (block known ad
      * domains); when geo is missing the config stays minimal and the core
@@ -1907,11 +1907,11 @@ object XrayConfig {
         link: String,
         socksPort: Int,
         geoAvailable: Boolean = false,
-        settings: XraySettings = XraySettings(),
+        settings: DMcoreSettings = DMcoreSettings(),
     ): String? {
         val p = parse(link) ?: return null
         // 3.2.0 (PattNG): a custom-JSON profile IS the whole config.
-        // The user supplies the full Xray JSON (it must include a SOCKS
+        // The user supplies the full DMcore JSON (it must include a SOCKS
         // inbound on the connect port for the tun bridge to work).
         // 1.0.1.18 (L5): that requirement was only a comment — a JSON
         // without the inbound connected the tunnel into a port nothing
@@ -1944,7 +1944,7 @@ object XrayConfig {
     }
 
     /**
-     * Full Xray config JSON for a proxy chain (PattNG PROXYCHAIN).
+     * Full DMcore config JSON for a proxy chain (PattNG PROXYCHAIN).
      * [links] are in the order the user picked them: entry first, exit
      * last. The outbounds are built exit-first (PattNG resolves a chain
      * exit-to-entry): the exit carries the traffic under tag "proxy"
@@ -1958,7 +1958,7 @@ object XrayConfig {
         links: List<String>,
         socksPort: Int,
         geoAvailable: Boolean = false,
-        settings: XraySettings = XraySettings(),
+        settings: DMcoreSettings = DMcoreSettings(),
     ): String? {
         if (links.size < 2) return links.firstOrNull()?.let { build(it, socksPort, geoAvailable, settings) }
         val parsed = links.map { parse(it) ?: return null }
@@ -1978,7 +1978,7 @@ object XrayConfig {
         links: List<String>,
         socksPort: Int,
         geoAvailable: Boolean = false,
-        settings: XraySettings = XraySettings(),
+        settings: DMcoreSettings = DMcoreSettings(),
     ): String? {
         return when {
             links.isEmpty() -> null
@@ -2011,7 +2011,7 @@ object XrayConfig {
 
     // Shadowsocks methods the rust core accepts (checker error text,
     // verified 1.0.16): the 2022-blake3 set, the two AES-GCMs and the
-    // two ChaCha variants — plus Xray's chacha20-ietf alias.
+    // two ChaCha variants — plus DMcore's chacha20-ietf alias.
     // Internal (not private) so the SS editor can offer exactly
     // this set as a dropdown (1.0.28, audit #275).
     internal val SS_METHODS = setOf(
@@ -2034,7 +2034,7 @@ object XrayConfig {
         val v = value.trim()
         // Blank/"none" = no encryption (the outbound emits "none").
         if (v.isEmpty() || v == "none") return true
-        // Client string (Xray VLESS Encryption):
+        // Client string (DMcore VLESS Encryption):
         // mlkem768x25519plus.<mode>.<rtt>[.<padding>...].<key>[.<key>...]
         // mode = native/xorpub/random, rtt = 0rtt/1rtt, then at
         // least one key (padding blocks sit between rtt and key).
@@ -2132,7 +2132,7 @@ object XrayConfig {
 
     /**
      * Auto-select config (DMcore, Damavand/ZedSecure-faithful) — a port
-     * of Damavand's XrayJsonBuilder.buildAutoSelect/autoSelectGroup:
+     * of Damavand's buildAutoSelect/autoSelectGroup:
      * one outbound per member link (tags proxy@0..N) plus the group
      * outbound itself, tag "proxy", protocol "autoselect", first in
      * the list so unmatched traffic falls through to it. The policy
@@ -2149,7 +2149,7 @@ object XrayConfig {
         initialTag: String? = null,
         socksPort: Int,
         geoAvailable: Boolean = false,
-        settings: XraySettings = XraySettings(),
+        settings: DMcoreSettings = DMcoreSettings(),
     ): String? {
         if (links.size < 2) return null
         // One bad member must not kill the whole Auto group (issue
@@ -2159,18 +2159,18 @@ object XrayConfig {
         // initial tag naming a skipped member is dropped.
         val members = links.mapIndexedNotNull { i, link ->
             val p = parse(link) ?: run {
-                AppLog.w("XrayConfig", "Auto: skipping unparseable member #$i")
+                AppLog.w("DMcoreConfig", "Auto: skipping unparseable member #$i")
                 return@mapIndexedNotNull null
             }
             // 1.0.9: one member the core would reject must not kill
             // the whole group — skip it and log why (see
             // coreRejectReason).
             coreRejectReason(p)?.let { reason ->
-                AppLog.w("XrayConfig", "Auto: skipping member #$i (${p.proto} ${p.addr}:${p.port}): $reason")
+                AppLog.w("DMcoreConfig", "Auto: skipping member #$i (${p.proto} ${p.addr}:${p.port}): $reason")
                 return@mapIndexedNotNull null
             }
             val ob = outbound(p, "proxy@$i", null, settings) ?: run {
-                AppLog.w("XrayConfig", "Auto: skipping unbuildable member #$i")
+                AppLog.w("DMcoreConfig", "Auto: skipping unbuildable member #$i")
                 return@mapIndexedNotNull null
             }
             "proxy@$i" to ob
@@ -2273,7 +2273,7 @@ object XrayConfig {
 
     /**
      * Aether config (3.2.10) — a port of PattNG's AetherDependency.of /
-     * routeThroughXray, adapted to Lite's [assemble] skeleton:
+     * chain routing, adapted to Lite's [assemble] skeleton:
      *
      * - the "proxy" outbound is a SOCKS outbound dialling the Aether
      *   core on 127.0.0.1:[aetherPort] (the core's listener);
@@ -2285,11 +2285,11 @@ object XrayConfig {
      * - a rule PREPENDED ahead of all other rules: inboundTag
      *   secondary-socks → exit-node.
      *
-     * Returns the config JSON plus the core routed through Xray, or
+     * Returns the config JSON plus the core routed through DMcore, or
      * null when the core's listeners cannot be read / reached (an
      * invalid or unreachable listener, an out-of-range port, or the
      * secondary port colliding with the local SOCKS/HTTP inbounds).
-     * The caller starts Xray first, then the core with the returned
+     * The caller starts DMcore first, then the core with the returned
      * core's arguments.
      */
     fun buildAether(
@@ -2297,7 +2297,7 @@ object XrayConfig {
         aetherPort: Int = AetherArgs.SOCKS_PORT,
         socksPort: Int,
         geoAvailable: Boolean = false,
-        xraySettings: XraySettings = XraySettings(),
+        dmcoreSettings: DMcoreSettings = DMcoreSettings(),
         exitOutbound: JsonObject? = null,
         // The exit-node profile's link digest, which fills the
         // node content of the core's exit key (PattNG's AetherExit).
@@ -2314,7 +2314,7 @@ object XrayConfig {
         // between two listeners can never come up — refuse the config
         // instead of a bind error (or a hang, A-1) at connect time.
         if (core.sharedPort != null) {
-            AppLog.w("XrayConfig", "Aether: two listeners share port ${core.sharedPort}")
+            AppLog.w("DMcoreConfig", "Aether: two listeners share port ${core.sharedPort}")
             return null
         }
         if (AetherArgs.invalidPort(core) != null) return null
@@ -2355,7 +2355,7 @@ object XrayConfig {
             listOf(proxy, exit),
             socksPort,
             geoAvailable,
-            xraySettings,
+            dmcoreSettings,
             extraInbounds = listOf(secondarySocks),
             extraRulesFirst = listOf(exitRule),
         ) ?: return null
@@ -2364,7 +2364,7 @@ object XrayConfig {
 
     /**
      * A chain with exactly one Aether hop (3.2.13) — a port of PattNG's
-     * AetherDependency.of / routeThroughXray for chains:
+     * AetherDependency.of / chain routing:
      *
      * - the Aether hop's outbound is a SOCKS outbound dialling the core
      *   on 127.0.0.1:[aetherPort] directly — PattNG skips the Aether hop
@@ -2372,27 +2372,27 @@ object XrayConfig {
      *   secondary-socks, below), never a top-level "sockopt";
      * - the hops on its exit side dial through its outbound, as they
      *   dial through any hop;
-     * - the core dials out through Xray's secondary-socks inbound on
+     * - the core dials out through DMcore's secondary-socks inbound on
      *   aetherPort+3 (via `--upstream`), which the prepended rule sends
      *   to the "exit-node" outbound — [exitOutbound] when the Aether
      *   hop is the entry hop and names an exit-node profile, else a
-     *   plain freedom outbound (PattNG's routeThroughXray);
+     *   plain freedom outbound (PattNG's chain routing);
      * - the core's exit is the digest of the links on its entry side
      *   (AetherExit.through) when there is an entry side, else its own
      *   exit (with [exitNodeContent] when it names one) — as PattNG
      *   replaces the exit only for a chained hop with an entry side.
      *
-     * Returns the config JSON plus the core routed through Xray, or
+     * Returns the config JSON plus the core routed through DMcore, or
      * null when the members hold no (or more than one) Aether profile,
      * a member link does not parse, or the core fails the same guards
-     * as [buildAether]. The caller starts Xray first, then the core.
+     * as [buildAether]. The caller starts DMcore first, then the core.
      */
     fun buildChainWithAether(
         members: List<Profile>,
         aetherPort: Int = AetherArgs.SOCKS_PORT,
         socksPort: Int,
         geoAvailable: Boolean = false,
-        xraySettings: XraySettings = XraySettings(),
+        dmcoreSettings: DMcoreSettings = DMcoreSettings(),
         exitOutbound: JsonObject? = null,
         exitNodeContent: String? = null,
     ): Pair<String, AetherCore>? {
@@ -2414,7 +2414,7 @@ object XrayConfig {
         // between two listeners can never come up (same guard as
         // buildAether above).
         if (core.sharedPort != null) {
-            AppLog.w("XrayConfig", "Aether: two listeners share port ${core.sharedPort}")
+            AppLog.w("DMcoreConfig", "Aether: two listeners share port ${core.sharedPort}")
             return null
         }
         if (AetherArgs.invalidPort(core) != null) return null
@@ -2447,7 +2447,7 @@ object XrayConfig {
                 // SOCKS outbound dials the core on loopback, and the core
                 // exits through secondary-socks (see below), so no
                 // dialerProxy here — also never a top-level "sockopt":
-                // Xray reads it only from streamSettings.sockopt.
+                // DMcore reads it only from streamSettings.sockopt.
                 buildJsonObject {
                     put("tag", tag)
                     put("protocol", "socks")
@@ -2465,7 +2465,7 @@ object XrayConfig {
                 }
             } else {
                 val parsed = parse(profile.link) ?: return null
-                outbound(parsed, tag, dialerProxy, xraySettings) ?: return null
+                outbound(parsed, tag, dialerProxy, dmcoreSettings) ?: return null
             }
         }
         // PattNG lacksChainHop: the core's exit has hops (an entry
@@ -2491,7 +2491,7 @@ object XrayConfig {
             outbounds + listOfNotNull(exit),
             socksPort,
             geoAvailable,
-            xraySettings,
+            dmcoreSettings,
             extraInbounds = listOf(secondarySocks),
             extraRulesFirst = listOf(exitRule),
         ) ?: return null
@@ -2526,7 +2526,7 @@ object XrayConfig {
         }
     }
 
-    /** One custom rule → its Xray routing rule object. */
+    /** One custom rule → its DMcore routing rule object. */
     private fun customRuleJson(rule: RoutingRule): JsonObject {
         val rawPattern = rule.pattern.trim()
         // Audit-1029 (m23): an uppercase prefix is a dead rule —
@@ -2571,11 +2571,11 @@ object XrayConfig {
                     putJsonArray("domain") { add(JsonPrimitive(pattern)) }
             }
             // Wave B (item 4): a rule imported from a ruleset keeps
-            // its port / network / protocol — Xray routing matches
+            // its port / network / protocol — DMcore routing matches
             // all of them together (AND), so they ride on the same
             // rule object. A `port:` pattern already put the port
             // above, so it is not repeated. `process` is never
-            // emitted: Xray routing has no process condition (the
+            // emitted: DMcore routing has no process condition (the
             // field is preserved on the rule for round-trip only).
             if (!pattern.startsWith("port:")) {
                 rule.port?.trim()
@@ -2610,7 +2610,7 @@ object XrayConfig {
         proxyOutbounds: List<JsonObject>,
         socksPort: Int,
         geoAvailable: Boolean,
-        settings: XraySettings = XraySettings(),
+        settings: DMcoreSettings = DMcoreSettings(),
         // 3.2.10 (Aether): extra inbounds (the secondary-socks the
         // core dials out through) and rules PREPENDED ahead of the
         // custom rules (the exit-node rule).
@@ -2624,13 +2624,13 @@ object XrayConfig {
         // build; the service forces the local proxy on for real
         // connects, so only a dead combination reaches here.
         if (!settings.tunMode && !settings.localProxyEnabled && extraInbounds.isEmpty()) return null
-        // 1.0.28 (audit #277): xray-rust caps TOTAL domain matchers
+        // 1.0.28 (audit #277): DMcore caps TOTAL domain matchers
         // at 250,000 — every geosite:/geoip: reference charges its
         // full list, so a repeated reference can push the config
         // over the cap and refuse the whole core start. Track the
         // references already emitted (custom rules as they go, then
         // the built-ins below); a repeat is skipped with a log
-        // line. Xray routing is first-match, so a later rule with
+        // line. DMcore routing is first-match, so a later rule with
         // the same pattern could never match traffic anyway.
         val seenGeoRefs = mutableSetOf<String>()
         val json = buildJsonObject {
@@ -2659,7 +2659,7 @@ object XrayConfig {
                     }
                 }
                 putJsonArray("servers") {
-                    // Fake DNS (3.2.0): Xray answers every query with a
+                    // Fake DNS (3.2.0): DMcore answers every query with a
                     // fake 198.18.x.x address; routing still works because
                     // it uses the sniffed domain, not the fake IP.
                     if (settings.fakeDnsEnabled && !RUST_CORE) {
@@ -2682,9 +2682,9 @@ object XrayConfig {
                 }
             }
             putJsonArray("inbounds") {
-                // Xray-tun mode (3.2.9, PattNG): the core reads the VPN
-                // interface itself from the "xray.tun.fd" env flag the
-                // Go side sets — no HEV bridge in between.
+                // DMcore-tun mode (3.2.9, PattNG): the core reads the VPN
+                // interface itself from the tun fd the service passes —
+                // no HEV bridge in between.
                 if (settings.tunMode) {
                     add(buildJsonObject {
                         put("tag", "tun")
@@ -2692,7 +2692,7 @@ object XrayConfig {
                         putJsonObject("settings") {
                             put("name", "xray0")
                             // Rust: the TUN MTU is a runtime option
-                            // (XrayController.tunMtu) — the checker
+                            // (DMcoreController.tunMtu) — the checker
                             // warns that a JSON MTU is ignored.
                             if (!RUST_CORE) put("MTU", settings.mtu)
                         }
@@ -2802,7 +2802,7 @@ object XrayConfig {
                             // them with the rest when geo is missing,
                             // or the core fails to start on them.
                             if (!geoAvailable && canonicalGeoKey(p) != null) return@forEach
-                            // Rust core (1.0.4): xray-rust refuses to
+                            // Rust core (1.0.4): DMcore refuses to
                             // load a geosite entry with more than
                             // 200,000 domains (geodata.rs
                             // MAX_GEODATA_DOMAINS), and the downloaded
@@ -2825,7 +2825,7 @@ object XrayConfig {
                             val geoKey = canonicalGeoKey(rule.pattern.trim())
                             if (geoKey != null) {
                                 if (!seenGeoRefs.add(geoKey)) {
-                                    AppLog.w("XrayConfig", "routing: skipping repeated geo reference '${rule.pattern.trim()}'")
+                                    AppLog.w("DMcoreConfig", "routing: skipping repeated geo reference '${rule.pattern.trim()}'")
                                     return@forEach
                                 }
                             }
@@ -2900,7 +2900,7 @@ object XrayConfig {
                     if (settings.blockAds && geoAvailable) {
                         // Rust core (1.0.4): the -all list (208,460
                         // domains in the downloaded Loyalsoldier file)
-                        // exceeds xray-rust's 200,000-domain cap per
+                        // exceeds DMcore's 200,000-domain cap per
                         // entry, so the core refuses to start. Use the
                         // ads subset instead (850 domains, loads fine).
                         val adsList = if (RUST_CORE) "geosite:category-ads" else "geosite:category-ads-all"

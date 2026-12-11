@@ -39,7 +39,7 @@ TARGET="${1:-android}"
 jni="$ROOT/app/src/main/jniLibs"
 mkdir -p "$ROOT/app/libs" "$jni"
 
-# 3.0.0: zedcore.aar is no longer fetched — the minimal Xray-only core
+# 3.0.0: zedcore.aar is no longer fetched — the minimal DMcore-only core
 # is built in CI by tools/build-core.sh (same filename, same Java API).
 for abi in arm64-v8a armeabi-v7a x86_64; do
   mkdir -p "$jni/$abi"

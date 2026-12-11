@@ -58,7 +58,7 @@ internal fun WgEditor(ctx: EditorCtx) {
             // 1.0.28 (audit one-liner): reserved is exactly 3 bytes
             // 0..255 — letters can never be part of it, so filter
             // them at input (the range/count check itself is a save
-            // validation: XrayConfig.isValidWgReserved).
+            // validation: DMcoreConfig.isValidWgReserved).
             onValueChange = { setF("reserved", it.filter { c -> c.isDigit() || c == ',' || c.isWhitespace() }) }
         )
         // 1.0.8 (PattNG ServerWireguardActivity): remote DNS — bare

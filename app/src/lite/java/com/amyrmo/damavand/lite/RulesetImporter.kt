@@ -24,9 +24,9 @@ import java.util.UUID
  *
  * Wave B (item 4): the conversion no longer flattens the item's
  * other fields away — `port` / `network` / `protocol` ride on the
- * generated [RoutingRule]s and are emitted into the Xray routing
- * rule (see XrayConfig.customRuleJson), and `process` is preserved
- * on the rule (Xray routing has no process condition, so it is
+ * generated [RoutingRule]s and are emitted into the DMcore routing
+ * rule (see DMcoreConfig.customRuleJson), and `process` is preserved
+ * on the rule (DMcore routing has no process condition, so it is
  * stored and shown, not emitted). An item with no domain/ip
  * entries but a port becomes one `port:<port>` rule; an item with
  * neither a domain/ip entry nor a port still cannot become a rule
@@ -108,7 +108,7 @@ object RulesetImporter {
         return path.substringAfterLast('/').lowercase().endsWith(".json")
     }
 
-    /** A ruleset port is kept only when Xray can match it — the same shape the dialog validator accepts ("443", "80,443", "8000-8100"). */
+    /** A ruleset port is kept only when DMcore can match it — the same shape the dialog validator accepts ("443", "80,443", "8000-8100"). */
     fun sanitizePort(raw: String?): String? {
         val port = raw?.trim().orEmpty()
         if (port.isEmpty()) return null
@@ -125,7 +125,7 @@ object RulesetImporter {
         return if ("tcp" in parts && "udp" in parts) "tcp,udp" else parts.first()
     }
 
-    /** Xray protocol matchers are lowercase names ("http", "tls", "bittorrent"); anything else is dropped. */
+    /** DMcore protocol matchers are lowercase names ("http", "tls", "bittorrent"); anything else is dropped. */
     fun sanitizeProtocol(raw: List<String>?): List<String>? {
         val clean = raw.orEmpty()
             .map { it.trim().lowercase() }
@@ -296,7 +296,7 @@ object RulesetImporter {
      * [HttpFetch]) and import it into [store]. Direct first; on
      * failure, and only while the VPN is up with the local HTTP
      * proxy on, retry through the proxy at 127.0.0.1:[proxyPort]
-     * (the Xray HTTP inbound on socksPort+1).
+     * (the DMcore HTTP inbound on socksPort+1).
      */
     fun fetchAndImport(
         context: Context,
