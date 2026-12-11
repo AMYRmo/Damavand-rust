@@ -332,6 +332,9 @@ private fun fieldsFromParsed(p: XrayConfig.Parsed, name: String): Map<String, St
             // 1.0.8 (PattNG WireguardFmt): remote DNS + finalMask.
             f["remoteDNS"] = p.wgRemoteDns
             f["finalmask"] = p.finalMaskJson
+            // 1.0.31 (AmneziaWG): split the canonical awg JSON
+            // into the editor fields; empty for plain WireGuard.
+            putAll(XrayConfig.Awg.toFields(p.wgAwg))
         }
     }
     return f
@@ -436,6 +439,9 @@ private fun ManualConfigEditor(
                 f("localAddress").isNotBlank() || f("mtu").isNotBlank() ||
                 f("preSharedKey").isNotBlank() || f("reserved").isNotBlank() ||
                 f("remoteDNS").isNotBlank() ||
+                // 1.0.31 (AmneziaWG): an imported Amnezia profile
+                // re-opens with Advanced open, like the rest.
+                XrayConfig.Awg.FIELD_KEYS.any { f(it).isNotBlank() } ||
                 f("secretKey").isNotBlank() || f("publicKey").isNotBlank()
         )
     }
@@ -683,6 +689,11 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
     if (proto == "wg") {
         if (!XrayConfig.isValidWgReserved(f["reserved"].orEmpty())) return null
         if (!XrayConfig.isValidWgMtu(f["mtu"].orEmpty())) return null
+        // 1.0.31 (AmneziaWG): the core rejects Jc > 32, Jmin >
+        // Jmax, Jmax > 1280, S1–S4 > 1280 and overlapping H ranges
+        // — refuse at save (the dialog shows its error state)
+        // instead of dropping them silently at emission.
+        if (!XrayConfig.isValidWgAwg(XrayConfig.Awg.fromFields { f[it].orEmpty() })) return null
     }
     if (proto == "masque" && !XrayConfig.isValidMasqueHeaders(f["headers"].orEmpty())) return null
     // 1.0.20 (audit): Hysteria2 bandwidth / hopping used to be
@@ -1033,6 +1044,20 @@ private fun buildManualLink(proto: String, f: Map<String, String>): String? {
                 "reserved" to f["reserved"].orEmpty(),
                 // 1.0.8 (PattNG WireguardFmt): remote DNS + finalMask.
                 "dns" to f["remoteDNS"].orEmpty(),
+                // 1.0.31 (AmneziaWG): individual params, the Amnezia
+                // wg-conf key names — the parser reads these (or one
+                // `awg` JSON-object param on imported links).
+                "jc" to f["awgJc"].orEmpty(),
+                "jmin" to f["awgJmin"].orEmpty(),
+                "jmax" to f["awgJmax"].orEmpty(),
+                "s1" to f["awgS1"].orEmpty(),
+                "s2" to f["awgS2"].orEmpty(),
+                "s3" to f["awgS3"].orEmpty(),
+                "s4" to f["awgS4"].orEmpty(),
+                "h1" to f["awgH1"].orEmpty(),
+                "h2" to f["awgH2"].orEmpty(),
+                "h3" to f["awgH3"].orEmpty(),
+                "h4" to f["awgH4"].orEmpty(),
                 "finalmask" to f["finalmask"].orEmpty(),
             ) + frag
         }
