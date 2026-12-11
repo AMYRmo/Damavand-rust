@@ -272,7 +272,7 @@
     <string name="socks_dynamic_port_title">Random port</string>
     <string name="socks_dynamic_port_desc">Pick a random SOCKS port on every connection</string>
     <string name="sub_auto_test_title">Auto-test after update</string>
-    <string name="sub_auto_test_desc">Test all servers after a subscription update</string>
+    <string name="sub_auto_test_desc">Test all servers after a subscription update, with the real in-tunnel test; while connected, a TCP test is used instead</string>
     <string name="sub_auto_sort_title">Auto-sort after test</string>
     <string name="sub_auto_sort_desc">After testing, sort servers from fast to slow</string>
     <string name="sub_auto_remove_invalid_title">Remove broken ones after test</string>
@@ -756,6 +756,40 @@
     <string name="stats_reset_title">Reset usage?</string>
     <string name="stats_reset_body">All recorded usage for every server will be cleared and counting restarts from zero.</string>
     <string name="stats_reset_confirm">Reset</string>
+
+    <!-- Wave B — connection details, speed test, DNS leak check -->
+    <string name="conn_details_title">Connection details</string>
+    <string name="conn_details_open">Connection details &amp; speed test</string>
+    <string name="conn_details_ip_title">Exit IP &amp; location</string>
+    <string name="conn_details_ip">Exit IP</string>
+    <string name="conn_details_location">Location</string>
+    <string name="conn_details_isp">ISP</string>
+    <string name="conn_details_server">Connected server</string>
+    <string name="conn_details_unknown">Unknown</string>
+    <string name="conn_details_not_connected">Connect from the Home page first to see connection details.</string>
+    <string name="speed_test_title">Speed test</string>
+    <string name="speed_test_desc">Measures the live tunnel: download and upload run through the tunnel, not the phone\'s direct internet.</string>
+    <string name="speed_test_start">Start speed test</string>
+    <string name="speed_test_down">Download</string>
+    <string name="speed_test_up">Upload</string>
+    <string name="speed_test_ping">Ping</string>
+    <string name="speed_test_failed">Speed test failed — check the connection and try again</string>
+    <string name="speed_test_no_tunnel">The speed test only runs while the tunnel is up; without it, it would measure the phone\'s direct internet, not the VPN.</string>
+    <string name="speed_test_phase_latency">Measuring ping…</string>
+    <string name="speed_test_phase_down">Downloading…</string>
+    <string name="speed_test_phase_up">Uploading…</string>
+    <string name="dns_leak_title">DNS leak check</string>
+    <string name="dns_leak_desc">Resolves a test name through both the tunnel\'s configured DNS and the phone\'s system DNS, and compares which server answered. If both match, lookups go through the tunnel.</string>
+    <string name="dns_leak_run">Check for DNS leaks</string>
+    <string name="dns_leak_running">Checking…</string>
+    <string name="dns_leak_failed">DNS check failed — try again</string>
+    <string name="dns_leak_exit_ip">Tunnel exit IP</string>
+    <string name="dns_leak_tunnel_dns">Tunnel DNS answer</string>
+    <string name="dns_leak_system_dns">System DNS answer</string>
+    <string name="dns_leak_ok">No DNS leak found — both DNS paths reached the same server, so lookups go through the tunnel.</string>
+    <string name="dns_leak_found">Possible DNS leak — system DNS reached a different server than the tunnel DNS, so some lookups bypass the tunnel.</string>
+    <string name="dns_leak_unknown">Inconclusive — one DNS path did not answer; try again.</string>
+    <string name="dns_leak_unchecked">Not checked yet</string>
 
     <!-- 3.2.2 — connection details + notification (were hardcoded Persian) -->
     <string name="conn_error_generic">Error: %1$s</string>

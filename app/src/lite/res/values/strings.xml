@@ -272,7 +272,7 @@
     <string name="socks_dynamic_port_title">پورت تصادفی</string>
     <string name="socks_dynamic_port_desc">در هر اتصال یک پورت SOCKS تصادفی انتخاب شود</string>
     <string name="sub_auto_test_title">تست خودکار بعد از به‌روزرسانی</string>
-    <string name="sub_auto_test_desc">بعد از به‌روزرسانی اشتراک، همه سرورها تست شوند</string>
+    <string name="sub_auto_test_desc">بعد از به‌روزرسانی اشتراک، همه سرورها با تست واقعی از داخل تونل تست شوند؛ هنگام اتصال، تست TCP جایگزین می‌شود</string>
     <string name="sub_auto_sort_title">مرتب‌سازی خودکار بعد از تست</string>
     <string name="sub_auto_sort_desc">بعد از تست، سرورها از سریع به کند مرتب شوند</string>
     <string name="sub_auto_remove_invalid_title">حذف خراب‌ها بعد از تست</string>
@@ -755,6 +755,40 @@
     <string name="stats_reset_title">مصرف ریست بشه؟</string>
     <string name="stats_reset_body">همه‌ی مصرف‌های ثبت‌شده برای همه‌ی سرورها پاک می‌شه و شمارش از صفر شروع می‌شه.</string>
     <string name="stats_reset_confirm">ریست کن</string>
+
+    <!-- Wave B — connection details, speed test, DNS leak check -->
+    <string name="conn_details_title">جزئیات اتصال</string>
+    <string name="conn_details_open">جزئیات اتصال و تست سرعت</string>
+    <string name="conn_details_ip_title">آی‌پی و موقعیت خروجی</string>
+    <string name="conn_details_ip">آی‌پی خروجی</string>
+    <string name="conn_details_location">موقعیت</string>
+    <string name="conn_details_isp">ارائه‌دهنده اینترنت</string>
+    <string name="conn_details_server">سرور متصل</string>
+    <string name="conn_details_unknown">نامشخص</string>
+    <string name="conn_details_not_connected">برای دیدن جزئیات اتصال، اول از صفحه خانه متصل شوید.</string>
+    <string name="speed_test_title">تست سرعت</string>
+    <string name="speed_test_desc">سرعت واقعی تونل فعال را می‌سنجد؛ دانلود و آپلود از داخل تونل انجام می‌شود، نه از اینترنت مستقیم گوشی.</string>
+    <string name="speed_test_start">شروع تست سرعت</string>
+    <string name="speed_test_down">دانلود</string>
+    <string name="speed_test_up">آپلود</string>
+    <string name="speed_test_ping">پینگ</string>
+    <string name="speed_test_failed">تست سرعت ناموفق بود — اتصال را بررسی کنید و دوباره تلاش کنید</string>
+    <string name="speed_test_no_tunnel">تست سرعت فقط وقتی تونل فعال است انجام می‌شود؛ بدون تونل، سرعت اینترنت مستقیم گوشی سنجیده می‌شد، نه سرعت VPN.</string>
+    <string name="speed_test_phase_latency">اندازه‌گیری پینگ…</string>
+    <string name="speed_test_phase_down">در حال دانلود…</string>
+    <string name="speed_test_phase_up">در حال آپلود…</string>
+    <string name="dns_leak_title">بررسی نشت DNS</string>
+    <string name="dns_leak_desc">یک نام آزمایشی را هم از طریق DNS تنظیم‌شده در تونل و هم از طریق DNS سیستم گوشی حل می‌کند و مقایسه می‌کند کدام سرور جواب داده است. اگر هر دو یکی باشند، جست‌وجوی دامنه از داخل تونل انجام می‌شود.</string>
+    <string name="dns_leak_run">بررسی نشت DNS</string>
+    <string name="dns_leak_running">در حال بررسی…</string>
+    <string name="dns_leak_failed">بررسی DNS ناموفق بود — دوباره تلاش کنید</string>
+    <string name="dns_leak_exit_ip">آی‌پی خروجی تونل</string>
+    <string name="dns_leak_tunnel_dns">جواب DNS تونل</string>
+    <string name="dns_leak_system_dns">جواب DNS سیستم</string>
+    <string name="dns_leak_ok">نشت DNS دیده نشد — هر دو مسیر DNS به یک سرور رسیدند، پس جست‌وجوی دامنه از داخل تونل انجام می‌شود.</string>
+    <string name="dns_leak_found">احتمال نشت DNS — DNS سیستم به سروری متفاوت از DNS تونل رسید؛ یعنی بعضی جست‌وجوهای دامنه از تونل عبور نمی‌کنند.</string>
+    <string name="dns_leak_unknown">نتیجه مشخص نشد — یکی از مسیرهای DNS جواب نداد؛ دوباره تلاش کنید.</string>
+    <string name="dns_leak_unchecked">هنوز بررسی نشده است</string>
 
     <!-- 3.2.2 — connection details + notification (were hardcoded Persian) -->
     <string name="conn_error_generic">خطا: %1$s</string>
