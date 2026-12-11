@@ -103,6 +103,8 @@ fun SettingsScreen(
     val subAutoUpdate by vm.subAutoUpdate.collectAsState(initial = true)
     val subUpdateIntervalHours by vm.subUpdateIntervalHours.collectAsState(initial = 12)
     val geoState by vm.geoState.collectAsState()
+    // Wave B (item 3): the selected geo-file source — FDeghy by default.
+    val geoSource by vm.geoSource.collectAsState(initial = "fdeghy")
     // 1.0.6 (PattNG P76, 0a55a90f): which asset is downloading from
     // its URL right now, for the row spinner.
     val downloadingAsset by vm.downloadingAsset.collectAsState()
@@ -629,19 +631,45 @@ fun SettingsScreen(
                 onCancel = { vm.cancelGeoDownload() },
                 onImportGeo = onImportGeo
             )
+            // Wave B (item 3): which source the pair downloads from —
+            // FDeghy (Iran-v2ray-rules fork) is the default; the
+            // per-asset rows below still take a custom URL each.
+            GroupDivider()
+            val fdeghyLabel = stringResource(R.string.geo_source_fdeghy)
+            val loyalsoldierLabel = stringResource(R.string.geo_source_loyalsoldier)
+            val v2flyLabel = stringResource(R.string.geo_source_v2fly)
+            CycleRow(
+                titleRes = R.string.geo_source_title,
+                descRes = R.string.geo_source_desc,
+                options = listOf(fdeghyLabel, loyalsoldierLabel, v2flyLabel),
+                current = when (geoSource) {
+                    "loyalsoldier" -> loyalsoldierLabel
+                    "v2fly" -> v2flyLabel
+                    else -> fdeghyLabel
+                },
+                onSelect = { label ->
+                    vm.setGeoSource(
+                        when (label) {
+                            loyalsoldierLabel -> "loyalsoldier"
+                            v2flyLabel -> "v2fly"
+                            else -> "fdeghy"
+                        }
+                    )
+                }
+            )
             // 3.2.11 (PattNG UserAssetUrlActivity): the URL each asset
             // file downloads from — tap a row to change it or download it now.
             GroupDivider()
             AssetUrlRow(
                 title = "geoip.dat",
-                url = assetGeoipUrl.ifBlank { vm.defaultAssetUrl("geoip") },
+                url = assetGeoipUrl.ifBlank { vm.defaultAssetUrl("geoip", geoSource) },
                 downloading = downloadingAsset == "geoip",
                 onClick = { assetUrlKind = "geoip" }
             )
             GroupDivider()
             AssetUrlRow(
                 title = "geosite.dat",
-                url = assetGeositeUrl.ifBlank { vm.defaultAssetUrl("geosite") },
+                url = assetGeositeUrl.ifBlank { vm.defaultAssetUrl("geosite", geoSource) },
                 downloading = downloadingAsset == "geosite",
                 onClick = { assetUrlKind = "geosite" }
             )
@@ -1232,8 +1260,8 @@ fun SettingsScreen(
             else -> "psiphon_servers.dat"
         }
         val currentUrl = when (assetKind) {
-            "geoip" -> assetGeoipUrl.ifBlank { vm.defaultAssetUrl("geoip") }
-            "geosite" -> assetGeositeUrl.ifBlank { vm.defaultAssetUrl("geosite") }
+            "geoip" -> assetGeoipUrl.ifBlank { vm.defaultAssetUrl("geoip", geoSource) }
+            "geosite" -> assetGeositeUrl.ifBlank { vm.defaultAssetUrl("geosite", geoSource) }
             else -> assetPsiphonUrl.ifBlank { vm.defaultAssetUrl("psiphon") }
         }
         AssetUrlDialog(
