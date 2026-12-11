@@ -56,7 +56,7 @@ android {
     // Keep the unused core .so files (fetched by tools/get-cores.sh so the
     // CI verify step passes) OUT of the APK: the rust variant ships only
     // the xray-rust core (libxray_ffi + libxray_mobile_jni, from
-    // dmcore-mobile-0.11.1.aar, fetched in CI) and the hev tun bridge.
+    // dmcore-mobile-0.11.2.aar, fetched in CI) and the hev tun bridge.
     // useLegacyPackaging = true stores native libs uncompressed AND the
     // manifest sets android:extractNativeLibs="true" (the Khazar-proven
     // combination) so the JNI loader can always find them.
