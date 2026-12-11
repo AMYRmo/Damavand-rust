@@ -312,6 +312,11 @@ class LiteVpnService : VpnService() {
     @Volatile private var aetherMode: Boolean = false
     @Volatile private var autoSessionActive: Boolean = false
     private var networkWatch: android.net.ConnectivityManager.NetworkCallback? = null
+    // Wave B item 5: the network type the live config was built for
+    // ("wifi" / "mobile" / "ethernet" / "any") — a type change
+    // rebuilds the config so network-scoped routing rules take
+    // effect. Null until the watcher first registers.
+    @Volatile private var lastNetworkType: String? = null
     // Show live speeds in the notification (3.2.0 setting, cached per connect).
     @Volatile private var showSpeedNotif: Boolean = true
     // Display name passed by the caller (group name).
@@ -1941,9 +1946,41 @@ class LiteVpnService : VpnService() {
             location = listOf(geo.city, geo.country).filter { it.isNotBlank() }
                 .joinToString(if (LiteFormat.persianDigits) "، " else ", ")
             broadcastStatus()
+            // Wave B item 6: the exit country of THIS session belongs
+            // to the exit profile — record it, so Auto's country
+            // exclusion has data even without a RealPing sweep.
+            persistExitCountry(geo.countryCode)
             return true
         }
         return false
+    }
+
+    /**
+     * Wave B item 6 — record the live exit country on the profile
+     * the traffic actually exits through: the single manual profile,
+     * the Auto group's currently selected member, or a chain's exit
+     * (last link). A 2-letter code only, and only when it differs —
+     * the write is a no-op for a profile that already knows it.
+     * Runs on the location thread; the repo write is atomic.
+     */
+    private fun persistExitCountry(code: String) {
+        if (code.length != 2) return
+        val profileId = when {
+            manualMode && currentLinks.size == 1 -> currentProfileId
+            autoMode -> AutoSelect.session.value?.selectedProfileId
+            currentChainId != null && currentLinks.isNotEmpty() -> runCatching {
+                ProfileRepository(applicationContext).loadProfiles()
+                    .firstOrNull { it.link == currentLinks.last() }?.id
+            }.getOrNull()
+            else -> null
+        } ?: return
+        runCatching {
+            ProfileRepository(applicationContext).updateProfiles { list ->
+                list.map {
+                    if (it.id == profileId && it.countryCode != code) it.copy(countryCode = code) else it
+                }
+            }
+        }
     }
 
     /** The exit's IP, country, city and ISP as one provider reported them. */
@@ -2472,6 +2509,8 @@ class LiteVpnService : VpnService() {
     /** Re-measure every Auto member when the device changes network (Damavand's watchNetworkChanges). */
     private fun watchNetworkChanges() {
         if (networkWatch != null) return
+        // Wave B item 5: the type the live config was built for.
+        lastNetworkType = NetworkType.current(this)
         val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             private var current: android.net.Network? = null
@@ -2487,6 +2526,10 @@ class LiteVpnService : VpnService() {
                         Thread.sleep(3000)
                         broadcastLog(getString(R.string.log_auto_network_changed))
                         AutoSelect.networkChanged()
+                        // Wave B item 5: a TYPE change (Wi-Fi →
+                        // mobile) also rebuilds the config, so
+                        // network-scoped routing rules take effect.
+                        onNetworkTypeMaybeChanged()
                     } catch (_: Exception) {
                     }
                 }, "lite-netwatch").also { it.start() }
@@ -2495,6 +2538,47 @@ class LiteVpnService : VpnService() {
         runCatching { cm.registerDefaultNetworkCallback(callback) }
             .onSuccess { networkWatch = callback }
             .onFailure { android.util.Log.w("LiteVpnService", "network watch unavailable", it) }
+    }
+
+    /**
+     * Wave B item 5 — rebuild the config when the network TYPE
+     * changed: the config was built for the old type, so rules
+     * scoped to one type are wrong until a fresh config is built.
+     * Only when at least one ENABLED rule is actually network-scoped
+     * — the common case (no scoped rules) never restarts. The
+     * rebuild re-enters startTunnel with fromReconnect=true, the
+     * same proven path the kill-switch drop handler uses (cores
+     * stopped first, same links/mode flags, usage remainder
+     * flushed there); the connect-in-flight guard serialises it
+     * with any drop-handler reconnect the poller may fire at the
+     * same moment.
+     */
+    private fun onNetworkTypeMaybeChanged() {
+        val gen = sessionGen.get()
+        if (!sessionLive(gen) || currentLinks.isEmpty()) return
+        val now = NetworkType.current(this)
+        val last = lastNetworkType
+        lastNetworkType = now
+        if (last == null || last == now) return
+        val scoped = runCatching {
+            RoutingStore(applicationContext).loadRouting().rules
+                .any { it.enabled && it.network != NetworkType.ANY }
+        }.getOrDefault(false)
+        if (!scoped) return
+        broadcastLog(getString(R.string.log_network_type_changed))
+        try { HevTunCore.stop() } catch (_: Exception) {}
+        try { XrayController.stop() } catch (_: Exception) {}
+        try { AetherEngine.stop() } catch (_: Exception) {}
+        handoverGate.runClaimed(
+            { sessionLive(gen) && currentLinks.isNotEmpty() },
+            {
+                startTunnel(
+                    currentLinks, currentCandidates, currentTestUrl,
+                    autoMode, autoId, aetherMode, manualMode,
+                    currentProfileId, currentChainId, fromReconnect = true,
+                )
+            },
+        )
     }
 
     private fun stopAutoSelectSession() {
