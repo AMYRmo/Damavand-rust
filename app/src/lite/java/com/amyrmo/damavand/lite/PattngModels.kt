@@ -119,6 +119,16 @@ data class SubUserInfo(
  * (example.com, *.example.com, geosite:…), an IP or a CIDR
  * (1.2.3.4, 10.0.0.0/8, geoip:…); [action] is one of
  * "proxy" / "direct" / "block".
+ *
+ * Wave B (item 4): a rule imported from a ruleset may also carry
+ * [port] / [network] / [protocol] / [process] (PattNG ruleset
+ * fields). They are stored on the rule and emitted into the Xray
+ * routing rule (port / network / protocol) so an import survives
+ * the round-trip instead of being flattened away. [process] is the
+ * exception: Xray routing has no process condition, so it is
+ * preserved on the rule (copy/paste + backup round-trip, shown in
+ * the row) but never emitted — a process-only ruleset item still
+ * cannot become a live rule.
  */
 @Serializable
 data class RoutingRule(
@@ -133,6 +143,14 @@ data class RoutingRule(
     // hides their delete button. Default false, so stored rules
     // without the key load unchanged.
     val locked: Boolean = false,
+    /** Destination port(s), Xray routing `port` — "443", "80,443" or a range "8000-8100". Null = any port. */
+    val port: String? = null,
+    /** Xray routing `network` — "tcp", "udp" or "tcp,udp". Null = both. */
+    val network: String? = null,
+    /** Xray routing `protocol` matchers, e.g. ["http", "tls"]. Null/empty = any protocol. */
+    val protocol: List<String>? = null,
+    /** Process names from the ruleset. Stored, never emitted (see above). */
+    val process: List<String>? = null,
 )
 
 @Serializable
