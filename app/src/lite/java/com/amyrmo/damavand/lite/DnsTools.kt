@@ -144,6 +144,40 @@ private sealed interface ResolverKind {
     data object Unsupported : ResolverKind
 }
 
+internal fun parseResolverHostPort(raw: String, defaultPort: Int): Pair<String, Int>? {
+    if (defaultPort !in 1..65535) return null
+    val input = raw.trim()
+    if ('?' in input || '#' in input) return null
+    val authority = input.substringBefore('/')
+    if (authority.isEmpty() || authority.any { it.isWhitespace() || it == '@' }) return null
+
+    fun parsePort(text: String): Int? = text.toIntOrNull()?.takeIf { it in 1..65535 }
+    if (authority.startsWith('[')) {
+        val close = authority.indexOf(']')
+        if (close <= 1 || authority.indexOf('[', 1) >= 0) return null
+        val host = authority.substring(1, close)
+        val suffix = authority.substring(close + 1)
+        val port = when {
+            suffix.isEmpty() -> defaultPort
+            suffix.startsWith(':') -> parsePort(suffix.substring(1)) ?: return null
+            else -> return null
+        }
+        return host to port
+    }
+    if ('[' in authority || ']' in authority) return null
+    val colons = authority.count { it == ':' }
+    if (colons == 0) return authority to defaultPort
+    if (colons == 1) {
+        val host = authority.substringBefore(':')
+        val port = parsePort(authority.substringAfter(':')) ?: return null
+        if (host.isEmpty()) return null
+        return host to port
+    }
+    // Unbracketed IPv6 is accepted only with the default port; an explicit
+    // port on IPv6 must use [address]:port to avoid ambiguity.
+    return authority to defaultPort
+}
+
 private fun parseResolver(raw: String): ResolverKind {
     val value = raw.trim()
     val lower = value.lowercase()
@@ -153,45 +187,24 @@ private fun parseResolver(raw: String): ResolverKind {
     }
     if (lower.startsWith("tls://")) {
         val rest = value.substring("tls://".length)
-        val host = rest.substringBefore(':').substringBefore('/')
-        val port = rest.substringAfter(':', "").substringBefore('/').toIntOrNull() ?: 853
-        if (host.isEmpty()) return ResolverKind.Unsupported
+        val (host, port) = parseResolverHostPort(rest, 853) ?: return ResolverKind.Unsupported
         return ResolverKind.Dot(host, port)
     }
     if (lower.startsWith("tcp://")) {
         val rest = value.substring("tcp://".length)
-        val host = rest.substringBefore(':').substringBefore('/')
-        val port = rest.substringAfter(':', "").substringBefore('/').toIntOrNull() ?: 53
-        if (host.isEmpty()) return ResolverKind.Unsupported
+        val (host, port) = parseResolverHostPort(rest, 53) ?: return ResolverKind.Unsupported
         return ResolverKind.Tcp(host, port, viaTunnel = true)
     }
     if (lower.startsWith("tcp+local://")) {
         val rest = value.substring("tcp+local://".length)
-        val host = rest.substringBefore(':').substringBefore('/')
-        val port = rest.substringAfter(':', "").substringBefore('/').toIntOrNull() ?: 53
-        if (host.isEmpty()) return ResolverKind.Unsupported
+        val (host, port) = parseResolverHostPort(rest, 53) ?: return ResolverKind.Unsupported
         return ResolverKind.Tcp(host, port, viaTunnel = false)
     }
     // quic+local:// needs a QUIC stack — the app has none.
     if (lower.startsWith("quic+local://")) return ResolverKind.Unsupported
-    // Plain IP / IP:port / [IPv6] / [IPv6]:port — DNS-over-TCP via the tunnel.
-    if (value.startsWith("[")) {
-        val close = value.indexOf(']')
-        if (close < 0) return ResolverKind.Unsupported
-        val host = value.substring(1, close)
-        val tail = value.substring(close + 1)
-        val port = if (tail.startsWith(':')) tail.substring(1).toIntOrNull() ?: 53 else 53
-        return ResolverKind.Tcp(host, port, viaTunnel = true)
-    }
-    val colonCount = value.count { it == ':' }
-    if (colonCount == 1) {
-        val host = value.substringBefore(':')
-        val port = value.substringAfter(':').toIntOrNull() ?: return ResolverKind.Unsupported
-        return ResolverKind.Tcp(host, port, viaTunnel = true)
-    }
-    if (colonCount == 0) return ResolverKind.Tcp(value, 53, viaTunnel = true)
-    // Bare IPv6 (several colons, no brackets): port 53.
-    return ResolverKind.Tcp(value, 53, viaTunnel = true)
+    // Plain host/IP, host:port, [IPv6] or [IPv6]:port — DNS-over-TCP via the tunnel.
+    val (host, port) = parseResolverHostPort(value, 53) ?: return ResolverKind.Unsupported
+    return ResolverKind.Tcp(host, port, viaTunnel = true)
 }
 
 object DnsScanner {

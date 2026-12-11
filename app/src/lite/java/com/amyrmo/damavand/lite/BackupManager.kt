@@ -45,7 +45,14 @@ object BackupManager {
      * so the zip needs no extra entries.
      */
     suspend fun exportZip(context: Context): ByteArray {
-        val bytes = exportJson(context).toByteArray(Charsets.UTF_8)
+        return zipBackupJson(exportJson(context))
+    }
+
+    internal fun zipBackupJson(json: String): ByteArray {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= ZIP_MAX_ENTRY_BYTES) {
+            "Backup JSON exceeds the ${ZIP_MAX_ENTRY_BYTES / (1024 * 1024)} MiB import limit"
+        }
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
             zip.putNextEntry(ZipEntry(ZIP_ENTRY_NAME))
@@ -589,23 +596,27 @@ object BackupManager {
             // leaving a selection that matches nothing.
             if (settings != null) dropDanglingSelection(settings, bundle)
             val filesDir = context.filesDir
-            // Audit (#13, #14): settings are applied FIRST, before
-            // any data file is swapped. A failing setter used to flip
-            // the whole result to false AFTER the data was already
-            // restored, leaving the UI showing pre-restore data while
-            // disk held the restore. Now a settings failure leaves
-            // the data untouched and the failure is truthful.
-            var settingsFailed = false
-            if (settings != null) {
-                settingsFailed = applySettings(context, settings)
-                if (settingsFailed) return false
+            // Preserve pre-import settings in case any later part of the
+            // restore fails. Applying a settings bundle can itself fail
+            // partway through, so that path needs rollback too.
+            val previousSettings = if (settings != null) readSettingsSnapshot(context) else null
+            suspend fun rollbackSettings() {
+                val snapshot = previousSettings ?: return
+                if (applySettings(context, snapshot)) {
+                    android.util.Log.e("BackupManager", "restore failed and settings rollback was incomplete")
+                }
+            }
+            if (settings != null && applySettings(context, settings)) {
+                rollbackSettings()
+                return false
             }
             // Audit (#13): the stage+swap AND the Aether apply run
             // under FILE_LOCK together, so a concurrent RoutingStore
             // write cannot interleave and resurrect pre-restore data.
             // The swap backups are kept until the Aether apply
             // finishes, so an Aether failure rolls the data back too.
-            synchronized(ProfileRepository.FILE_LOCK) {
+            val dataApplied = runCatching {
+                synchronized(ProfileRepository.FILE_LOCK) restore@{
                 val staged = mutableListOf<Pair<File, File>>()
                 fun stage(name: String, value: Any?) {
                     if (value == null) return
@@ -628,7 +639,7 @@ object BackupManager {
                     stage("deleted-links.json", bundle.optJSONArray("deleted_links") ?: JSONArray())
                 } catch (_: Exception) {
                     staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
-                    return false
+                    return@restore false
                 }
                 val swapped = mutableListOf<Pair<File, File>>()
                 val created = mutableListOf<File>()
@@ -655,7 +666,7 @@ object BackupManager {
                     }
                     created.forEach { target -> runCatching { target.delete() } }
                     staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
-                    return false
+                    return@restore false
                 }
                 // Aether, inside the same lock. Audit (#1): only a
                 // bundle that actually held Aether files (non-empty
@@ -678,15 +689,21 @@ object BackupManager {
                     }
                     created.forEach { target -> runCatching { target.delete() } }
                     staged.forEach { (tmp, _) -> runCatching { tmp.delete() } }
-                    return false
+                    return@restore false
                 }
                 swapped.forEach { (backup, _) -> runCatching { backup.delete() } }
                 // The restored files are a new generation: any corrupt
                 // flag held from the pre-restore files must not block
                 // future saves of the restored data.
                 runCatching { ProfileRepository(context).clearCorruptFlags() }
-                true
+                    true
+                }
+            }.getOrDefault(false)
+            if (!dataApplied) {
+                rollbackSettings()
+                return false
             }
+            true
         } catch (_: Exception) {
             false
         }
@@ -694,49 +711,75 @@ object BackupManager {
 
     /** Apply the bundle's Aether files; false when any file failed. */
     private fun applyAetherFiles(filesDir: File, obj: JSONObject): Boolean {
-        var ok = true
         val dir = File(filesDir, "aether")
-        // Audit (#51): stale *.tmp / *.bak files in the Aether dir
-        // (left by a crash mid-restore) are never cleaned — drop them.
-        if (dir.isDirectory) {
-            dir.walkTopDown().filter { it.isFile &&
-                (it.name.endsWith(".tmp") || it.name.endsWith(".bak"))
-            }.forEach { runCatching { it.delete() } }
-        }
-        val bundleKeys = HashSet<String>()
-        val bkeys = obj.keys()
-        while (bkeys.hasNext()) bundleKeys += bkeys.next()
-        if (dir.isDirectory) {
-            dir.walkTopDown().filter { it.isFile }.forEach { f ->
-                val rel = f.relativeTo(dir).path.replace(File.separatorChar, '/')
-                if (rel !in bundleKeys) runCatching { f.delete() }
-            }
-        }
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val rel = keys.next()
-            val b64 = obj.optString(rel)
-            if (b64.isEmpty()) continue
-            try {
-                val target = File(dir, rel)
-                if (!target.canonicalPath.startsWith(dir.canonicalPath + File.separator)) continue
-                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                if (bytes.size > 1_048_576) continue
-                target.parentFile?.mkdirs()
-                // Audit (#51): a unique staging name — a bundle
-                // holding both a/b and a/b.tmp used to collide on
-                // "<name>.tmp" and corrupt the first file.
-                val tmp = File(target.parent, target.name + "." + System.nanoTime() + ".tmp")
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
+        val staged = File(filesDir, "aether.restore.tmp")
+        val backup = File(filesDir, "aether.restore.bak")
+        try {
+            // Recover a previous interrupted directory swap, then remove
+            // stale staging/backup data before creating a new generation.
+            if (backup.exists()) {
+                if (!dir.exists()) {
+                    if (!backup.renameTo(dir)) return false
+                } else if (!backup.deleteRecursively()) {
+                    return false
                 }
-            } catch (_: Exception) {
-                ok = false
             }
+            if (staged.exists() && !staged.deleteRecursively()) return false
+            if (!staged.mkdirs() && !staged.isDirectory) return false
+
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val rel = keys.next()
+                val encoded = obj.opt(rel)
+                if (rel.isBlank() || encoded !is String) {
+                    staged.deleteRecursively()
+                    return false
+                }
+                val target = File(staged, rel)
+                if (!target.canonicalPath.startsWith(staged.canonicalPath + File.separator)) {
+                    staged.deleteRecursively()
+                    return false
+                }
+                val bytes = try {
+                    android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                } catch (_: Exception) {
+                    staged.deleteRecursively()
+                    return false
+                }
+                if (bytes.size > 1_048_576) {
+                    staged.deleteRecursively()
+                    return false
+                }
+                val parent = target.parentFile ?: run {
+                    staged.deleteRecursively()
+                    return false
+                }
+                if (!parent.exists() && !parent.mkdirs()) {
+                    staged.deleteRecursively()
+                    return false
+                }
+                target.writeBytes(bytes)
+            }
+
+            val hadPrevious = dir.exists()
+            if (hadPrevious && !dir.renameTo(backup)) {
+                staged.deleteRecursively()
+                return false
+            }
+            if (!staged.renameTo(dir)) {
+                if (hadPrevious) backup.renameTo(dir)
+                staged.deleteRecursively()
+                return false
+            }
+            if (backup.exists() && !backup.deleteRecursively()) {
+                android.util.Log.w("BackupManager", "restored Aether data but could not remove old backup directory")
+            }
+            true
+        } catch (_: Exception) {
+            runCatching { staged.deleteRecursively() }
+            if (backup.exists() && !dir.exists()) runCatching { backup.renameTo(dir) }
+            false
         }
-        return ok
     }
 
     /**

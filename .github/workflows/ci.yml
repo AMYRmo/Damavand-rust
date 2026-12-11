@@ -65,6 +65,9 @@ jobs:
             done
           done
 
+      - name: Run app unit tests
+        run: bash gradlew :app:testDebugUnitTest --no-daemon
+
       # NOTE: actions/upload-artifact is unusable on this account — its
       # artifact storage quota is hit even with zero artifacts retained.
       # Deliver the APK as a release asset instead; release assets do not
