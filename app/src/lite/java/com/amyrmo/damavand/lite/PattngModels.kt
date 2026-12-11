@@ -38,6 +38,19 @@ data class Subscription(
      * `profile-update-interval` header, hours, clamped ≤ 168;
      * null = use the global interval. */
     val updateIntervalHours: Int? = null,
+    /** Wave B (1.0.31): the USER's own per-subscription update
+     * interval, hours, clamped 1..168; null = no override (the
+     * panel header above, else the global interval, applies).
+     * Kept separate from [updateIntervalHours] on purpose: the
+     * panel header rewrites that field on every refresh, which
+     * would silently discard a hand-set interval. */
+    val updateIntervalOverrideHours: Int? = null,
+    /** Wave B (1.0.31): fetch this subscription through the
+     * local HTTP proxy (the live tunnel) instead of the direct
+     * route — for panels the direct route cannot reach. Only
+     * honoured while the tunnel is up; with no live proxy the
+     * update fails instead of silently going direct. */
+    val updateViaProxy: Boolean = false,
     /** Per-subscription link rewrite, applied to every imported
      * link on every update (ZedSecure `SubscriptionPreset`). */
     val preset: SubscriptionPreset = SubscriptionPreset(),
