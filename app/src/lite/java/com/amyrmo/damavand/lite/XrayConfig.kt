@@ -1198,10 +1198,10 @@ object XrayConfig {
                     // so any profile, chain or Auto group with a `cs`
                     // link could not connect at all.
                     val suites = p.cipherSuites.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                    // Rust: the checker rejects cipherSuites outright —
-                    // the profile keeps the value for the editor, but
-                    // the core never sees it.
-                    if (!RUST_CORE && !masqueH3 && suites.isNotEmpty()) {
+                    // DMcore 0.11.2 accepts cipherSuites (TLS surface)
+                    // — ungated from the RUST_CORE block; still skipped
+                    // for MASQUE H3 (Go crypto/tls takes none).
+                    if (!masqueH3 && suites.isNotEmpty()) {
                         put("cipherSuites", suites.joinToString(":"))
                     }
                     // 1.0.6 (PattNG P76, 1cc8e433): curvePreferences
