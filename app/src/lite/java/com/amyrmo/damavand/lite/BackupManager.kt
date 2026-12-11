@@ -714,7 +714,7 @@ object BackupManager {
         val dir = File(filesDir, "aether")
         val staged = File(filesDir, "aether.restore.tmp")
         val backup = File(filesDir, "aether.restore.bak")
-        try {
+        return try {
             // Recover a previous interrupted directory swap, then remove
             // stale staging/backup data before creating a new generation.
             if (backup.exists()) {
