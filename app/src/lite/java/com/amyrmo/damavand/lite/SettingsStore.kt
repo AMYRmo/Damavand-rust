@@ -162,6 +162,11 @@ class SettingsStore(private val context: Context) {
         val KEY_MUX_XUDP_QUIC = booleanPreferencesKey("mux_xudp_quic")
         val KEY_DOMESTIC_DNS = stringPreferencesKey("domestic_dns")
         val KEY_DNS_HOSTS = stringPreferencesKey("dns_hosts")
+        // Wave B (item 13): DNS guard (force all DNS through the
+        // configured resolvers while the VPN is on) + per-country
+        // local DNS (country → DNS server JSON, see DnsTools.kt).
+        val KEY_DNS_GUARD = booleanPreferencesKey("dns_guard")
+        val KEY_COUNTRY_DNS = stringPreferencesKey("country_dns")
         val KEY_REAL_PING_CONCURRENCY = stringPreferencesKey("real_ping_concurrency")
         val KEY_IP_API_URL = stringPreferencesKey("ip_api_url")
         val KEY_PROXY_ONLY = booleanPreferencesKey("proxy_only")
@@ -306,6 +311,12 @@ class SettingsStore(private val context: Context) {
     val muxXudpQuic: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_MUX_XUDP_QUIC] ?: false }
     val domesticDns: Flow<String> = context.liteDataStore.data.map { it[KEY_DOMESTIC_DNS] ?: "" }
     val dnsHosts: Flow<String> = context.liteDataStore.data.map { it[KEY_DNS_HOSTS] ?: "" }
+    // Wave B (item 13): DNS guard off by default (it changes what
+    // the domestic DNS is used for — see DMcoreConfig), per-country
+    // DNS empty by default (no country mapped).
+    val dnsGuard: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_DNS_GUARD] ?: false }
+    val countryDns: Flow<Map<String, String>> =
+        context.liteDataStore.data.map { parseCountryDns(it[KEY_COUNTRY_DNS] ?: "") }
     val realPingConcurrency: Flow<String> = context.liteDataStore.data.map {
         it[KEY_REAL_PING_CONCURRENCY]?.toIntOrNull()?.coerceIn(1, 20)?.toString() ?: "5"
     }
@@ -542,6 +553,20 @@ class SettingsStore(private val context: Context) {
     suspend fun setMuxXudpQuic(v: Boolean) = context.liteDataStore.edit { it[KEY_MUX_XUDP_QUIC] = v }
     suspend fun setDomesticDns(v: String) = context.liteDataStore.edit { it[KEY_DOMESTIC_DNS] = v }
     suspend fun setDnsHosts(v: String) = context.liteDataStore.edit { it[KEY_DNS_HOSTS] = v }
+    // Wave B (item 13).
+    suspend fun setDnsGuard(v: Boolean) = context.liteDataStore.edit { it[KEY_DNS_GUARD] = v }
+    suspend fun setCountryDns(v: Map<String, String>) {
+        // parseCountryDns drops unknown countries and invalid
+        // servers, so a stored map can never carry either.
+        val clean = parseCountryDns(countryDnsJson(v))
+        context.liteDataStore.edit { it[KEY_COUNTRY_DNS] = countryDnsJson(clean) }
+    }
+    /** Set (or, with a blank server, remove) one country's DNS. */
+    suspend fun setCountryDnsEntry(code: String, server: String) {
+        val cur = countryDnsNow().toMutableMap()
+        if (server.isBlank()) cur.remove(code) else cur[code] = server.trim()
+        setCountryDns(cur)
+    }
     suspend fun setRealPingConcurrency(v: String) {
         val t = v.trim()
         if (t.isEmpty() || t.toIntOrNull() in 1..20) {
@@ -755,6 +780,8 @@ class SettingsStore(private val context: Context) {
     suspend fun socksShareLanNow(): Boolean = socksShareLan.first()
     suspend fun socksDynamicPortNow(): Boolean = socksDynamicPort.first()
     suspend fun localDnsNow(): Boolean = localDns.first()
+    suspend fun dnsGuardNow(): Boolean = dnsGuard.first()
+    suspend fun countryDnsNow(): Map<String, String> = countryDns.first()
     suspend fun ipApiUrlNow(): String = ipApiUrl.first().trim().ifEmpty { "https://ipinfo.io/json" }
     suspend fun realPingConcurrencyNow(): Int =
         realPingConcurrency.first().toIntOrNull()?.coerceIn(1, 20) ?: 5
@@ -885,6 +912,9 @@ class SettingsStore(private val context: Context) {
             muxXudpQuic = prefs[KEY_MUX_XUDP_QUIC] ?: false,
             domesticDns = (prefs[KEY_DOMESTIC_DNS] ?: "").trim(),
             dnsHosts = hosts,
+            // Wave B (item 13): per-country DNS + the guard flag.
+            countryDns = parseCountryDns(prefs[KEY_COUNTRY_DNS] ?: ""),
+            dnsGuard = prefs[KEY_DNS_GUARD] ?: false,
             mtu = prefs[KEY_MTU]?.toIntOrNull()?.coerceIn(576, 9000) ?: 1500,
             ifaceAddr = (prefs[KEY_IFACE_ADDR] ?: "").trim().ifEmpty { "10.8.0.2" },
             ipv6Enabled = prefs[KEY_IPV6_ENABLED] ?: true,

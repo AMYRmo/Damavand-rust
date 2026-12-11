@@ -32,6 +32,7 @@ import com.amyrmo.damavand.lite.aether.AetherKeysSettings
 import com.amyrmo.damavand.lite.aether.AetherSettings
 import com.amyrmo.damavand.lite.aether.PsiphonServerList
 import com.amyrmo.damavand.lite.BackupManager
+import com.amyrmo.damavand.lite.DnsScanner
 import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.GeoDownloader.Companion.GeoSource
 import com.amyrmo.damavand.lite.HotspotShare
@@ -121,6 +122,10 @@ enum class StatsRange(val days: Int) { TODAY(1), WEEK(7), MONTH(30) }
 /** A subscription error shown under its card: a string plus an
  *  optional number (the HTTP status, 1.0.1.2 #111). */
 data class SubError(val resId: Int, val arg: Int? = null)
+
+/** Bytes kept free below the measured path MTU for the proxy's own
+ * encapsulation of relayed UDP (IPv4/UDP + QUIC/WireGuard-class framing). */
+private const val MTU_ENCAP_ALLOWANCE = 80
 
 class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -674,6 +679,272 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             if (d != 0) return d
         }
         return 0
+    }
+
+    // ---- Wave B (items 7, 8, 13): DNS tools + MTU finder ----
+
+    val dnsGuard = settings.dnsGuard
+    val countryDns = settings.countryDns
+
+    fun setDnsGuard(v: Boolean) = viewModelScope.launch { settings.setDnsGuard(v) }
+    fun setCountryDns(v: Map<String, String>) =
+        viewModelScope.launch { settings.setCountryDns(v) }
+    fun setCountryDnsEntry(code: String, server: String) =
+        viewModelScope.launch { settings.setCountryDnsEntry(code, server) }
+
+    /** One scanner row for the UI. */
+    data class DnsProbeUi(
+        val server: String,
+        val transport: String,
+        val viaTunnel: Boolean,
+        val latencyMs: Long,
+        val ok: Boolean,
+        val detail: String,
+    )
+
+    sealed interface DnsScanState {
+        data object Idle : DnsScanState
+        data class Running(val titleRes: Int, val done: Int, val total: Int, val results: List<DnsProbeUi>) : DnsScanState
+        data class Done(val titleRes: Int, val results: List<DnsProbeUi>) : DnsScanState
+        data object NoTunnel : DnsScanState
+    }
+
+    private val _dnsScanState = MutableStateFlow<DnsScanState>(DnsScanState.Idle)
+    val dnsScanState: StateFlow<DnsScanState> = _dnsScanState.asStateFlow()
+    private var dnsScanJob: Job? = null
+
+    /** The live tunnel's SOCKS port (0 when the service never published one). */
+    private suspend fun liveSocksPort(): Int {
+        val live = LiteVpnService.liveSocksPort
+        if (live > 0) return live
+        return runCatching { settings.socksPortNow() }.getOrElse { 1082 }
+    }
+
+    private fun isTunnelUp(): Boolean =
+        _connection.value.state == ConnState.CONNECTED || LiteVpnService.tunnelConnected
+
+    /** Test the configured resolvers end-to-end through the live tunnel. */
+    fun runConfiguredDnsScan() {
+        if (dnsScanJob?.isActive == true) return
+        if (!isTunnelUp()) {
+            _dnsScanState.value = DnsScanState.NoTunnel
+            return
+        }
+        dnsScanJob = viewModelScope.launch(Dispatchers.IO) {
+            val servers = runCatching { settings.dnsServersNow() }.getOrElse { "" }
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            runDnsScan(R.string.dns_scan_configured_title, servers)
+        }
+    }
+
+    /** Test the built-in list of well-known public resolvers through the tunnel. */
+    fun runResolverScan() {
+        if (dnsScanJob?.isActive == true) return
+        if (!isTunnelUp()) {
+            _dnsScanState.value = DnsScanState.NoTunnel
+            return
+        }
+        dnsScanJob = viewModelScope.launch(Dispatchers.IO) {
+            runDnsScan(R.string.dns_scan_builtin_title, DnsScanner.BUILTIN_RESOLVERS)
+        }
+    }
+
+    fun cancelDnsScan() {
+        dnsScanJob?.cancel()
+    }
+
+    /** Text for the "resolver applied" toast (the screen has no Context). */
+    fun dnsScanAppliedText(): String = strings.getString(R.string.dns_scan_applied)
+
+    private suspend fun runDnsScan(titleRes: Int, servers: List<String>) {
+        val port = liveSocksPort()
+        val user = runCatching { settings.socksUserNow() }.getOrElse { "" }
+        val pass = runCatching { settings.socksPassNow() }.getOrElse { "" }
+        DnsScanner.socksCredentials = if (user.isNotEmpty()) user to pass else null
+        val results = mutableListOf<DnsProbeUi>()
+        _dnsScanState.value = DnsScanState.Running(titleRes, 0, servers.size, emptyList())
+        try {
+            for (server in servers) {
+                currentCoroutineContext().ensureActive()
+                val r = DnsScanner.probe(server, port)
+                results += DnsProbeUi(r.server, r.transport, r.viaTunnel, r.latencyMs, r.ok, r.detail)
+                _dnsScanState.value = DnsScanState.Running(titleRes, results.size, servers.size, results.toList())
+            }
+            _dnsScanState.value = DnsScanState.Done(titleRes, results)
+        } catch (e: CancellationException) {
+            // Cancel keeps the partial results — the user still sees
+            // what finished, and Run starts a fresh scan.
+            _dnsScanState.value = DnsScanState.Done(titleRes, results)
+            throw e
+        } finally {
+            DnsScanner.socksCredentials = null
+        }
+    }
+
+    // ---- MTU finder (item 8) ----
+
+    sealed interface MtuFinderState {
+        data object Idle : MtuFinderState
+        data class Running(val candidate: Int, val best: Int, val tested: Int, val total: Int) : MtuFinderState
+        data class Done(val best: Int) : MtuFinderState
+        data class Failed(val reasonRes: Int) : MtuFinderState
+        data object NoTunnel : MtuFinderState
+    }
+
+    private val _mtuFinderState = MutableStateFlow<MtuFinderState>(MtuFinderState.Idle)
+    val mtuFinderState: StateFlow<MtuFinderState> = _mtuFinderState.asStateFlow()
+    private var mtuFinderJob: Job? = null
+
+    /**
+     * Binary-search the largest MTU (1280..9000, the core's supported
+     * range) that still carries traffic. Each candidate is applied
+     * and the tunnel is restarted, then probed through the live core
+     * — the MTU only exists on the live TUN interface, so there is
+     * no cheaper way to test a value. The user starts this
+     * explicitly; it takes a few minutes and reconnects repeatedly.
+     * The previous MTU is restored on cancel or failure.
+     */
+    fun startMtuFinder() {
+        if (mtuFinderJob?.isActive == true) return
+        if (!isTunnelUp()) {
+            _mtuFinderState.value = MtuFinderState.NoTunnel
+            return
+        }
+        mtuFinderJob = viewModelScope.launch(Dispatchers.IO) {
+            val originalMtu = runCatching { settings.mtuNow() }.getOrElse { 1500 }
+            // Proxy-only / root mode have no TUN — the MTU setting
+            // does nothing there, so there is nothing to find.
+            if (runCatching { settings.proxyOnlyNow() }.getOrElse { false } ||
+                runCatching { settings.rootModeNow() }.getOrElse { false }
+            ) {
+                _mtuFinderState.value = MtuFinderState.Failed(R.string.mtu_finder_no_tun)
+                return@launch
+            }
+            // Review fix: the old search restarted the tunnel per
+            // candidate and probed with probeOutbound — but that probe
+            // is dialled by the core itself and never crosses the TUN
+            // (the app is excluded from its own VPN), so every
+            // candidate "passed" and the search always ended on the
+            // maximum. What a TUN MTU can actually break is relayed
+            // UDP (QUIC, calls) once a datagram plus the proxy's
+            // encapsulation exceeds the physical path MTU. So the
+            // search now measures that path MTU directly: DF-set
+            // pings (the app's own traffic goes over the physical
+            // network) to the selected server, binary search on the
+            // payload size, then one restart at path MTU minus a
+            // fixed encapsulation allowance.
+            var host = selectedProfile?.address?.trim()?.removePrefix("[")?.removeSuffix("]")
+                ?.takeIf { it.isNotEmpty() && !(selectedProfile?.isAether ?: false) }
+                ?: "1.1.1.1"
+            val lo0 = DMcoreController.supportedMtu(1280)
+            val hi0 = DMcoreController.supportedMtu(1500)
+            val total = 8 // ceil(log2(1500 - 1280)) pings at most
+            var lo = lo0
+            var hi = hi0
+            var best = -1
+            var tested = 0
+            var lastTested = originalMtu
+            var liveMtu = originalMtu
+            suspend fun restoreAndReconnect() {
+                runCatching {
+                    settings.setMtu(originalMtu.toString())
+                    if (!isTunnelUp() || liveMtu != originalMtu) {
+                        disconnect()
+                        delay(300)
+                        connect()
+                    }
+                }
+            }
+            try {
+                suspend fun testCandidate(pathMtu: Int): Boolean {
+                    currentCoroutineContext().ensureActive()
+                    _mtuFinderState.value = MtuFinderState.Running(pathMtu, best, tested, total)
+                    tested++
+                    return pingDf(host, pathMtu)
+                }
+                // The minimum must pass, or the host does not answer
+                // ICMP at all (nothing to measure — keep the MTU).
+                if (!testCandidate(lo0)) {
+                    // Many servers drop ICMP: fall back to a public
+                    // anycast host on the same physical path.
+                    if (host == "1.1.1.1") throw IllegalStateException("path mtu probe failed")
+                    host = "1.1.1.1"
+                    if (!testCandidate(lo0)) throw IllegalStateException("path mtu probe failed")
+                }
+                best = lo0
+                while (lo < hi) {
+                    val mid = (lo + hi + 1) / 2
+                    if (testCandidate(mid)) {
+                        best = mid
+                        lo = mid
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+                best = (best - MTU_ENCAP_ALLOWANCE).coerceAtLeast(lo0)
+                best = DMcoreController.supportedMtu(best)
+                // Apply the result with one clean restart (skipped when
+                // the tunnel already runs at that MTU).
+                if (lastTested != best || !isTunnelUp()) {
+                    settings.setMtu(best.toString())
+                    if (!disconnectAndWait() && LiteVpnService.tunnelRunning) {
+                        throw IllegalStateException("mtu restart refused")
+                    }
+                    delay(300)
+                    connect()
+                    if (!awaitConnected(25_000L)) {
+                        throw IllegalStateException("mtu reconnect timed out")
+                    }
+                    liveMtu = best
+                }
+                _mtuFinderState.value = MtuFinderState.Done(best)
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { restoreAndReconnect() }
+                _mtuFinderState.value = MtuFinderState.Idle
+                throw e
+            } catch (_: Exception) {
+                withContext(NonCancellable) { restoreAndReconnect() }
+                _mtuFinderState.value = MtuFinderState.Failed(R.string.mtu_finder_failed)
+            }
+        }
+    }
+
+    fun cancelMtuFinder() {
+        mtuFinderJob?.cancel()
+    }
+
+    /**
+     * One DF-set ICMP echo of a [pathMtu]-byte IPv4 packet to [host]
+     * (payload = pathMtu - 28). Uses the system ping (unprivileged
+     * ICMP sockets); the app is excluded from its own VPN, so this
+     * measures the physical path. False on any failure.
+     */
+    private suspend fun pingDf(host: String, pathMtu: Int): Boolean = withContext(Dispatchers.IO) {
+        val payload = (pathMtu - 28).coerceAtLeast(0)
+        var proc: Process? = null
+        try {
+            proc = ProcessBuilder(
+                "/system/bin/ping", "-c", "1", "-W", "2", "-M", "do",
+                "-s", payload.toString(), host,
+            ).redirectErrorStream(true).start()
+            val done = proc.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)
+            done && proc.exitValue() == 0
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { proc?.destroy() }
+        }
+    }
+
+    /** Wait until the connection state reports CONNECTED (or timeout). */
+    private suspend fun awaitConnected(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (_connection.value.state == ConnState.CONNECTED || LiteVpnService.tunnelConnected) return true
+            currentCoroutineContext().ensureActive()
+            delay(250)
+        }
+        return _connection.value.state == ConnState.CONNECTED || LiteVpnService.tunnelConnected
     }
 
     // ---- geo ----
