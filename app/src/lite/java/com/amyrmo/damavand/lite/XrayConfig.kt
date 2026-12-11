@@ -2564,6 +2564,33 @@ object XrayConfig {
                 else ->
                     putJsonArray("domain") { add(JsonPrimitive(pattern)) }
             }
+            // Wave B (item 4): a rule imported from a ruleset keeps
+            // its port / network / protocol — Xray routing matches
+            // all of them together (AND), so they ride on the same
+            // rule object. A `port:` pattern already put the port
+            // above, so it is not repeated. `process` is never
+            // emitted: Xray routing has no process condition (the
+            // field is preserved on the rule for round-trip only).
+            if (!pattern.startsWith("port:")) {
+                rule.port?.trim()
+                    ?.takeIf { it.isNotEmpty() && isValidRoutingPattern("port:$it") }
+                    ?.let { put("port", it) }
+            }
+            rule.network?.let { net ->
+                val parts = net.split(',').map { it.trim().lowercase() }
+                    .filter { it == "tcp" || it == "udp" }.distinct()
+                if (parts.isNotEmpty()) {
+                    put("network", if ("tcp" in parts && "udp" in parts) "tcp,udp" else parts.first())
+                }
+            }
+            rule.protocol
+                ?.map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '-' } }
+                .distinct()
+                .takeIf { it.isNotEmpty() }
+                ?.let { protos ->
+                    putJsonArray("protocol") { protos.forEach { add(JsonPrimitive(it)) } }
+                }
             // 1.0.20: "proxy" is a real outbound here (the autoselect
             // group in Auto mode, the single outbound otherwise) — the
             // old balancerTag branch was dead code with a comment

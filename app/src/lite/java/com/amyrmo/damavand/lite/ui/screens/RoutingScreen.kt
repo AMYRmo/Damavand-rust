@@ -467,6 +467,7 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
         val importedFmt = stringResource(R.string.routing_ruleset_imported)
         val importedTargetsFmt = stringResource(R.string.routing_ruleset_imported_targets)
         val importedUnknownFmt = stringResource(R.string.routing_ruleset_imported_unknown)
+        val importedDroppedFmt = stringResource(R.string.routing_ruleset_imported_dropped)
         val failedMsg = stringResource(R.string.routing_ruleset_failed)
         val emptyMsg = stringResource(R.string.routing_ruleset_empty)
         RulesetImportDialog(
@@ -480,11 +481,18 @@ fun RoutingScreen(vm: LiteViewModel, onBack: () -> Unit) {
                             } else {
                                 String.format(importedFmt, result.added)
                             }
+                            var text = base
                             // 1.0.20: tell the user when rules lost an
                             // unknown target (remapped to proxy).
                             if (result.unknownTargets > 0) {
-                                "$base — " + String.format(importedUnknownFmt, result.unknownTargets)
-                            } else base
+                                text += " — " + String.format(importedUnknownFmt, result.unknownTargets)
+                            }
+                            // Wave B (item 4): and when entries could
+                            // not become rules at all.
+                            if (result.dropped > 0) {
+                                text += " — " + String.format(importedDroppedFmt, result.dropped)
+                            }
+                            text
                         }
                         RulesetImporter.ImportResult.Failed -> failedMsg
                         RulesetImporter.ImportResult.Empty -> emptyMsg
@@ -708,6 +716,27 @@ private fun ReorderableCollectionItemScope.RoutingRuleRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            // Wave B (item 4): a rule imported from a ruleset shows
+            // what else it matches — port / network / protocol — and
+            // a process note (stored on the rule, not enforced by
+            // the core, which has no process condition).
+            val extraDetails = buildList {
+                rule.port?.let { add("port $it") }
+                rule.network?.let { add(it) }
+                rule.protocol?.takeIf { it.isNotEmpty() }?.let { add(it.joinToString(",")) }
+                rule.process?.takeIf { it.isNotEmpty() }?.let { add("process: " + it.joinToString(", ")) }
+            }
+            if (extraDetails.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = extraDetails.joinToString(" · "),
+                    fontSize = 12.sp,
+                    color = LiteColors.textMuted,
+                    fontFamily = Vazirmatn,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(4.dp))
             val actionRes = when (rule.action) {
                 "direct" -> R.string.routing_action_direct

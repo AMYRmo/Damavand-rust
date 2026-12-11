@@ -20,10 +20,17 @@ import java.util.UUID
  * **converted into ordinary [RoutingRule]s** (the core fork has no
  * `ruleSet` support at pin 7b4c3ceb1534, so there is nothing to
  * build them into — conversion at import time is the only faithful
- * port). One ruleset item becomes one rule per domain/ip entry;
- * `process` / `port` / `network` / `protocol` cannot be expressed
- * by a RoutingRule and are dropped, and an item with no domain/ip
- * entries is skipped entirely.
+ * port). One ruleset item becomes one rule per domain/ip entry.
+ *
+ * Wave B (item 4): the conversion no longer flattens the item's
+ * other fields away — `port` / `network` / `protocol` ride on the
+ * generated [RoutingRule]s and are emitted into the Xray routing
+ * rule (see XrayConfig.customRuleJson), and `process` is preserved
+ * on the rule (Xray routing has no process condition, so it is
+ * stored and shown, not emitted). An item with no domain/ip
+ * entries but a port becomes one `port:<port>` rule; an item with
+ * neither a domain/ip entry nor a port still cannot become a rule
+ * and is counted in [ImportResult.Imported.dropped].
  *
  * `outboundTag` is a built-in tag (`proxy` / `direct` / `block`) or
  * a profile **name**. Damavand has no per-profile routing, so a
@@ -57,8 +64,10 @@ object RulesetImporter {
         // Audit (#60): added == 0 on a re-import is not a fresh
         // import — alreadyPresent tells the UI nothing new arrived.
         // Audit (#20): dropped is how many entries were dropped
-        // because no RoutingRule can express them (port/process/
-        // network/protocol-only items).
+        // because no RoutingRule can express them (an item with no
+        // domain/ip entry and no port, or an invalid pattern).
+        // Wave B (item 4): port/network/protocol/process on an
+        // anchored item are preserved now, not dropped.
         data class Imported(
             val added: Int,
             val profileTargets: Int,
@@ -85,6 +94,83 @@ object RulesetImporter {
     }
 
     /**
+     * Whether scanned text is a ruleset rather than a subscription
+     * or a single config link (Wave B, item 4 — QR dispatch in
+     * ScannerScreen): raw ruleset JSON (an array), or an http(s) URL
+     * whose path ends in .json. Anything else keeps the old
+     * add-subscription path.
+     */
+    fun looksLikeRuleset(value: String): Boolean {
+        val text = value.trim()
+        if (text.startsWith("[")) return true
+        if (!text.startsWith("http://") && !text.startsWith("https://")) return false
+        val path = text.substringBefore('?').substringBefore('#')
+        return path.substringAfterLast('/').lowercase().endsWith(".json")
+    }
+
+    /** A ruleset port is kept only when Xray can match it — the same shape the dialog validator accepts ("443", "80,443", "8000-8100"). */
+    fun sanitizePort(raw: String?): String? {
+        val port = raw?.trim().orEmpty()
+        if (port.isEmpty()) return null
+        return port.takeIf { isValidRoutingPattern("port:$it") }
+    }
+
+    /** "tcp", "udp" or "tcp,udp" — anything else (or a mix with junk) collapses to what is usable, or null. */
+    fun sanitizeNetwork(raw: String?): String? {
+        val parts = raw?.split(',').orEmpty()
+            .map { it.trim().lowercase() }
+            .filter { it == "tcp" || it == "udp" }
+            .distinct()
+        if (parts.isEmpty()) return null
+        return if ("tcp" in parts && "udp" in parts) "tcp,udp" else parts.first()
+    }
+
+    /** Xray protocol matchers are lowercase names ("http", "tls", "bittorrent"); anything else is dropped. */
+    fun sanitizeProtocol(raw: List<String>?): List<String>? {
+        val clean = raw.orEmpty()
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '-' } }
+            .distinct()
+        return clean.ifEmpty { null }
+    }
+
+    /** Process names are opaque — trimmed, de-duplicated, kept as-is (stored, never emitted). */
+    fun sanitizeProcess(raw: List<String>?): List<String>? {
+        val clean = raw.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return clean.ifEmpty { null }
+    }
+
+    /**
+     * Convert parsed items and merge them into [store] — the shared
+     * tail of [fetchAndImport] and the raw-text import
+     * (LiteViewModel.importRulesetText, used by QR scans).
+     */
+    fun importItems(
+        store: RoutingStore,
+        items: List<RulesetItem>,
+        profileNames: Set<String>,
+    ): ImportResult {
+        if (items.isEmpty()) return ImportResult.Empty
+        val converted = toRulesDetailed(items, profileNames)
+        // Audit (#20): a ruleset whose entries were all dropped is
+        // reported as an import with dropped > 0, not as Empty —
+        // the user must know the port blocks never landed.
+        if (converted.rules.isEmpty()) {
+            if (converted.dropped > 0) {
+                return ImportResult.Imported(0, 0, converted.unknownTargets, alreadyPresent = false, dropped = converted.dropped)
+            }
+            return ImportResult.Empty
+        }
+        val added = store.addRules(converted.rules)
+        return ImportResult.Imported(
+            added, converted.profileTargets, converted.unknownTargets,
+            // Audit (#60): a re-import that dedupes everything.
+            alreadyPresent = added == 0,
+            dropped = converted.dropped,
+        )
+    }
+
+    /**
      * Convert parsed items to rules. `profileNames` is the set of
      * stored profile names, used only to tell a built-in tag from a
      * profile-name target.
@@ -101,7 +187,9 @@ object RulesetImporter {
         val profileTargets: Int,
         val unknownTargets: Int,
         // Audit (#20): entries dropped because no RoutingRule can
-        // express them (port/process/network/protocol-only items).
+        // express them (an item with no domain/ip entry and no port,
+        // or an invalid pattern). Wave B (item 4): port/network/
+        // protocol/process on an anchored item are preserved now.
         val dropped: Int,
     )
 
@@ -121,9 +209,57 @@ object RulesetImporter {
             // dialog's — an invalid one is dropped, not persisted.
             val validEntries = entries.filter { isValidRoutingPattern(it) }
             dropped += entries.size - validEntries.size
+            // Wave B (item 4): the item's other fields survive the
+            // import — an unusable one (bad port shape, junk network)
+            // sanitizes to null instead of killing the rule.
+            val port = sanitizePort(item.port)
+            val network = sanitizeNetwork(item.network)
+            val protocol = sanitizeProtocol(item.protocol)
+            val process = sanitizeProcess(item.process)
+            val tag = item.outboundTag.trim()
+            val action = when (tag.lowercase()) {
+                "proxy", "direct", "block" -> tag.lowercase()
+                else -> "proxy"
+            }
+            // Audit (#18): counters are per RULE, not per item —
+            // an item with 50 entries used to count as 1.
+            // Audit (#62): an explicitly empty tag is an unknown
+            // target too, not a silent remap to proxy.
+            fun countTarget() {
+                when {
+                    tag.lowercase() in setOf("proxy", "direct", "block") -> {}
+                    tag.isNotEmpty() && tag in profileNames -> profileTargets++
+                    else -> unknownTargets++
+                }
+            }
+            val name = item.remarks?.trim().orEmpty()
+                .ifEmpty { validEntries.firstOrNull() ?: port?.let { "port:$it" }.orEmpty() }
             if (validEntries.isEmpty()) {
+                if (port != null) {
+                    // Wave B (item 4): a port-only item becomes one
+                    // port-anchored rule instead of being dropped.
+                    countTarget()
+                    out.add(
+                        RoutingRule(
+                            id = "rule-" + UUID.randomUUID().toString(),
+                            name = name,
+                            pattern = "port:$port",
+                            action = action,
+                            enabled = item.enabled,
+                            // Audit (#61): a remote ruleset must not plant
+                            // rules the user cannot delete or edit — locked
+                            // is never imported as true.
+                            locked = false,
+                            port = port,
+                            network = network,
+                            protocol = protocol,
+                            process = process,
+                        )
+                    )
+                    continue
+                }
                 // Audit (#20): an item with no expressible entries
-                // (port-only, process-only, or all-invalid) counts as
+                // (process-only, network-only, or all-invalid) counts as
                 // dropped, not as an empty file.
                 if (item.process.orEmpty().isNotEmpty() || item.port != null ||
                     item.network != null || item.protocol.orEmpty().isNotEmpty() ||
@@ -131,23 +267,8 @@ object RulesetImporter {
                 ) dropped++
                 continue
             }
-            val tag = item.outboundTag.trim()
-            val action = when (tag.lowercase()) {
-                "proxy", "direct", "block" -> tag.lowercase()
-                else -> "proxy"
-            }
-            val name = item.remarks?.trim().orEmpty()
-                .ifEmpty { validEntries.first() }
             for (entry in validEntries) {
-                // Audit (#18): counters are per RULE, not per item —
-                // an item with 50 entries used to count as 1.
-                // Audit (#62): an explicitly empty tag is an unknown
-                // target too, not a silent remap to proxy.
-                when {
-                    tag.lowercase() in setOf("proxy", "direct", "block") -> {}
-                    tag.isNotEmpty() && tag in profileNames -> profileTargets++
-                    else -> unknownTargets++
-                }
+                countTarget()
                 out.add(
                     RoutingRule(
                         id = "rule-" + UUID.randomUUID().toString(),
@@ -159,6 +280,10 @@ object RulesetImporter {
                         // rules the user cannot delete or edit — locked
                         // is never imported as true.
                         locked = false,
+                        port = port,
+                        network = network,
+                        protocol = protocol,
+                        process = process,
                     )
                 )
             }
@@ -196,24 +321,7 @@ object RulesetImporter {
             }
             ?: return ImportResult.Failed
         val items = parse(body) ?: return ImportResult.Failed
-        if (items.isEmpty()) return ImportResult.Empty
-        val converted = toRulesDetailed(items, profileNames)
-        // Audit (#20): a ruleset whose entries were all dropped is
-        // reported as an import with dropped > 0, not as Empty —
-        // the user must know the port blocks never landed.
-        if (converted.rules.isEmpty()) {
-            if (converted.dropped > 0) {
-                return ImportResult.Imported(0, 0, converted.unknownTargets, alreadyPresent = false, dropped = converted.dropped)
-            }
-            return ImportResult.Empty
-        }
-        val added = store.addRules(converted.rules)
-        return ImportResult.Imported(
-            added, converted.profileTargets, converted.unknownTargets,
-            // Audit (#60): a re-import that dedupes everything.
-            alreadyPresent = added == 0,
-            dropped = converted.dropped,
-        )
+        return importItems(store, items, profileNames)
     }
 
     private fun fetchBody(

@@ -218,6 +218,9 @@ class SettingsStore(private val context: Context) {
         val KEY_ASSET_GEOIP_URL = stringPreferencesKey("asset_geoip_url")
         val KEY_ASSET_GEOSITE_URL = stringPreferencesKey("asset_geosite_url")
         val KEY_ASSET_PSIPHON_URL = stringPreferencesKey("asset_psiphon_url")
+        // Wave B (item 3): which geo-file source the pair download
+        // uses — "fdeghy" (default), "loyalsoldier" or "v2fly".
+        val KEY_GEO_SOURCE = stringPreferencesKey("geo_source")
     }
 
     val killSwitch: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_KILL_SWITCH] ?: false }
@@ -409,6 +412,15 @@ class SettingsStore(private val context: Context) {
         context.liteDataStore.data.map { it[KEY_ASSET_GEOSITE_URL] ?: "" }
     val assetPsiphonUrl: Flow<String> =
         context.liteDataStore.data.map { it[KEY_ASSET_PSIPHON_URL] ?: "" }
+    // Wave B (item 3): the geo-file source id ("fdeghy" default) —
+    // an unknown stored value falls back to the default, never to a
+    // dead source.
+    val geoSource: Flow<String> =
+        context.liteDataStore.data.map {
+            it[KEY_GEO_SOURCE]?.takeIf { v ->
+                v in setOf("fdeghy", "loyalsoldier", "v2fly")
+            } ?: "fdeghy"
+        }
     val rootLanShare: Flow<Boolean> =
         context.liteDataStore.data.map { it[KEY_ROOT_LAN_SHARE] ?: false }
 
@@ -619,6 +631,13 @@ class SettingsStore(private val context: Context) {
     suspend fun setAssetGeoipUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_GEOIP_URL] = v }
     suspend fun setAssetGeositeUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_GEOSITE_URL] = v }
     suspend fun setAssetPsiphonUrl(v: String) = context.liteDataStore.edit { it[KEY_ASSET_PSIPHON_URL] = v }
+    // Wave B (item 3): only the three known source ids persist.
+    suspend fun setGeoSource(v: String) {
+        val id = v.trim().lowercase()
+        if (id in setOf("fdeghy", "loyalsoldier", "v2fly")) {
+            context.liteDataStore.edit { it[KEY_GEO_SOURCE] = id }
+        }
+    }
     suspend fun rootModeNow(): Boolean = rootMode.first()
     suspend fun rootLanShareNow(): Boolean = rootLanShare.first()
     suspend fun socksUserNow(): String = socksUser.first()
