@@ -137,6 +137,12 @@
 
     <!-- Geo download -->
     <string name="geo_title">Location data</string>
+    <!-- Wave B (item 3) — geo file source (FDeghy default) -->
+    <string name="geo_source_title">Geo file source</string>
+    <string name="geo_source_desc">Where geoip.dat and geosite.dat download from</string>
+    <string name="geo_source_fdeghy">FDeghy (Iran)</string>
+    <string name="geo_source_loyalsoldier">Loyalsoldier</string>
+    <string name="geo_source_v2fly">v2fly</string>
     <!-- 3.2.11 — asset URL download (PattNG UserAssetUrlActivity) -->
     <string name="asset_url_desc">The URL this file downloads from; empty means the built-in one. A new file replaces the old one only when it checks out (the Psiphon list must verify).</string>
     <string name="asset_url_download">Download</string>
@@ -336,7 +342,7 @@
     <string name="import_file_ok">%1$d configs added</string>
     <string name="import_file_fail">No usable config found in this file</string>
     <string name="qr_scan_title">Scan QR</string>
-    <string name="qr_scan_hint">Point the camera at the QR code of a config or subscription</string>
+    <string name="qr_scan_hint">Point the camera at the QR code of a config, subscription or ruleset</string>
     <string name="qr_need_permission">Camera access is needed to scan</string>
     <string name="qr_added">Config added</string>
     <string name="add_manual_build">Build config manually</string>
@@ -610,6 +616,8 @@
     <string name="routing_ruleset_imported_unknown">%1$d unknown targets remapped to proxy</string>
     <string name="routing_ruleset_failed">Ruleset import failed — check the URL or your connection</string>
     <string name="routing_ruleset_empty">No usable rules in this ruleset</string>
+    <!-- Wave B (item 4) — entries that could not become rules at all -->
+    <string name="routing_ruleset_imported_dropped">%1$d entries could not be imported</string>
     <string name="routing_rule_locked">Locked</string>
     <!-- 1.0.6 — rule editor: edit, lock, clipboard import/export -->
     <string name="routing_edit_rule">Edit rule</string>
