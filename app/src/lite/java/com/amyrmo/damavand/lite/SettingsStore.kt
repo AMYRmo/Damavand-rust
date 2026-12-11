@@ -194,6 +194,13 @@ class SettingsStore(private val context: Context) {
         val KEY_AUTO_SPEED_DROP_KBPS = stringPreferencesKey("auto_speed_drop_kbps")
         val KEY_AUTO_SPEED_DROP_SECONDS = stringPreferencesKey("auto_speed_drop_seconds")
         val KEY_AUTO_LAST_PICK = stringPreferencesKey("auto_last_pick")
+        // Wave B item 6 (Auto-select country exclusion): the
+        // uppercase 2-letter country codes whose servers never join
+        // an Auto group. A profile with no known country (blank
+        // countryCode) is never excluded — there is nothing to match
+        // it against — so the filter only ever removes known-country
+        // members.
+        val KEY_AUTO_EXCLUDED_COUNTRIES = stringSetPreferencesKey("auto_excluded_countries")
         // 3.2.9 (PattNG, the rest): dynamic color, local proxy, HEV tun.
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         // 1.0.10: a fixed accent palette (20 hand-picked accents) —
@@ -376,6 +383,15 @@ class SettingsStore(private val context: Context) {
     val autoSpeedDropSeconds: Flow<String> =
         context.liteDataStore.data.map {
             it[KEY_AUTO_SPEED_DROP_SECONDS]?.toIntOrNull()?.coerceIn(5, 120)?.toString() ?: "10"
+        }
+    // Wave B item 6: normalised to uppercase 2-letter codes on read,
+    // so a hand-edited or restored value can never carry junk.
+    val autoExcludedCountries: Flow<Set<String>> =
+        context.liteDataStore.data.map {
+            (it[KEY_AUTO_EXCLUDED_COUNTRIES] ?: emptySet())
+                .map { code -> code.trim().uppercase() }
+                .filter { code -> code.length == 2 && code.all { ch -> ch.isLetter() } }
+                .toSet()
         }
 
     // 3.2.9 (PattNG): dynamic color (off — Damavand Red stays the
@@ -609,6 +625,24 @@ class SettingsStore(private val context: Context) {
     suspend fun setAutoSpeedDropSeconds(v: String) {
         context.liteDataStore.edit { it[KEY_AUTO_SPEED_DROP_SECONDS] = v }
     }
+    // Wave B item 6: store one country's exclusion, or clear it.
+    // The value is normalised here too, so the stored set only ever
+    // holds uppercase 2-letter codes.
+    suspend fun setAutoExcludedCountry(code: String, excluded: Boolean) {
+        val clean = code.trim().uppercase()
+        if (clean.length != 2 || !clean.all { it.isLetter() }) return
+        context.liteDataStore.edit {
+            val cur = (it[KEY_AUTO_EXCLUDED_COUNTRIES] ?: emptySet()).toMutableSet()
+            if (excluded) cur.add(clean) else cur.remove(clean)
+            it[KEY_AUTO_EXCLUDED_COUNTRIES] = cur
+        }
+    }
+    /** Replace the whole exclusion set (backup restore). */
+    suspend fun setAutoExcludedCountries(codes: Set<String>) {
+        val clean = codes.map { it.trim().uppercase() }
+            .filter { it.length == 2 && it.all { ch -> ch.isLetter() } }.toSet()
+        context.liteDataStore.edit { it[KEY_AUTO_EXCLUDED_COUNTRIES] = clean }
+    }
     // 3.2.9 (PattNG, the rest).
     suspend fun setDynamicColor(v: Boolean) = context.liteDataStore.edit { it[KEY_DYNAMIC_COLOR] = v }
     // 1.0.10: the chosen accent palette id ("" = Damavand Red).
@@ -758,6 +792,9 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    /** Wave B item 6: the exclusion set, normalised like the Flow. */
+    suspend fun autoExcludedCountriesNow(): Set<String> = autoExcludedCountries.first()
+
     /** The whole auto-pick map as stored (for backups, issue #87). */
     suspend fun autoLastPickRawNow(): String =
         context.liteDataStore.data.first()[KEY_AUTO_LAST_PICK] ?: "{}"
@@ -829,6 +866,9 @@ class SettingsStore(private val context: Context) {
                 .ifEmpty { listOf("8.8.8.8", "1.1.1.1") },
             routingMode = prefs[KEY_ROUTING_MODE]?.takeIf { it in setOf("global", "bypass_lan", "bypass_ir", "bypass_lan_ir", "custom") } ?: "bypass_lan",
             customRules = routing.rules,
+            // Wave B item 5: the live network type, so custom rules
+            // scoped to one type apply only on that network.
+            networkType = NetworkType.current(context),
             socksPort = socksPort,
             socksUser = (prefs[KEY_SOCKS_USER] ?: "").trim(),
             socksPass = prefs[KEY_SOCKS_PASS] ?: "",

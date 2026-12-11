@@ -347,6 +347,8 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     val autoSweepMinutes = settings.autoSweepMinutes
     val autoSwitchMargin = settings.autoSwitchMargin
     val autoRetry = settings.autoRetry
+    // Wave B item 6: countries whose servers never join an Auto group.
+    val autoExcludedCountries = settings.autoExcludedCountries
     // 1.0.23 (speed-drop switch): live-throughput switch settings +
     // the last switch it caused (from AutoSelect, same process).
     val autoSpeedDrop = settings.autoSpeedDrop
@@ -414,6 +416,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoSweepMinutes(v: String) = viewModelScope.launch { settings.setAutoSweepMinutes(v) }
     fun setAutoSwitchMargin(v: String) = viewModelScope.launch { settings.setAutoSwitchMargin(v) }
     fun setAutoRetry(v: Boolean) = viewModelScope.launch { settings.setAutoRetry(v) }
+    // Wave B item 6: exclude (or re-include) one country from Auto.
+    fun setAutoExcludedCountry(code: String, excluded: Boolean) =
+        viewModelScope.launch { settings.setAutoExcludedCountry(code, excluded) }
     fun setAutoSpeedDrop(v: Boolean) = viewModelScope.launch { settings.setAutoSpeedDrop(v) }
     fun setAutoSpeedDropKbps(v: String) = viewModelScope.launch { settings.setAutoSpeedDropKbps(v) }
     fun setAutoSpeedDropSeconds(v: String) = viewModelScope.launch { settings.setAutoSpeedDropSeconds(v) }
@@ -896,6 +901,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         // 1.0.7 (D-1): keep the root-mode cache warm (see isRootModeNow).
         viewModelScope.launch {
             settings.rootMode.collect { rootModeCache = it }
+        }
+        // Wave B item 6: keep the Auto country-exclusion cache warm.
+        viewModelScope.launch {
+            settings.autoExcludedCountries.collect { autoExcludedCache = it }
         }
         // 1.0.11: apply the accent palette HERE, the moment the stored
         // pick changes — not only from MainActivity's SideEffect. The
@@ -1474,9 +1483,23 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             setConnectionError(strings.getString(R.string.fastest_none))
             return
         }
+        // Wave B item 6: drop members whose exit country the user
+        // excluded. A member with no known country (blank
+        // countryCode) is never dropped — there is nothing to match
+        // it against. When the exclusion would empty the group,
+        // refuse with a plain message instead of connecting a group
+        // the user explicitly ruled out (and before selectAuto, so
+        // the refused tap does not change the selection).
+        val eligible = members.filter { p ->
+            p.countryCode.isBlank() || p.countryCode.uppercase() !in autoExcludedCache
+        }
+        if (eligible.isEmpty()) {
+            setConnectionError(strings.getString(R.string.auto_no_members_after_exclusion))
+            return
+        }
         selectAuto(autoId)
         startService(
-            members.map { it.link },
+            eligible.map { it.link },
             autoSelect = true,
             autoId = autoId,
             displayName = strings.getString(R.string.auto_card_title, groupLabel(groupKey)),
@@ -1735,13 +1758,21 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
             val testUrl = try { settings.testUrlNow() } catch (_: Exception) {
                 "https://www.google.com/generate_204"
             }
+            // Wave B item 6: the geo provider for the exit-country
+            // lookup realPingOne does per profile (the same provider
+            // as the home pill's exit lookup).
+            val ipApiUrl = try { settings.ipApiUrlNow() } catch (_: Exception) {
+                "https://ipinfo.io/json"
+            }
             val results = mutableMapOf<String, Long>()
+            val countries = mutableMapOf<String, String>()
             try {
                 for (profile in list) {
                     // 3.2.18 (#62): stop between profiles when cancelled.
                     currentCoroutineContext().ensureActive()
-                    val ping = realPingOne(profile, geoReady, settingsSnapshot, testUrl)
+                    val (ping, country) = realPingOne(profile, geoReady, settingsSnapshot, testUrl, ipApiUrl)
                     results[profile.id] = ping
+                    if (country.isNotBlank()) countries[profile.id] = country
                     withContext(Dispatchers.Main) {
                         _testingIds.update { it - profile.id }
                         val (done, total) = _testProgress.value
@@ -1753,6 +1784,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 // when cancelled, and the testing state always resets
                 // (same shape as testAll above).
                 if (results.isNotEmpty()) repo.updatePings(results)
+                // Wave B item 6: the exit countries measured alongside
+                // the pings land in the same batched save.
+                if (countries.isNotEmpty()) repo.updateProfileCountries(countries)
                 withContext(NonCancellable + Dispatchers.Main) {
                     refreshProfiles()
                     _testingIds.value = emptySet()
@@ -1764,7 +1798,11 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         realPingJob = testJob
     }
 
-    /** One real tunnel test: fetch the test URL through this profile. */
+    /** One real tunnel test: fetch the test URL through this profile.
+     * Returns the ping plus the exit country code ("", when the ping
+     * failed or the country is already known — Wave B item 6: a
+     * RealPing sweep is what first learns a profile's exit country,
+     * from the same tunnel the ping just used). */
     // 3.2.18 (#62): this is now a SUSPEND function and cooperative —
     // a cancel ends the SOCKS wait and aborts the in-flight fetch
     // instead of blocking up to the 8 s read timeout. The finally
@@ -1774,13 +1812,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         geoReady: Boolean,
         settingsSnapshot: XrayConfig.XraySettings,
         testUrl: String,
-    ): Long {
+        ipApiUrl: String,
+    ): Pair<Long, String> {
         currentCoroutineContext().ensureActive()
         // The service is not running here (testAllRealPing refuses while
         // connected), so the fixed test port 1180 cannot collide.
         val cfg = XrayConfig.buildLinks(listOf(profile.link), 1180, geoReady, settingsSnapshot)
-            ?: return -1
-        if (!XrayController.start(cfg)) return -1
+            ?: return -1L to ""
+        if (!XrayController.start(cfg)) return -1L to ""
         return try {
             val t0 = System.currentTimeMillis()
             while (System.currentTimeMillis() - t0 < 3000) {
@@ -1822,14 +1861,88 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             conn.disconnect()
-            if (code == 204 || code == 200) System.currentTimeMillis() - fetchStart else -1
+            if (code == 204 || code == 200) {
+                val ping = System.currentTimeMillis() - fetchStart
+                // Wave B item 6: the tunnel is up — ask where it exits,
+                // but only when this profile has no country yet, so a
+                // repeat sweep costs no extra fetch per profile.
+                val country = if (profile.countryCode.isBlank()) {
+                    fetchExitCountryCode(proxy, ipApiUrl)
+                } else ""
+                ping to country
+            } else -1L to ""
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            -1
+            -1L to ""
         } finally {
             XrayController.stop()
         }
+    }
+
+    /**
+     * Wave B item 6 — the exit country of one RealPing test, through
+     * the same SOCKS proxy the test just used. The configured ipApiUrl
+     * goes first (the provider the user already trusts for the home
+     * pill's exit lookup); ip-api.com is the fallback. Any failure
+     * returns "" — a missing country never fails the ping.
+     */
+    private fun fetchExitCountryCode(proxy: java.net.Proxy, ipApiUrl: String): String {
+        val urls = listOfNotNull(
+            ipApiUrl.trim().takeIf { it.isNotBlank() },
+            "http://ip-api.com/json/?fields=status,countryCode",
+        ).distinct()
+        for (url in urls) {
+            val code = try {
+                val conn = java.net.URL(url).openConnection(proxy) as java.net.HttpURLConnection
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                conn.setRequestProperty("User-Agent", "Damavand")
+                try {
+                    if (conn.responseCode != 200) continue
+                    // 8 KiB cap: the answer is a few hundred bytes
+                    // (a bounded manual read — readNBytes needs API 33).
+                    val body = conn.inputStream.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(1024)
+                        var remaining = 8192
+                        while (remaining > 0) {
+                            val n = stream.read(buf, 0, minOf(buf.size, remaining))
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            remaining -= n
+                        }
+                        String(out.toByteArray(), Charsets.UTF_8)
+                    }
+                    parseExitCountryCode(url, body)
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (code.length == 2) return code
+        }
+        return ""
+    }
+
+    /** One geo answer → its uppercase 2-letter country code, or null. */
+    private fun parseExitCountryCode(url: String, body: String): String? {
+        val j = try {
+            org.json.JSONObject(body)
+        } catch (_: Exception) {
+            return null
+        }
+        val code = when {
+            url.contains("ip-api.com") -> {
+                if (j.optString("status") == "fail") return null
+                j.optString("countryCode")
+            }
+            url.contains("ipwho.is") -> j.optString("country_code")
+            url.contains("ipapi.co") -> j.optString("country_code")
+            else -> j.optString("country") // ipinfo.io + custom (ipinfo shape)
+        }.trim().uppercase()
+        return code.takeIf { it.length == 2 && it.all { ch -> ch.isLetter() } }
     }
 
     // ---- 3.2.0 (PattNG more menu) ----
@@ -2847,7 +2960,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settings.setBlockAds(v) }
     }
 
-    fun addRoutingRule(name: String, pattern: String, action: String) {
+    fun addRoutingRule(name: String, pattern: String, action: String, networkType: String = "any") {
         viewModelScope.launch(Dispatchers.IO) {
             routingStore.addRule(
                 RoutingRule(
@@ -2858,6 +2971,13 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                     name = name.trim().ifEmpty { pattern.trim() },
                     pattern = pattern.trim(),
                     action = action,
+                    // Wave B item 5: the network scope from the rule
+                    // editor — "any" when the caller does not pass
+                    // one. (Fully qualified: this file imports
+                    // androidx.work.NetworkType for WorkManager.)
+                    networkType = networkType.takeIf {
+                        it in com.amyrmo.damavand.lite.NetworkType.ALL
+                    } ?: "any",
                 )
             )
             withContext(Dispatchers.Main) { refreshRouting() }
@@ -3315,6 +3435,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     private var rootModeCache: Boolean = false
 
     fun isRootModeNow(): Boolean = rootModeCache
+
+    /**
+     * Wave B item 6: the Auto country-exclusion set, cached from
+     * the settings flow like rootModeCache — connectToAuto reads it
+     * on the main thread without a DataStore round-trip.
+     */
+    @Volatile
+    private var autoExcludedCache: Set<String> = emptySet()
     fun setShowSpeedNotif(v: Boolean) = viewModelScope.launch { settings.setShowSpeedNotif(v) }
     fun setConfirmDelete(v: Boolean) = viewModelScope.launch { settings.setConfirmDelete(v) }
     fun setShowAllGroups(v: Boolean) = viewModelScope.launch { settings.setShowAllGroups(v) }

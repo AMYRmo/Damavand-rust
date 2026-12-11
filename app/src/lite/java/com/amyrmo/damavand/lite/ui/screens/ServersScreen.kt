@@ -1407,6 +1407,7 @@ fun ServersScreen(
 
     // 3.2.8 (Auto): the details sheet — live exit, switch history,
     // per-member health, pinning.
+    val autoExcludedCountries by vm.autoExcludedCountries.collectAsState(initial = emptySet())
     if (showAutoSheet && selectedGroup != null && autoId != null) {
         AutoSelectSheet(
             groupLabel = vm.groupLabel(selectedGroup.key),
@@ -1414,7 +1415,9 @@ fun ServersScreen(
             live = autoLive,
             onDismiss = { showAutoSheet = false },
             onPin = { tag -> vm.pinAutoMember(tag) },
-            onUnpin = { vm.unpinAutoMember() }
+            onUnpin = { vm.unpinAutoMember() },
+            excludedCountries = autoExcludedCountries,
+            onToggleCountryExclusion = { code, excluded -> vm.setAutoExcludedCountry(code, excluded) }
         )
     }
 }
