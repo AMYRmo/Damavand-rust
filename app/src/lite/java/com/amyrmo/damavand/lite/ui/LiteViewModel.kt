@@ -1050,6 +1050,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         speedTestJob?.cancel()
         speedTestJob = viewModelScope.launch(Dispatchers.IO) {
             _speedTest.value = SpeedTestState.Running(SpeedTestPhase.LATENCY, 0, 0)
+            // Review fix: with a SOCKS user set the inbound refuses
+            // unauthenticated clients, so the test always failed.
+            runCatching { LoopbackSocksAuth.use(settings.socksUserNow(), settings.socksPassNow()) }
             try {
                 val result = SpeedTest.run(port) { phase, down, up ->
                     _speedTest.value = SpeedTestState.Running(
@@ -1111,18 +1114,28 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 .map { it.trim() }
                 .firstOrNull { it.matches(Regex("[0-9.:]+")) }
                 ?: "8.8.8.8"
-            val result = runCatching { DnsLeakCheck.run(resolver) }.getOrNull()
+            runCatching { LoopbackSocksAuth.use(settings.socksUserNow(), settings.socksPassNow()) }
+            val result = runCatching { DnsLeakCheck.run(resolver, LiteVpnService.liveSocksPort) }.getOrNull()
             withContext(Dispatchers.Main) {
                 if (result == null) {
                     _dnsLeak.value = DnsLeakState.Failed
                     return@withContext
                 }
+                // Review fix: the tunnel side now really goes through
+                // the exit, and the system side is the phone's own
+                // network resolver (the app is outside its VPN). So the
+                // check reads: if the configured resolver, asked
+                // THROUGH the tunnel, is still seen by the authoritative
+                // server from the same recursive egress as the ISP's
+                // resolver, DNS is not leaving via the tunnel -> LEAK.
+                // A different egress -> NO_LEAK. Either side missing or
+                // a FakeDNS placeholder -> inconclusive.
                 val verdict = when {
                     result.tunnelResolverIp == null || result.systemResolverIp == null -> DnsLeakVerdict.UNKNOWN
                     result.systemResolverIp.startsWith("198.18.") ||
                         result.systemResolverIp.startsWith("198.19.") -> DnsLeakVerdict.UNKNOWN
-                    result.tunnelResolverIp == result.systemResolverIp -> DnsLeakVerdict.NO_LEAK
-                    else -> DnsLeakVerdict.LEAK
+                    result.tunnelResolverIp == result.systemResolverIp -> DnsLeakVerdict.LEAK
+                    else -> DnsLeakVerdict.NO_LEAK
                 }
                 _dnsLeak.value = DnsLeakState.Done(
                     exitIp,

@@ -1,7 +1,5 @@
 package com.amyrmo.damavand.lite
 
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import kotlin.random.Random
@@ -47,33 +45,50 @@ object DnsLeakCheck {
     )
 
     /** One raw DNS A query over UDP; the resolver's own public IP, or null. */
-    fun queryResolver(resolverIp: String, host: String = TEST_HOST, timeoutMs: Int = 5000): String? {
+    /**
+     * Review fix: this used to send the UDP query straight from the
+     * app — but the app excludes itself from its own VPN, so the
+     * "tunnel" side actually went over the physical network. The
+     * query now goes as DNS-over-TCP through the live tunnel's
+     * loopback SOCKS inbound ([socksPort]), with the resolver address
+     * left unresolved so nothing is looked up locally.
+     */
+    fun queryResolverViaTunnel(
+        resolverIp: String,
+        socksPort: Int,
+        host: String = TEST_HOST,
+        timeoutMs: Int = 6000,
+    ): String? {
         val query = buildQuery(host)
-        DatagramSocket().use { socket ->
+        val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+        java.net.Socket(proxy).use { socket ->
+            socket.connect(InetSocketAddress.createUnresolved(resolverIp, 53), timeoutMs)
             socket.soTimeout = timeoutMs
-            socket.connect(InetSocketAddress(resolverIp, 53))
-            socket.send(DatagramPacket(query, query.size))
-            val buf = ByteArray(512)
-            val packet = DatagramPacket(buf, buf.size)
-            socket.receive(packet)
-            return parseAnswer(packet.data, packet.length)
+            val out = java.io.DataOutputStream(socket.getOutputStream())
+            out.writeShort(query.size)
+            out.write(query)
+            out.flush()
+            val input = java.io.DataInputStream(socket.getInputStream())
+            val len = input.readUnsignedShort()
+            if (len < 12 || len > 64 * 1024) return null
+            val body = ByteArray(len)
+            input.readFully(body)
+            return parseAnswer(body, len)
         }
     }
 
-    /** The system resolver's answer for the test host (IPv4), or null. */
     fun systemResolverIp(host: String = TEST_HOST): String? {
         val all = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return null
         return all.firstOrNull { it.address.size == 4 }?.hostAddress
     }
 
     /** Both lookups; either side may be null (unanswered), never throwing. */
-    fun run(resolverIp: String): Result {
-        val tunnel = runCatching { queryResolver(resolverIp) }.getOrNull()
+    fun run(resolverIp: String, socksPort: Int): Result {
+        val tunnel = runCatching { queryResolverViaTunnel(resolverIp, socksPort) }.getOrNull()
         val system = runCatching { systemResolverIp() }.getOrNull()
         return Result(tunnel, system)
     }
 
-    /** Minimal DNS query: header (RD set) + one A question. */
     private fun buildQuery(host: String): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         fun u16(v: Int) {

@@ -778,15 +778,15 @@
     <string name="speed_test_phase_down">در حال دانلود…</string>
     <string name="speed_test_phase_up">در حال آپلود…</string>
     <string name="dns_leak_title">بررسی نشت DNS</string>
-    <string name="dns_leak_desc">یک نام آزمایشی را هم از طریق DNS تنظیم‌شده در تونل و هم از طریق DNS سیستم گوشی حل می‌کند و مقایسه می‌کند کدام سرور جواب داده است. اگر هر دو یکی باشند، جست‌وجوی دامنه از داخل تونل انجام می‌شود.</string>
+    <string name="dns_leak_desc">DNS تنظیم‌شده از داخل تونل و DNS شبکهٔ گوشی مستقیم پرسیده می‌شوند و خروجی هر دو مقایسه می‌شود. اگر پرسش داخل تونل هم از سرور DNS اپراتور شما برسد، DNS از تونل عبور نمی‌کند.</string>
     <string name="dns_leak_run">بررسی نشت DNS</string>
     <string name="dns_leak_running">در حال بررسی…</string>
     <string name="dns_leak_failed">بررسی DNS ناموفق بود — دوباره تلاش کنید</string>
     <string name="dns_leak_exit_ip">آی‌پی خروجی تونل</string>
     <string name="dns_leak_tunnel_dns">جواب DNS تونل</string>
     <string name="dns_leak_system_dns">جواب DNS سیستم</string>
-    <string name="dns_leak_ok">نشت DNS دیده نشد — هر دو مسیر DNS به یک سرور رسیدند، پس جست‌وجوی دامنه از داخل تونل انجام می‌شود.</string>
-    <string name="dns_leak_found">احتمال نشت DNS — DNS سیستم به سروری متفاوت از DNS تونل رسید؛ یعنی بعضی جست‌وجوهای دامنه از تونل عبور نمی‌کنند.</string>
+    <string name="dns_leak_ok">نشت DNS پیدا نشد — DNS داخل تونل از سروری غیر از DNS اپراتور شما می‌رسد.</string>
+    <string name="dns_leak_found">احتمال نشت DNS — DNS داخل تونل از همان سرور DNS اپراتور شما می‌رسد.</string>
     <string name="dns_leak_unknown">نتیجه مشخص نشد — یکی از مسیرهای DNS جواب نداد؛ دوباره تلاش کنید.</string>
     <string name="dns_leak_unchecked">هنوز بررسی نشده است</string>
 

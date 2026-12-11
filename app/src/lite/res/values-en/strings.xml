@@ -779,15 +779,15 @@
     <string name="speed_test_phase_down">Downloading…</string>
     <string name="speed_test_phase_up">Uploading…</string>
     <string name="dns_leak_title">DNS leak check</string>
-    <string name="dns_leak_desc">Resolves a test name through both the tunnel\'s configured DNS and the phone\'s system DNS, and compares which server answered. If both match, lookups go through the tunnel.</string>
+    <string name="dns_leak_desc">Asks the tunnel\'s configured DNS through the tunnel, and the phone\'s own network DNS directly, which resolver egress reaches a test name. If the tunnel query still arrives from your ISP\'s resolver, DNS is not leaving through the tunnel.</string>
     <string name="dns_leak_run">Check for DNS leaks</string>
     <string name="dns_leak_running">Checking…</string>
     <string name="dns_leak_failed">DNS check failed — try again</string>
     <string name="dns_leak_exit_ip">Tunnel exit IP</string>
     <string name="dns_leak_tunnel_dns">Tunnel DNS answer</string>
     <string name="dns_leak_system_dns">System DNS answer</string>
-    <string name="dns_leak_ok">No DNS leak found — both DNS paths reached the same server, so lookups go through the tunnel.</string>
-    <string name="dns_leak_found">Possible DNS leak — system DNS reached a different server than the tunnel DNS, so some lookups bypass the tunnel.</string>
+    <string name="dns_leak_ok">No DNS leak found — DNS asked through the tunnel arrives from a different resolver than your ISP\'s.</string>
+    <string name="dns_leak_found">Possible DNS leak — DNS asked through the tunnel arrives from the same resolver as your ISP\'s.</string>
     <string name="dns_leak_unknown">Inconclusive — one DNS path did not answer; try again.</string>
     <string name="dns_leak_unchecked">Not checked yet</string>
 
