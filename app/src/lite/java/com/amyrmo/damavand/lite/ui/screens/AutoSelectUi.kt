@@ -26,6 +26,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -199,6 +201,10 @@ fun AutoSelectSheet(
     onDismiss: () -> Unit,
     onPin: (String) -> Unit,
     onUnpin: () -> Unit,
+    // Wave B item 6: the excluded country codes, and the toggle for
+    // one code. Defaults keep every existing call site compiling.
+    excludedCountries: Set<String> = emptySet(),
+    onToggleCountryExclusion: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val byId = members.associateBy { it.id }
     val memberName: (String) -> String? = { id -> byId[id]?.name }
@@ -361,6 +367,75 @@ fun AutoSelectSheet(
             } else {
                 members.sortedBy { (it.lastPingMs).let { p -> if (p > 0) p else Long.MAX_VALUE } }
                     .forEach { StoredMemberRow(it) }
+            }
+
+            // Wave B item 6: country exclusion — servers in an
+            // excluded country never join the Auto group. Only
+            // countries this group actually has are listed, with
+            // their member count; a country with no known members
+            // cannot be picked here. Members with no known country
+            // are never excluded (see SettingsStore).
+            Text(
+                stringResource(R.string.auto_exclude_countries_title),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = LiteColors.accent,
+                fontFamily = Vazirmatn,
+            )
+            Text(
+                stringResource(R.string.auto_exclude_countries_hint),
+                fontSize = 12.sp,
+                color = LiteColors.textSecondary,
+                fontFamily = Vazirmatn,
+            )
+            val knownCountries = members
+                .mapNotNull { it.countryCode.trim().uppercase().takeIf { c -> c.length == 2 } }
+                .groupingBy { it }.eachCount()
+                .toList().sortedByDescending { (_, count) -> count }
+            if (knownCountries.isEmpty()) {
+                Text(
+                    stringResource(R.string.auto_exclude_countries_empty),
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn,
+                )
+            } else {
+                knownCountries.forEach { (code, count) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = countryDisplayName(code),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LiteColors.text,
+                                fontFamily = Vazirmatn,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "$code · $count",
+                                fontSize = 12.sp,
+                                color = LiteColors.textSecondary,
+                                fontFamily = Vazirmatn,
+                            )
+                        }
+                        Switch(
+                            checked = code in excludedCountries,
+                            onCheckedChange = { onToggleCountryExclusion(code, it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = LiteColors.onAccent,
+                                checkedTrackColor = LiteColors.accent,
+                                checkedBorderColor = Color.Transparent,
+                                uncheckedThumbColor = LiteColors.text,
+                                uncheckedTrackColor = LiteColors.surface2,
+                                uncheckedBorderColor = LiteColors.hairlineStrong,
+                            ),
+                        )
+                    }
+                }
             }
 
             Surface(
@@ -572,6 +647,14 @@ private fun Chip(label: String, color: Color) {
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
+}
+
+/** Wave B item 6: the display name of a 2-letter country code in the
+ * device locale ("آلمان" / "Germany" for DE); the code itself when
+ * the locale has no name for it. No hardcoded country table. */
+private fun countryDisplayName(code: String): String {
+    val name = runCatching { java.util.Locale("", code).displayCountry }.getOrNull().orEmpty()
+    return name.ifBlank { code }
 }
 
 @Composable
