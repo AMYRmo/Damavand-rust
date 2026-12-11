@@ -123,6 +123,10 @@ enum class StatsRange(val days: Int) { TODAY(1), WEEK(7), MONTH(30) }
  *  optional number (the HTTP status, 1.0.1.2 #111). */
 data class SubError(val resId: Int, val arg: Int? = null)
 
+/** Bytes kept free below the measured path MTU for the proxy's own
+ * encapsulation of relayed UDP (IPv4/UDP + QUIC/WireGuard-class framing). */
+private const val MTU_ENCAP_ALLOWANCE = 80
+
 class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     private val context: Context get() = getApplication<Application>().applicationContext
@@ -816,22 +820,30 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 _mtuFinderState.value = MtuFinderState.Failed(R.string.mtu_finder_no_tun)
                 return@launch
             }
-            val testUrl = runCatching { settings.testUrlNow() }
-                .getOrElse { "https://www.google.com/generate_204" }
-            val lo0 = XrayController.supportedMtu(1280)
-            val hi0 = XrayController.supportedMtu(9000)
-            val total = 13 // ceil(log2(9000 - 1280)) probes at most
+            // Review fix: the old search restarted the tunnel per
+            // candidate and probed with probeOutbound — but that probe
+            // is dialled by the core itself and never crosses the TUN
+            // (the app is excluded from its own VPN), so every
+            // candidate "passed" and the search always ended on the
+            // maximum. What a TUN MTU can actually break is relayed
+            // UDP (QUIC, calls) once a datagram plus the proxy's
+            // encapsulation exceeds the physical path MTU. So the
+            // search now measures that path MTU directly: DF-set
+            // pings (the app's own traffic goes over the physical
+            // network) to the selected server, binary search on the
+            // payload size, then one restart at path MTU minus a
+            // fixed encapsulation allowance.
+            var host = selectedProfile?.address?.trim()?.removePrefix("[")?.removeSuffix("]")
+                ?.takeIf { it.isNotEmpty() && !(selectedProfile?.isAether ?: false) }
+                ?: "1.1.1.1"
+            val lo0 = DMcoreController.supportedMtu(1280)
+            val hi0 = DMcoreController.supportedMtu(1500)
+            val total = 8 // ceil(log2(1500 - 1280)) pings at most
             var lo = lo0
             var hi = hi0
             var best = -1
             var tested = 0
-            var lastTested = -1
-            // The MTU the live tunnel actually runs (the setting and
-            // the tunnel disagree mid-search — the setting is the
-            // candidate being tested, the tunnel the last one that
-            // came up). Restore must restart the tunnel when they
-            // differ, or the setting would show the old MTU while
-            // the tunnel still runs a tested one.
+            var lastTested = originalMtu
             var liveMtu = originalMtu
             suspend fun restoreAndReconnect() {
                 runCatching {
@@ -844,28 +856,21 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             try {
-                suspend fun testCandidate(mtu: Int): Boolean {
+                suspend fun testCandidate(pathMtu: Int): Boolean {
                     currentCoroutineContext().ensureActive()
-                    _mtuFinderState.value = MtuFinderState.Running(mtu, best, tested, total)
-                    settings.setMtu(mtu.toString())
-                    // Clean restart (same path as restartService):
-                    // a stop that never acks while the tunnel still
-                    // runs refuses the candidate instead of stacking
-                    // two sessions.
-                    if (!disconnectAndWait() && LiteVpnService.tunnelRunning) return false
-                    delay(300)
-                    connect()
-                    if (!awaitConnected(25_000L)) return false
-                    // The tunnel is up at this MTU now, whatever the
-                    // probe says — the probe only tests traffic.
-                    liveMtu = mtu
-                    val delayMs = XrayController.probeOutbound(testUrl, 5_000, "proxy")
-                    lastTested = mtu
+                    _mtuFinderState.value = MtuFinderState.Running(pathMtu, best, tested, total)
                     tested++
-                    return delayMs >= 0
+                    return pingDf(host, pathMtu)
                 }
-                // The minimum must pass, or the tunnel itself is broken.
-                if (!testCandidate(lo0)) throw IllegalStateException("mtu minimum failed")
+                // The minimum must pass, or the host does not answer
+                // ICMP at all (nothing to measure — keep the MTU).
+                if (!testCandidate(lo0)) {
+                    // Many servers drop ICMP: fall back to a public
+                    // anycast host on the same physical path.
+                    if (host == "1.1.1.1") throw IllegalStateException("path mtu probe failed")
+                    host = "1.1.1.1"
+                    if (!testCandidate(lo0)) throw IllegalStateException("path mtu probe failed")
+                }
                 best = lo0
                 while (lo < hi) {
                     val mid = (lo + hi + 1) / 2
@@ -876,9 +881,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                         hi = mid - 1
                     }
                 }
-                // Leave the live tunnel on the optimum: the last test
-                // may have run at a failing MTU, or the tunnel may be
-                // down after a failed reconnect.
+                best = (best - MTU_ENCAP_ALLOWANCE).coerceAtLeast(lo0)
+                best = DMcoreController.supportedMtu(best)
+                // Apply the result with one clean restart (skipped when
+                // the tunnel already runs at that MTU).
                 if (lastTested != best || !isTunnelUp()) {
                     settings.setMtu(best.toString())
                     if (!disconnectAndWait() && LiteVpnService.tunnelRunning) {
@@ -905,6 +911,29 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelMtuFinder() {
         mtuFinderJob?.cancel()
+    }
+
+    /**
+     * One DF-set ICMP echo of a [pathMtu]-byte IPv4 packet to [host]
+     * (payload = pathMtu - 28). Uses the system ping (unprivileged
+     * ICMP sockets); the app is excluded from its own VPN, so this
+     * measures the physical path. False on any failure.
+     */
+    private suspend fun pingDf(host: String, pathMtu: Int): Boolean = withContext(Dispatchers.IO) {
+        val payload = (pathMtu - 28).coerceAtLeast(0)
+        var proc: Process? = null
+        try {
+            proc = ProcessBuilder(
+                "/system/bin/ping", "-c", "1", "-W", "2", "-M", "do",
+                "-s", payload.toString(), host,
+            ).redirectErrorStream(true).start()
+            val done = proc.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)
+            done && proc.exitValue() == 0
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { proc?.destroy() }
+        }
     }
 
     /** Wait until the connection state reports CONNECTED (or timeout). */

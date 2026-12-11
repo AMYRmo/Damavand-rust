@@ -975,8 +975,8 @@
     <string name="country_cn">چین</string>
     <string name="country_ru">روسیه</string>
     <string name="mtu_finder_title">پیدا کردن بهترین MTU</string>
-    <string name="mtu_finder_desc">بزرگ‌ترین MTU که ترافیک را عبور می‌دهد</string>
-    <string name="mtu_finder_note">تونل چند بار قطع و وصل می‌شود؛ چند دقیقه طول می‌کشد. با لغو، MTU قبلی برمی‌گردد.</string>
+    <string name="mtu_finder_desc">بزرگ‌ترین MTU مسیر شبکهٔ شما، منهای فضای لازم برای سربار پروکسی</string>
+    <string name="mtu_finder_note">MTU مسیر تا سرور با پینگ DF اندازه‌گیری می‌شود و تونل یک بار دوباره وصل می‌شود. با خطا یا لغو، MTU قبلی برمی‌گردد.</string>
     <string name="mtu_finder_running">در حال تست MTU %1$d — بهترین تا اینجا: %2$s</string>
     <string name="mtu_finder_done">بهترین MTU: %1$d — ذخیره شد</string>
     <string name="mtu_finder_failed">پیدا کردن MTU ناموفق بود؛ MTU قبلی برگردانده شد</string>

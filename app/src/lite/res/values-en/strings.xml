@@ -976,8 +976,8 @@
     <string name="country_cn">China</string>
     <string name="country_ru">Russia</string>
     <string name="mtu_finder_title">Find the best MTU</string>
-    <string name="mtu_finder_desc">The largest MTU that still carries traffic</string>
-    <string name="mtu_finder_note">The tunnel reconnects several times; this takes a few minutes. Cancelling restores the previous MTU.</string>
+    <string name="mtu_finder_desc">The largest MTU your network path carries, minus room for the proxy\'s overhead</string>
+    <string name="mtu_finder_note">Measures the path MTU to the server with DF pings, then reconnects once. On failure or cancel the previous MTU is restored.</string>
     <string name="mtu_finder_running">Testing MTU %1$d — best so far: %2$s</string>
     <string name="mtu_finder_done">Best MTU: %1$d — saved</string>
     <string name="mtu_finder_failed">MTU search failed; the previous MTU was restored</string>

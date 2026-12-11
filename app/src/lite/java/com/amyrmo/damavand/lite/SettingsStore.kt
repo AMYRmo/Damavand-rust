@@ -312,7 +312,7 @@ class SettingsStore(private val context: Context) {
     val domesticDns: Flow<String> = context.liteDataStore.data.map { it[KEY_DOMESTIC_DNS] ?: "" }
     val dnsHosts: Flow<String> = context.liteDataStore.data.map { it[KEY_DNS_HOSTS] ?: "" }
     // Wave B (item 13): DNS guard off by default (it changes what
-    // the domestic DNS is used for — see XrayConfig), per-country
+    // the domestic DNS is used for — see DMcoreConfig), per-country
     // DNS empty by default (no country mapped).
     val dnsGuard: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_DNS_GUARD] ?: false }
     val countryDns: Flow<Map<String, String>> =

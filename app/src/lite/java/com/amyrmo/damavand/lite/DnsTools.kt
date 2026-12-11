@@ -329,12 +329,13 @@ object DnsScanner {
         val id = newQueryId()
         val query = buildDnsQuery(SCAN_HOST, id)
         val b64 = Base64.encodeToString(query, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        val sep = if ('?' in endpoint) '&' else '?'
         // URL.openConnection(null) throws — a null proxy means a
         // direct connection, which is the no-arg overload.
         val conn = if (proxy != null) {
-            URL("$endpoint?dns=$b64").openConnection(proxy) as HttpURLConnection
+            URL("$endpoint${sep}dns=$b64").openConnection(proxy) as HttpURLConnection
         } else {
-            URL("$endpoint?dns=$b64").openConnection() as HttpURLConnection
+            URL("$endpoint${sep}dns=$b64").openConnection() as HttpURLConnection
         }
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
@@ -359,7 +360,9 @@ object DnsScanner {
         val query = buildDnsQuery(SCAN_HOST, id)
         val raw = Socket(proxy)
         try {
-            raw.connect(InetSocketAddress(host, port), timeoutMs)
+            // Unresolved: the SOCKS proxy resolves the name at the
+            // exit, so the probe never leaks a lookup to the local DNS.
+            raw.connect(InetSocketAddress.createUnresolved(host, port), timeoutMs)
             raw.soTimeout = timeoutMs
             val ssl = SSLSocketFactory.getDefault().createSocket(raw, host, port, true) as javax.net.ssl.SSLSocket
             ssl.soTimeout = timeoutMs
@@ -393,7 +396,10 @@ object DnsScanner {
         val query = buildDnsQuery(SCAN_HOST, id)
         val socket = if (proxy != null) Socket(proxy) else Socket()
         try {
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
+            socket.connect(
+                if (proxy != null) InetSocketAddress.createUnresolved(host, port) else InetSocketAddress(host, port),
+                timeoutMs,
+            )
             socket.soTimeout = timeoutMs
             val out = DataOutputStream(socket.getOutputStream())
             out.writeShort(query.size)

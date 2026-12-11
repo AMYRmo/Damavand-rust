@@ -1701,10 +1701,25 @@ class LiteVpnService : VpnService() {
                 // URL or hostname makes addDnsServer throw and aborts
                 // the whole establish. Skip invalid entries instead of
                 // failing every connect.
-                if (localDns || dnsGuard) dnsServers.filter { withIpv6 || !it.contains(":") }.forEach { server ->
-                    runCatching { addDnsServer(server) }.onFailure {
-                        AppLog.e("LiteVpnService", "ignoring invalid DNS server: $server")
+                if (localDns || dnsGuard) {
+                    // Review fix (DNS guard): a DoH preset stores a URL,
+                    // which addDnsServer rejects — with every entry
+                    // rejected the interface had NO DNS and Android fell
+                    // back to the underlying network's resolver, the very
+                    // leak the guard exists to stop. Map a known DoH
+                    // preset to its anycast IP (the query still enters
+                    // the tunnel and the core answers it), and when the
+                    // guard is on and nothing valid is left, pin 1.1.1.1.
+                    val ifaceDns = dnsServers.map { server ->
+                        DOH_PRESETS.firstOrNull { it.url.equals(server.trim(), ignoreCase = true) }?.ip ?: server
+                    }.filter { withIpv6 || !it.contains(":") }
+                    var added = 0
+                    ifaceDns.forEach { server ->
+                        runCatching { addDnsServer(server); added++ }.onFailure {
+                            AppLog.e("LiteVpnService", "ignoring invalid DNS server: $server")
+                        }
                     }
+                    if (added == 0 && dnsGuard) runCatching { addDnsServer("1.1.1.1") }
                 }
                 // Per-app proxy (3.1.0, PattNG): bypass mode excludes
                 // the listed apps; allow-only mode includes only them.
