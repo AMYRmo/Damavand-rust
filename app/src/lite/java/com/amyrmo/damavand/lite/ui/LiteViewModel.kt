@@ -39,6 +39,7 @@ import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.GeoDownloader.Companion.GeoSource
 import com.amyrmo.damavand.lite.HotspotShare
 import com.amyrmo.damavand.lite.LiteVpnService
+import com.amyrmo.damavand.lite.LoopbackSocksAuth
 import com.amyrmo.damavand.lite.LocaleHelper
 import com.amyrmo.damavand.lite.PingTester
 import com.amyrmo.damavand.lite.Profile
@@ -1046,9 +1047,9 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun runSpeedTest() {
         if (_speedTest.value is SpeedTestState.Running) return
         if (_connection.value.state != ConnState.CONNECTED) return
-        val port = LiteVpnService.liveSocksPort
         speedTestJob?.cancel()
         speedTestJob = viewModelScope.launch(Dispatchers.IO) {
+            val port = liveSocksPort()
             _speedTest.value = SpeedTestState.Running(SpeedTestPhase.LATENCY, 0, 0)
             // Review fix: with a SOCKS user set the inbound refuses
             // unauthenticated clients, so the test always failed.
@@ -1115,7 +1116,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
                 .firstOrNull { it.matches(Regex("[0-9.:]+")) }
                 ?: "8.8.8.8"
             runCatching { LoopbackSocksAuth.use(settings.socksUserNow(), settings.socksPassNow()) }
-            val result = runCatching { DnsLeakCheck.run(resolver, LiteVpnService.liveSocksPort) }.getOrNull()
+            val result = runCatching { DnsLeakCheck.run(resolver, liveSocksPort()) }.getOrNull()
             withContext(Dispatchers.Main) {
                 if (result == null) {
                     _dnsLeak.value = DnsLeakState.Failed
