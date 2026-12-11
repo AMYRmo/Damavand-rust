@@ -574,6 +574,11 @@
     <string name="subs_preset_finalmask">JSON فرگمنت / finalmask (fm)</string>
     <string name="subs_preset_ciphers">Cipher suites (cs)</string>
     <string name="subs_preset_ech">پیکربندی ECH (ech)</string>
+    <!-- Wave B (1.0.31): per-subscription update options -->
+    <string name="subs_update_interval_hint">فاصله به‌روزرسانی این اشتراک (ساعت) — خالی = خودکار</string>
+    <string name="subs_update_interval_desc">خالی بماند، فاصله‌ای که پنل می‌فرستد یا فاصله سراسری اعمال می‌شود. عدد ۱ تا ۱۶۸ ساعت.</string>
+    <string name="subs_update_via_proxy">به‌روزرسانی از طریق تونل</string>
+    <string name="subs_update_via_proxy_desc">دریافت این اشتراک از طریق پروکسی محلی، فقط وقتی VPN وصل است؛ بدون تونل، به‌روزرسانی ناموفق می‌شود.</string>
     <string name="subs_imported">سابسکریپشن «%1$s» اضافه شد — %2$d سرور</string>
     <string name="subs_imported_single">%1$d سرور اضافه شد</string>
     <!-- 1.0.11 (ZedSecure, verbatim) -->
@@ -685,8 +690,28 @@
     <string name="settings_logs_desc">رویدادهای اتصال و خطاها</string>
     <string name="settings_backup_export">خروجی پشتیبان</string>
     <string name="settings_backup_export_desc">ذخیره سرورها، زنجیره‌ها و تنظیمات در یک فایل</string>
+    <!-- Wave B (1.0.31): backup .zip + per-sub update options -->
+    <string name="settings_backup_export_zip">خروجی پشتیبان (ZIP)</string>
+    <string name="settings_backup_export_zip_desc">همان پشتیبان، در یک فایل ZIP</string>
     <string name="settings_backup_import">بازیابی پشتیبان</string>
-    <string name="settings_backup_import_desc">بازگردانی از یک فایل پشتیبان</string>
+    <string name="settings_backup_import_desc">بازگردانی از یک فایل پشتیبان (JSON یا ZIP)</string>
+    <!-- Wave B (1.0.31): WebDAV backup/restore -->
+    <string name="settings_group_webdav">پشتیبان‌گیری WebDAV</string>
+    <string name="webdav_url_title">سرور WebDAV</string>
+    <string name="webdav_url_desc">نشانی پوشه یا فایل WebDAV، مثل https://example.com/dav/backup/</string>
+    <string name="webdav_user_title">نام کاربری WebDAV</string>
+    <string name="webdav_user_desc">نام کاربری سرور WebDAV</string>
+    <string name="webdav_pass_title">گذرواژه WebDAV</string>
+    <string name="webdav_pass_desc">گذرواژه سرور WebDAV</string>
+    <string name="webdav_upload">آپلود پشتیبان در WebDAV</string>
+    <string name="webdav_upload_desc">ارسال پشتیبان فعلی به سرور WebDAV</string>
+    <string name="webdav_download">دانلود پشتیبان از WebDAV</string>
+    <string name="webdav_download_desc">دریافت پشتیبان از سرور و بازیابی آن</string>
+    <string name="webdav_list">فایل‌های روی سرور</string>
+    <string name="webdav_list_desc">مشاهده فایل‌های پوشه WebDAV</string>
+    <string name="webdav_list_empty">پوشه خالی است یا سرور فهرست نمی‌دهد</string>
+    <string name="webdav_upload_ok">پشتیبان در WebDAV ذخیره شد</string>
+    <string name="webdav_upload_fail">آپلود در WebDAV ناموفق بود</string>
     <string name="backup_export_ok">پشتیبان ذخیره شد</string>
     <string name="backup_export_fail">ذخیره پشتیبان ناموفق بود</string>
     <string name="backup_import_ok">پشتیبان بازیابی شد</string>
