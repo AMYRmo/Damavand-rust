@@ -67,7 +67,7 @@ object WebDavBackup {
     private fun open(url: String, method: String, config: Config): HttpURLConnection? {
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
-            conn.requestMethod = method
+            setMethod(conn, method)
             conn.connectTimeout = CONNECT_TIMEOUT_MS
             conn.readTimeout = READ_TIMEOUT_MS
             conn.instanceFollowRedirects = true
@@ -81,6 +81,24 @@ object WebDavBackup {
             conn
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Review fix: HttpURLConnection.setRequestMethod only accepts the
+     * RFC 7231 verbs and throws ProtocolException for "PROPFIND", so
+     * the listing silently always came back empty. For a WebDAV verb
+     * the protected `method` field (public SDK API, not a hidden one)
+     * is set directly; Android's HttpURLConnection implementation
+     * sends whatever that field holds.
+     */
+    private fun setMethod(conn: HttpURLConnection, method: String) {
+        try {
+            conn.requestMethod = method
+        } catch (e: java.net.ProtocolException) {
+            val field = HttpURLConnection::class.java.getDeclaredField("method")
+            field.isAccessible = true
+            field.set(conn, method)
         }
     }
 

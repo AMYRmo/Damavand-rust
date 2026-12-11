@@ -110,6 +110,12 @@ class LiteVpnService : VpnService() {
         @Volatile
         var activeLocalHttpPort: Int? = null
 
+        /** The local HTTP proxy's Basic credential (user to pass), or
+         * null when the inbound runs without auth. Same lifetime as
+         * [activeLocalHttpPort]. */
+        @Volatile
+        var activeLocalProxyAuth: Pair<String, String>? = null
+
         // 3.2.26 (Oblivion GeoService._providers/_ispProviders): the
         // location chain — Cloudflare trace first, then ipwho.is,
         // ipinfo.io, ipapi.co, ip-api.com. One endpoint is not
@@ -1010,11 +1016,16 @@ class LiteVpnService : VpnService() {
         activeTestPort = (activeSocksPort + 100).coerceAtMost(65535)
         // Wave B (1.0.31): the HTTP inbound only exists when the
         // HTTP proxy is on and socksPort+1 is a valid port (the
-        // same guard XrayConfig builds it under) — otherwise no
+        // same guard DMcoreConfig builds it under) — otherwise no
         // via-proxy fetch may claim a proxy exists.
         activeLocalHttpPort =
             if (settings0.httpProxyEnabled && activeSocksPort + 1 in 1..65535) activeSocksPort + 1
             else null
+        // Review fix: the HTTP inbound now takes the SOCKS credential
+        // (Basic, 407 otherwise), so in-app fetches through it
+        // (update-via-proxy, ruleset import) must authenticate too.
+        activeLocalProxyAuth = settings0.socksUser.takeIf { it.isNotEmpty() }
+            ?.let { it to settings0.socksPass }
         proxyOnlyMode = proxyOnly
         // 3.2.10 (PattNG root mode): root wins over proxy-only — both
         // skip the tun, but root also installs the system-wide rules.
@@ -2825,7 +2836,7 @@ class LiteVpnService : VpnService() {
             // Wave B (1.0.31): the local HTTP proxy dies with the
             // tunnel — a stale port would send via-proxy fetches
             // at a dead listener.
-            activeLocalHttpPort = null
+            activeLocalHttpPort = null; activeLocalProxyAuth = null
             manualMode = false
             currentProfileId = null
             currentChainId = null
@@ -2935,7 +2946,7 @@ class LiteVpnService : VpnService() {
         connected = false
         // Wave B (1.0.31): see stopTunnel — the proxy port dies
         // with the service even on an unclean kill.
-        activeLocalHttpPort = null
+        activeLocalHttpPort = null; activeLocalProxyAuth = null
         sessionGen.incrementAndGet()
         try { worker?.interrupt() } catch (_: Exception) {}
         try { poller?.interrupt() } catch (_: Exception) {}
