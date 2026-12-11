@@ -480,8 +480,15 @@
     <string name="auto_connections">%1$s اتصال</string>
     <string name="auto_notif_remark">خودکار · %1$s</string>
     <string name="auto_no_members">سروری برای انتخاب خودکار نیست</string>
+    <!-- Wave B item 6 — Auto-select country exclusion -->
+    <string name="auto_exclude_countries_title">کشورهای حذف‌شده از انتخاب خودکار</string>
+    <string name="auto_exclude_countries_hint">سرورهای این کشورها در انتخاب خودکار شرکت نمی‌کنند؛ سرورهایی که کشورشان مشخص نیست همیشه می‌مانند.</string>
+    <string name="auto_exclude_countries_empty">هنوز کشور هیچ سروری مشخص نیست — با «تست واقعی» کشور خروجی هر سرور ثبت می‌شود.</string>
+    <string name="auto_no_members_after_exclusion">همه سرورهای این گروه در کشورهایی هستند که حذف کرده‌اید</string>
     <string name="log_auto_started">خودکار شروع شد: %1$d سرور</string>
     <string name="log_auto_network_changed">شبکه عوض شد؛ خودکار دوباره اندازه می‌گیرد</string>
+    <!-- Wave B item 5 — network-type change rebuild -->
+    <string name="log_network_type_changed">نوع شبکه عوض شد؛ پیکربندی با قوانین همان شبکه دوباره ساخته می‌شود</string>
     <string name="settings_group_auto">خودکار</string>
     <string name="auto_probe_url_title">آدرس تست خودکار</string>
     <string name="auto_probe_url_desc">آدرسی که برای اندازه‌گیری سرورها استفاده می‌شود</string>
@@ -631,6 +638,12 @@
     <string name="routing_rules_paste_failed">متن کلیپ‌بورد قانون معتبر نیست</string>
     <string name="routing_rules_pasted_none">قانون جدیدی اضافه نشد — همه تکراری بودند</string>
     <string name="routing_rule_duplicate">این قانون قبلاً اضافه شده است</string>
+    <!-- Wave B item 5 — routing rule network scope -->
+    <string name="routing_rule_network">شبکه</string>
+    <string name="routing_network_any">هر شبکه‌ای</string>
+    <string name="routing_network_wifi">فقط وای‌فای</string>
+    <string name="routing_network_mobile">فقط اینترنت موبایل</string>
+    <string name="routing_network_ethernet">فقط اترنت (کابلی)</string>
     <string name="routing_rule_invalid">الگوی قانون معتبر نیست</string>
 
     <!-- 3.1.0 — PattNG: per-app proxy -->
