@@ -325,6 +325,7 @@
     <string name="logs_source_app">لاگ برنامه</string>
     <string name="logs_source_core">لاگ هسته</string>
     <string name="logs_source_crash">کرش</string>
+    <string name="logs_source_all">همه</string>
     <string name="logs_crash_empty">هنوز فایل کرشی ثبت نشده است</string>
     <string name="shortcut_connect">اتصال سریع</string>
     <string name="shortcut_disconnect">قطع اتصال</string>
