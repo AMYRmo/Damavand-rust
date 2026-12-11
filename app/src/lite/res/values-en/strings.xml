@@ -474,8 +474,15 @@
     <string name="auto_connections">%1$s conn.</string>
     <string name="auto_notif_remark">Auto · %1$s</string>
     <string name="auto_no_members">No servers to auto-select</string>
+    <!-- Wave B item 6 — Auto-select country exclusion -->
+    <string name="auto_exclude_countries_title">Countries excluded from Auto-select</string>
+    <string name="auto_exclude_countries_hint">Servers in these countries never join the Auto group; servers with no known country always stay.</string>
+    <string name="auto_exclude_countries_empty">No server country is known yet — run a RealPing test to record each server’s exit country.</string>
+    <string name="auto_no_members_after_exclusion">Every server in this group is in a country you excluded</string>
     <string name="log_auto_started">Auto started: %1$d servers</string>
     <string name="log_auto_network_changed">Network changed; Auto re-measures</string>
+    <!-- Wave B item 5 — network-type change rebuild -->
+    <string name="log_network_type_changed">Network type changed; rebuilding the config for this network’s rules</string>
     <string name="settings_group_auto">Auto</string>
     <string name="auto_probe_url_title">Auto probe URL</string>
     <string name="auto_probe_url_desc">URL used to measure servers</string>
@@ -624,6 +631,12 @@
     <string name="routing_rules_paste_failed">Clipboard text is not valid rules</string>
     <string name="routing_rules_pasted_none">No new rules added — all were duplicates</string>
     <string name="routing_rule_duplicate">This rule already exists</string>
+    <!-- Wave B item 5 — routing rule network scope -->
+    <string name="routing_rule_network">Network</string>
+    <string name="routing_network_any">Any network</string>
+    <string name="routing_network_wifi">Wi-Fi only</string>
+    <string name="routing_network_mobile">Mobile data only</string>
+    <string name="routing_network_ethernet">Ethernet only</string>
     <string name="routing_rule_invalid">Rule pattern is not valid</string>
 
     <!-- 3.1.0 — PattNG: per-app proxy -->
