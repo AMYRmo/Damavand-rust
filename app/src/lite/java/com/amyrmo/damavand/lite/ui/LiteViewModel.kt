@@ -562,6 +562,46 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- crash files (1.0.33): the uncaught-exception handler in
+    // LiteApp writes crash-<stamp>.txt to filesDir; the Logs tab's
+    // Crash source shows the newest one so it can be shared after
+    // a crash instead of vanishing with the in-memory log. ----
+    private val _crashLogLines = MutableStateFlow<List<String>>(emptyList())
+    val crashLogLines: StateFlow<List<String>> = _crashLogLines.asStateFlow()
+
+    fun refreshCrashLog() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val lines = try {
+                val files = context.filesDir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+                    ?.sortedByDescending { it.lastModified() }
+                    .orEmpty()
+                if (files.isEmpty()) {
+                    emptyList()
+                } else {
+                    val newest = files.first()
+                    val header = "${newest.name} (newest of ${files.size})"
+                    listOf(header) + newest.readLines().takeLast(300)
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            _crashLogLines.value = lines
+        }
+    }
+
+    fun clearCrashLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                context.filesDir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+                    ?.forEach { runCatching { it.delete() } }
+            } catch (_: Exception) {
+            }
+            _crashLogLines.value = emptyList()
+        }
+    }
+
     // ---- update check (3.2.8): compare with the newest v* release
     // of AMYRmo/DamavandLite — the app's own repo since the 2026-11-16
     // move (the old Damavand repo + lite-v* tags never match again). ----
