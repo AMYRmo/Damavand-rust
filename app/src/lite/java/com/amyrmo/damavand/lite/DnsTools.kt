@@ -3,10 +3,8 @@ package com.amyrmo.damavand.lite
 import android.util.Base64
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.net.Authenticator
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
-import java.net.PasswordAuthentication
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
@@ -218,29 +216,14 @@ object DnsScanner {
         "https://dns.quad9.net/dns-query",
     )
 
-    /**
-     * The SOCKS credentials of the live tunnel's inbound (null = no
-     * auth). Java's SOCKS support reads them through the global
-     * Authenticator — the app installs no other one, so this one
-     * only answers for the loopback proxy and returns null for
-     * everything else. Set by the ViewModel before a scan run.
-     */
-    @Volatile
-    var socksCredentials: Pair<String, String>? = null
+    /** The SOCKS credentials of the live tunnel's inbound (null = no
+     * auth), answered through the shared [LoopbackSocksAuth]. Set by
+     * the ViewModel before a scan run. */
+    var socksCredentials: Pair<String, String>?
+        get() = LoopbackSocksAuth.credentials
+        set(value) { LoopbackSocksAuth.credentials = value }
 
-    private val authenticatorInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    fun ensureAuthenticator() {
-        if (!authenticatorInstalled.compareAndSet(false, true)) return
-        Authenticator.setDefault(object : Authenticator() {
-            override fun getPasswordAuthentication(): PasswordAuthentication? {
-                val creds = socksCredentials ?: return null
-                if (requestingHost != "127.0.0.1" && requestingHost != "localhost") return null
-                if (creds.first.isEmpty()) return null
-                return PasswordAuthentication(creds.first, creds.second.toCharArray())
-            }
-        })
-    }
+    fun ensureAuthenticator() = LoopbackSocksAuth.install()
 
     private fun socksProxy(port: Int): Proxy =
         Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
