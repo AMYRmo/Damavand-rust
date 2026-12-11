@@ -559,6 +559,11 @@
     <string name="subs_preset_finalmask">Fragment / finalmask JSON (fm)</string>
     <string name="subs_preset_ciphers">Cipher suites (cs)</string>
     <string name="subs_preset_ech">ECH config (ech)</string>
+    <!-- Wave B (1.0.31): per-subscription update options -->
+    <string name="subs_update_interval_hint">Update interval for this subscription (hours) — empty = automatic</string>
+    <string name="subs_update_interval_desc">When empty, the interval the panel sends or the global interval applies. 1 to 168 hours.</string>
+    <string name="subs_update_via_proxy">Update through the tunnel</string>
+    <string name="subs_update_via_proxy_desc">Fetch this subscription through the local proxy, only while the VPN is connected; without a tunnel the update fails.</string>
     <string name="subs_imported">Subscription "%1$s" added — %2$d servers</string>
     <string name="subs_imported_single">%1$d server(s) added</string>
     <!-- 1.0.11 (ZedSecure, verbatim) -->
@@ -662,8 +667,28 @@
     <string name="settings_logs_desc">Connection events and errors</string>
     <string name="settings_backup_export">Export backup</string>
     <string name="settings_backup_export_desc">Save servers, chains and settings in one file</string>
+    <!-- Wave B (1.0.31): backup .zip + per-sub update options -->
+    <string name="settings_backup_export_zip">Export backup (ZIP)</string>
+    <string name="settings_backup_export_zip_desc">The same backup, in a ZIP file</string>
     <string name="settings_backup_import">Restore backup</string>
-    <string name="settings_backup_import_desc">Restore from a backup file</string>
+    <string name="settings_backup_import_desc">Restore from a backup file (JSON or ZIP)</string>
+    <!-- Wave B (1.0.31): WebDAV backup/restore -->
+    <string name="settings_group_webdav">WebDAV backup</string>
+    <string name="webdav_url_title">WebDAV server</string>
+    <string name="webdav_url_desc">WebDAV folder or file URL, e.g. https://example.com/dav/backup/</string>
+    <string name="webdav_user_title">WebDAV username</string>
+    <string name="webdav_user_desc">WebDAV server username</string>
+    <string name="webdav_pass_title">WebDAV password</string>
+    <string name="webdav_pass_desc">WebDAV server password</string>
+    <string name="webdav_upload">Upload backup to WebDAV</string>
+    <string name="webdav_upload_desc">Send the current backup to the WebDAV server</string>
+    <string name="webdav_download">Download backup from WebDAV</string>
+    <string name="webdav_download_desc">Fetch the backup from the server and restore it</string>
+    <string name="webdav_list">Files on the server</string>
+    <string name="webdav_list_desc">Show the files in the WebDAV folder</string>
+    <string name="webdav_list_empty">Folder is empty or the server does not list</string>
+    <string name="webdav_upload_ok">Backup saved to WebDAV</string>
+    <string name="webdav_upload_fail">WebDAV upload failed</string>
     <string name="backup_export_ok">Backup saved</string>
     <string name="backup_export_fail">Saving the backup failed</string>
     <string name="backup_import_ok">Backup restored</string>
