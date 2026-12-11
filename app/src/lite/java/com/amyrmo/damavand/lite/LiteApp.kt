@@ -57,6 +57,9 @@ class LiteApp : Application() {
             previous?.uncaughtException(thread, throwable)
         }
         super.onCreate()
+        // 1.0.33 (crash logging): the in-memory log dies with the
+        // process, so persist it — init first, before anything logs.
+        AppLog.init(this)
         // Context only — no native code is touched here (see class doc).
         XrayController.setAppContext(this)
         // 1.0.1.2 (#113): the digit style used to be set only by the
