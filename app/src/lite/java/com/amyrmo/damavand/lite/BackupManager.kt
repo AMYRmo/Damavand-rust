@@ -78,6 +78,10 @@ object BackupManager {
             runCatching { settings.put("mux_xudp_quic", store.muxXudpQuic.first()) }
             runCatching { settings.put("domestic_dns", store.domesticDns.first()) }
             runCatching { settings.put("dns_hosts", store.dnsHosts.first()) }
+            // Wave B (item 13): DNS guard + per-country DNS (stored
+            // as the JSON string the setting itself keeps).
+            runCatching { settings.put("dns_guard", store.dnsGuard.first()) }
+            runCatching { settings.put("country_dns", countryDnsJson(store.countryDnsNow())) }
             runCatching { settings.put("real_ping_concurrency", store.realPingConcurrency.first()) }
             runCatching { settings.put("ip_api_url", store.ipApiUrl.first()) }
             runCatching { settings.put("proxy_only", store.proxyOnly.first()) }
@@ -223,7 +227,7 @@ object BackupManager {
             "dynamic_color", "local_proxy", "use_hev_tun", "root_mode",
             "root_lan_share", "mux", "sniffing", "fragment",
             "ipv6_enabled", "prefer_ipv6", "block_ads",
-            "sub_refresh_actions_pending",
+            "sub_refresh_actions_pending", "dns_guard",
         )
         val strings = setOf(
             "test_url", "dns_servers", "socks_port", "socks_user", "socks_pass",
@@ -237,6 +241,7 @@ object BackupManager {
             "asset_geoip_url", "asset_geosite_url", "asset_psiphon_url",
             "routing_mode", "perapp_mode", "selected_profile_id",
             "last_winner_link", "auto_last_pick", "accent_palette",
+            "country_dns",
         )
         val ints = setOf("sub_update_interval")
         for (key in ints) {
@@ -717,6 +722,11 @@ object BackupManager {
             if (settings.has("mux_xudp_quic")) applySetting { store.setMuxXudpQuic(settings.getBoolean("mux_xudp_quic")) }
             if (settings.has("domestic_dns")) applySetting { store.setDomesticDns(settings.getString("domestic_dns")) }
             if (settings.has("dns_hosts")) applySetting { store.setDnsHosts(settings.getString("dns_hosts")) }
+            // Wave B (item 13): DNS guard + per-country DNS (the
+            // setter re-validates the map, so a tampered backup
+            // cannot smuggle in an unknown country or a bad server).
+            if (settings.has("dns_guard")) applySetting { store.setDnsGuard(settings.getBoolean("dns_guard")) }
+            if (settings.has("country_dns")) applySetting { store.setCountryDns(parseCountryDns(settings.getString("country_dns"))) }
             if (settings.has("real_ping_concurrency")) applySetting { store.setRealPingConcurrency(settings.getString("real_ping_concurrency")) }
             if (settings.has("ip_api_url")) applySetting { store.setIpApiUrl(settings.getString("ip_api_url")) }
             if (settings.has("proxy_only")) applySetting { store.setProxyOnly(settings.getBoolean("proxy_only")) }

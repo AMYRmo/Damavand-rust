@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.AutoSelect
 import com.amyrmo.damavand.lite.BuildConfig
+import com.amyrmo.damavand.lite.COUNTRY_DNS_PRESETS
+import com.amyrmo.damavand.lite.DOH_PRESETS
 import com.amyrmo.damavand.lite.GeoDownloader
 import com.amyrmo.damavand.lite.HotspotShare
 import com.amyrmo.damavand.lite.HOME_DESIGN_DAMAVAND
@@ -72,6 +74,7 @@ import com.amyrmo.damavand.lite.LiteTileService
 import com.amyrmo.damavand.lite.R
 import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.isValidDnsServer
+import com.amyrmo.damavand.lite.ui.ConnState
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
 import com.amyrmo.damavand.lite.ui.theme.AccentPalettes
@@ -188,7 +191,31 @@ fun SettingsScreen(
     val ipv6Enabled by vm.ipv6Enabled.collectAsState(initial = true)
     val preferIpv6 by vm.preferIpv6.collectAsState(initial = false)
     val aetherListenPort by vm.aetherListenPort.collectAsState(initial = "10829")
+    // Wave B (item 13): DNS guard + per-country DNS.
+    val dnsGuard by vm.dnsGuard.collectAsState(initial = false)
+    val countryDns by vm.countryDns.collectAsState(initial = emptyMap())
+    // The per-country row's summary names (read here, at the top
+    // level — stringResource cannot be called inside the
+    // joinToString lambda below, which is not a composable scope).
+    val countryNameIr = stringResource(R.string.country_ir)
+    val countryNameCn = stringResource(R.string.country_cn)
+    val countryNameRu = stringResource(R.string.country_ru)
+    val countryDnsDesc = if (countryDns.isEmpty()) "—" else countryDns.entries.joinToString("، ") { (code, server) ->
+        val name = when (code) {
+            "ir" -> countryNameIr
+            "cn" -> countryNameCn
+            "ru" -> countryNameRu
+            else -> code
+        }
+        "$name: $server"
+    }
+    // Wave B (item 8): MTU finder state + the live connection state.
+    val connection by vm.connection.collectAsState()
+    val mtuFinderState by vm.mtuFinderState.collectAsState()
     var editField by rememberSaveable { mutableStateOf<String?>(null) } // see the dialog below
+    // Wave B (items 8, 13): which Wave B dialog is open, if any.
+    var showCountryDns by rememberSaveable { mutableStateOf(false) }
+    var showMtuFinder by rememberSaveable { mutableStateOf(false) }
     // 3.2.11 (PattNG UserAssetUrlActivity): which asset's URL dialog is open, if any.
     var assetUrlKind by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -419,6 +446,28 @@ fun SettingsScreen(
                 desc = mtu,
                 onClick = { editField = "mtu" }
             )
+            // Wave B (item 8): the MTU finder — binary-searches the
+            // largest MTU that still carries traffic, beside the
+            // manual MTU row. The row shows the live finder state.
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.mtu_finder_title,
+                desc = when (val s = mtuFinderState) {
+                    is LiteViewModel.MtuFinderState.Running -> context.getString(
+                        R.string.mtu_finder_running, s.candidate,
+                        if (s.best > 0) s.best.toString() else "—"
+                    )
+                    is LiteViewModel.MtuFinderState.Done -> context.getString(
+                        R.string.mtu_finder_done, s.best
+                    )
+                    is LiteViewModel.MtuFinderState.Failed -> context.getString(s.reasonRes)
+                    LiteViewModel.MtuFinderState.NoTunnel -> context.getString(
+                        R.string.mtu_finder_no_tunnel
+                    )
+                    LiteViewModel.MtuFinderState.Idle -> context.getString(R.string.mtu_finder_desc)
+                },
+                onClick = { showMtuFinder = true }
+            )
             GroupDivider()
             TextEditRow(
                 titleRes = R.string.iface_addr_title,
@@ -445,12 +494,16 @@ fun SettingsScreen(
 
         // ---- 1b2. «DNS» (1.0.5): all DNS settings in one place —
         // resolver, local DNS, FakeDNS, domestic DNS and hosts.
+        // Wave B (item 13): + DoH preset chips, the DNS guard, the
+        // per-country local DNS row and the DNS tools sub-screen.
         SettingsGroup(labelRes = R.string.settings_group_dns) {
             TextEditRow(
                 titleRes = R.string.dns_title,
                 desc = dnsServers,
                 onClick = { editField = "dns" }
             )
+            GroupDivider()
+            DohPresetChips(current = dnsServers, onSelect = { vm.setDnsServers(it) })
             GroupDivider()
             SwitchRow(
                 titleRes = R.string.local_dns_title,
@@ -469,6 +522,13 @@ fun SettingsScreen(
                 onCheckedChange = { vm.setFakeDns(it) }
             )
             GroupDivider()
+            SwitchRow(
+                titleRes = R.string.dns_guard_title,
+                descRes = R.string.dns_guard_desc,
+                checked = dnsGuard,
+                onCheckedChange = { vm.setDnsGuard(it) }
+            )
+            GroupDivider()
             TextEditRow(
                 titleRes = R.string.domestic_dns_title,
                 desc = domesticDns.ifEmpty { "—" },
@@ -476,9 +536,21 @@ fun SettingsScreen(
             )
             GroupDivider()
             TextEditRow(
+                titleRes = R.string.country_dns_title,
+                desc = countryDnsDesc,
+                onClick = { showCountryDns = true }
+            )
+            GroupDivider()
+            TextEditRow(
                 titleRes = R.string.dns_hosts_title,
                 desc = dnsHosts.ifEmpty { "—" },
                 onClick = { editField = "dns_hosts" }
+            )
+            GroupDivider()
+            NavRow(
+                titleRes = R.string.dns_tools_title,
+                descRes = R.string.dns_tools_desc,
+                onClick = { onNavigate(SubScreen.DNS_TOOLS) }
             )
         }
         Spacer(Modifier.height(24.dp))
@@ -1223,6 +1295,29 @@ fun SettingsScreen(
         )
     }
 
+    // Wave B (item 13): the per-country DNS editor.
+    if (showCountryDns) {
+        CountryDnsDialog(
+            current = countryDns,
+            onDismiss = { showCountryDns = false },
+            onSave = { map ->
+                vm.setCountryDns(map)
+                showCountryDns = false
+            }
+        )
+    }
+
+    // Wave B (item 8): the MTU finder dialog.
+    if (showMtuFinder) {
+        MtuFinderDialog(
+            state = mtuFinderState,
+            connected = connection.state == ConnState.CONNECTED,
+            onStart = { vm.startMtuFinder() },
+            onCancel = { vm.cancelMtuFinder() },
+            onDismiss = { showMtuFinder = false }
+        )
+    }
+
     // Asset-URL dialog (3.2.11, PattNG UserAssetUrlActivity).
     val assetKind = assetUrlKind
     if (assetKind != null) {
@@ -1374,6 +1469,363 @@ private fun TextEditDialog(
                     color = LiteColors.textSecondary,
                     fontFamily = Vazirmatn
                 )
+            }
+        },
+        containerColor = LiteColors.surface,
+        shape = RoundedCornerShape(20.dp)
+    )
+}
+
+/** Wave B (item 13a): one-tap DoH preset chips — tapping one writes
+ * its URL into the `dns_servers` setting. The chip matching the
+ * current value shows in the accent. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DohPresetChips(current: String, onSelect: (String) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.doh_preset_title),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = LiteColors.text,
+            fontFamily = Vazirmatn
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = stringResource(R.string.doh_preset_desc),
+            fontSize = 12.sp,
+            color = LiteColors.textSecondary,
+            fontFamily = Vazirmatn
+        )
+        Spacer(Modifier.height(10.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DOH_PRESETS.forEach { preset ->
+                val active = current.trim() == preset.url
+                Box(
+                    modifier = Modifier
+                        .background(
+                            if (active) LiteColors.accent else LiteColors.surface2,
+                            RoundedCornerShape(999.dp)
+                        )
+                        .border(
+                            1.dp,
+                            if (active) LiteColors.accent else LiteColors.hairline,
+                            RoundedCornerShape(999.dp)
+                        )
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onSelect(preset.url) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = preset.name,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (active) LiteColors.onAccent else LiteColors.text,
+                        fontFamily = Vazirmatn
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Wave B (item 13b): the per-country local DNS editor — one DNS
+ * server per country (blank = remove). The suggested value is that
+ * country's well-known public resolver, shown as the hint. */
+@Composable
+private fun CountryDnsDialog(
+    current: Map<String, String>,
+    onDismiss: () -> Unit,
+    onSave: (Map<String, String>) -> Unit
+) {
+    var ir by rememberSaveable { mutableStateOf(current["ir"] ?: "") }
+    var cn by rememberSaveable { mutableStateOf(current["cn"] ?: "") }
+    var ru by rememberSaveable { mutableStateOf(current["ru"] ?: "") }
+    val invalid = listOf(ir, cn, ru)
+        .firstOrNull { it.isNotBlank() && !isValidDnsServer(it.trim()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.country_dns_title),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = stringResource(R.string.country_dns_dialog_hint),
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn
+                )
+                Spacer(Modifier.height(12.dp))
+                CountryDnsField(
+                    labelRes = R.string.country_ir,
+                    value = ir,
+                    hint = COUNTRY_DNS_PRESETS["ir"]?.suggestedDns ?: "",
+                    onValueChange = { ir = it }
+                )
+                Spacer(Modifier.height(12.dp))
+                CountryDnsField(
+                    labelRes = R.string.country_cn,
+                    value = cn,
+                    hint = COUNTRY_DNS_PRESETS["cn"]?.suggestedDns ?: "",
+                    onValueChange = { cn = it }
+                )
+                Spacer(Modifier.height(12.dp))
+                CountryDnsField(
+                    labelRes = R.string.country_ru,
+                    value = ru,
+                    hint = COUNTRY_DNS_PRESETS["ru"]?.suggestedDns ?: "",
+                    onValueChange = { ru = it }
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.country_dns_needs_geo),
+                    fontSize = 12.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn
+                )
+                if (invalid != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "سرور DNS معتبر نیست: $invalid",
+                        fontSize = 12.sp,
+                        color = LiteColors.error,
+                        fontFamily = Vazirmatn
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(buildMap {
+                        if (ir.isNotBlank()) put("ir", ir.trim())
+                        if (cn.isNotBlank()) put("cn", cn.trim())
+                        if (ru.isNotBlank()) put("ru", ru.trim())
+                    })
+                },
+                enabled = invalid == null
+            ) {
+                Text(
+                    text = stringResource(R.string.server_edit_save),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.sub_import_cancel),
+                    fontSize = 14.sp,
+                    color = LiteColors.textSecondary,
+                    fontFamily = Vazirmatn
+                )
+            }
+        },
+        containerColor = LiteColors.surface,
+        shape = RoundedCornerShape(20.dp)
+    )
+}
+
+@Composable
+private fun CountryDnsField(
+    labelRes: Int,
+    value: String,
+    hint: String,
+    onValueChange: (String) -> Unit
+) {
+    Column {
+        Text(
+            text = stringResource(labelRes),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = LiteColors.text,
+            fontFamily = Vazirmatn
+        )
+        Spacer(Modifier.height(4.dp))
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = {
+                Text(
+                    text = hint,
+                    fontFamily = Vazirmatn,
+                    style = TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr)
+                )
+            },
+            singleLine = true,
+            textStyle = TextStyle(
+                fontFamily = Vazirmatn,
+                fontSize = 14.sp,
+                color = LiteColors.text,
+                textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+            ),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = LiteColors.hairlineStrong,
+                unfocusedBorderColor = LiteColors.hairline,
+                cursorColor = LiteColors.accent,
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent
+            ),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/** Wave B (item 8): the MTU finder dialog — progress while it runs,
+ * the result when it finishes. Start is disabled without a live
+ * tunnel; Cancel is offered while it runs (the previous MTU is
+ * restored on cancel). */
+@Composable
+private fun MtuFinderDialog(
+    state: LiteViewModel.MtuFinderState,
+    connected: Boolean,
+    onStart: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.mtu_finder_title),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn
+            )
+        },
+        text = {
+            Column {
+                when (val s = state) {
+                    is LiteViewModel.MtuFinderState.Running -> {
+                        Text(
+                            text = stringResource(
+                                R.string.mtu_finder_running, s.candidate,
+                                if (s.best > 0) s.best.toString() else "—"
+                            ),
+                            fontSize = 13.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "${s.tested} / ${s.total}",
+                            fontSize = 12.sp,
+                            color = LiteColors.textSecondary,
+                            fontFamily = Vazirmatn,
+                            style = TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr)
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            color = LiteColors.accent,
+                            strokeWidth = 2.dp
+                        )
+                    }
+                    is LiteViewModel.MtuFinderState.Done -> {
+                        Text(
+                            text = stringResource(R.string.mtu_finder_done, s.best),
+                            fontSize = 13.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                    is LiteViewModel.MtuFinderState.Failed -> {
+                        Text(
+                            text = stringResource(s.reasonRes),
+                            fontSize = 13.sp,
+                            color = LiteColors.error,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                    LiteViewModel.MtuFinderState.NoTunnel -> {
+                        Text(
+                            text = stringResource(R.string.mtu_finder_no_tunnel),
+                            fontSize = 13.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                    LiteViewModel.MtuFinderState.Idle -> {
+                        Text(
+                            text = stringResource(R.string.mtu_finder_desc),
+                            fontSize = 13.sp,
+                            color = LiteColors.text,
+                            fontFamily = Vazirmatn
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.mtu_finder_note),
+                            fontSize = 12.sp,
+                            color = LiteColors.textSecondary,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (state) {
+                is LiteViewModel.MtuFinderState.Running -> {
+                    TextButton(onClick = onCancel) {
+                        Text(
+                            text = stringResource(R.string.mtu_finder_cancel),
+                            fontSize = 14.sp,
+                            color = LiteColors.accent,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                }
+                is LiteViewModel.MtuFinderState.Done,
+                is LiteViewModel.MtuFinderState.Failed,
+                LiteViewModel.MtuFinderState.NoTunnel -> {
+                    TextButton(onClick = onDismiss) {
+                        Text(
+                            text = stringResource(R.string.mtu_finder_close),
+                            fontSize = 14.sp,
+                            color = LiteColors.accent,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                }
+                LiteViewModel.MtuFinderState.Idle -> {
+                    TextButton(onClick = onStart, enabled = connected) {
+                        Text(
+                            text = stringResource(R.string.mtu_finder_start),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (connected) LiteColors.text else LiteColors.textMuted,
+                            fontFamily = Vazirmatn
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (state !is LiteViewModel.MtuFinderState.Running) {
+                TextButton(onClick = onDismiss) {
+                    Text(
+                        text = stringResource(R.string.sub_import_cancel),
+                        fontSize = 14.sp,
+                        color = LiteColors.textSecondary,
+                        fontFamily = Vazirmatn
+                    )
+                }
             }
         },
         containerColor = LiteColors.surface,

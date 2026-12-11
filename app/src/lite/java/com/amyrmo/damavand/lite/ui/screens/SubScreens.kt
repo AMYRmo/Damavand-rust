@@ -18,7 +18,7 @@ import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 
 /** Sub-screens reached from Settings (3.1.0, PattNG). */
-enum class SubScreen { SUBSCRIPTIONS, ROUTING, PER_APP, LOGS, QR_SCAN }
+enum class SubScreen { SUBSCRIPTIONS, ROUTING, PER_APP, LOGS, QR_SCAN, DNS_TOOLS }
 
 /**
  * A sub-screen's top row: a back circle (RTL: pointing right) and

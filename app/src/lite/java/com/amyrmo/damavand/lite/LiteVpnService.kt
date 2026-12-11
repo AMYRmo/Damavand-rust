@@ -87,6 +87,18 @@ class LiteVpnService : VpnService() {
         @Volatile
         var tunnelConnected = false
 
+        /**
+         * Wave B (item 7): the SOCKS port the live tunnel actually
+         * listens on. With a dynamic port this is the random
+         * per-session port, not the setting — the DNS scanner reads
+         * it to reach the tunnel. 0 = no tunnel has published a
+         * port yet (or the tunnel is down). Synced where
+         * activeSocksPort is set, cleared in broadcastStatus when
+         * the tunnel is not running.
+         */
+        @Volatile
+        var liveSocksPort = 0
+
         // 3.2.26 (Oblivion GeoService._providers/_ispProviders): the
         // location chain — Cloudflare trace first, then ipwho.is,
         // ipinfo.io, ipapi.co, ip-api.com. One endpoint is not
@@ -687,6 +699,10 @@ class LiteVpnService : VpnService() {
         // the in-process truth for Tasker/the tile.
         tunnelRunning = running
         tunnelConnected = running && connected
+        // Wave B (item 7): the live SOCKS port is only meaningful
+        // while the tunnel runs — clear it on the way down so a
+        // scanner after a disconnect cannot probe a dead port.
+        if (!running) liveSocksPort = 0
         val state = when {
             !running -> STATE_DISCONNECTED
             connected -> STATE_CONNECTED
@@ -972,6 +988,9 @@ class LiteVpnService : VpnService() {
             true
         }
         activeSocksPort = if (dynamicPort) (20000..39900).random() else settings0.socksPort
+        // Wave B (item 7): publish the port the live tunnel really
+        // listens on, for the DNS scanner (dynamic port = random).
+        liveSocksPort = activeSocksPort
         activeTestPort = (activeSocksPort + 100).coerceAtMost(65535)
         proxyOnlyMode = proxyOnly
         // 3.2.10 (PattNG root mode): root wins over proxy-only — both
@@ -1635,6 +1654,15 @@ class LiteVpnService : VpnService() {
         } catch (_: Exception) {
             true
         }
+        // Wave B (item 13, DNS guard): when the guard is on, the
+        // interface DNS is forced to the configured resolvers even
+        // when Local DNS is off — the system DNS is never the
+        // fallback while the VPN is on.
+        val dnsGuard = try {
+            kotlinx.coroutines.runBlocking { SettingsStore(applicationContext).dnsGuardNow() }
+        } catch (_: Exception) {
+            false
+        }
         // Proxy-only mode (3.2.0): no tun at all — Xray + SOCKS only,
         // like RakhshApp. The tun + hev bridge are skipped entirely.
         // Root mode (3.2.10): no tun either — iptables + a root-run hev
@@ -1661,12 +1689,14 @@ class LiteVpnService : VpnService() {
                     addAddress("fc00::10:10:14:1", 126)
                     addRoute("::", 0)
                 }
-                // Local DNS off: the tun uses the system DNS.
+                // Local DNS off: the tun uses the system DNS — unless
+                // the DNS guard is on, which forces the configured
+                // resolvers as the interface DNS (see above).
                 // 1.0.1.18 (M4): the DNS setting is free text — a DoH
                 // URL or hostname makes addDnsServer throw and aborts
                 // the whole establish. Skip invalid entries instead of
                 // failing every connect.
-                if (localDns) dnsServers.filter { withIpv6 || !it.contains(":") }.forEach { server ->
+                if (localDns || dnsGuard) dnsServers.filter { withIpv6 || !it.contains(":") }.forEach { server ->
                     runCatching { addDnsServer(server) }.onFailure {
                         AppLog.e("LiteVpnService", "ignoring invalid DNS server: $server")
                     }

@@ -74,6 +74,12 @@ object XrayConfig {
         val muxXudpQuic: Boolean = false,
         val domesticDns: String = "",
         val dnsHosts: Map<String, String> = emptyMap(),
+        // Wave B (item 13): per-country local DNS (country code →
+        // DNS server; emitted as a per-domain server object, not
+        // appended to the general list) and the DNS guard (when on,
+        // the domestic DNS is never a general fallback).
+        val countryDns: Map<String, String> = emptyMap(),
+        val dnsGuard: Boolean = false,
         val mtu: Int = 1500,
         val ifaceAddr: String = "10.8.0.2",
         // 3.2.11 (PattNG full parity): IPv6 on by default — gates the
@@ -2636,8 +2642,51 @@ object XrayConfig {
                         })
                     }
                     settings.dnsServers.forEach { add(JsonPrimitive(it)) }
-                    settings.domesticDns.takeIf { it.isNotEmpty() }?.let {
-                        add(JsonPrimitive(it))
+                    // Wave B (item 13, DNS guard): the domestic DNS
+                    // used to be a general fallback for EVERY query —
+                    // under the guard it answers only its own
+                    // country's domains (via its per-country mapping,
+                    // below), never as a fallback for all queries.
+                    if (!settings.dnsGuard) {
+                        settings.domesticDns.takeIf { it.isNotEmpty() }?.let {
+                            add(JsonPrimitive(it))
+                        }
+                    }
+                    // Wave B (item 13, per-country local DNS): one
+                    // server OBJECT per mapped country — Xray sends
+                    // that country's domains (and only those) to it.
+                    // The core accepts address + domains +
+                    // expectedIPs on dns.servers objects (DMcore
+                    // surface DNS_SERVER, verified 2026-12-11).
+                    // Geo-gated like every other geo reference:
+                    // without the geo files the core refuses to
+                    // start on an unknown list (issue #81). The geo
+                    // keys are deliberately NOT added to seenGeoRefs
+                    // — that set dedupes ROUTING rules, and a DNS
+                    // reference must never eat the bypass_ir routing
+                    // rule; the lists (category-ir / cn /
+                    // category-ru) are small, far below the 250,000
+                    // domain cap even counted twice. The core caps
+                    // dns.servers at eight — the configured list is
+                    // capped at two, so the total stays under it.
+                    if (geoAvailable) {
+                        var slots = 8 - settings.dnsServers.size -
+                            (if (!settings.dnsGuard && settings.domesticDns.isNotEmpty()) 1 else 0)
+                        settings.countryDns.forEach { (code, server) ->
+                            if (slots <= 0) return@forEach
+                            val preset = COUNTRY_DNS_PRESETS[code] ?: return@forEach
+                            if (!isValidDnsServer(server)) return@forEach
+                            add(buildJsonObject {
+                                put("address", server)
+                                putJsonArray("domains") {
+                                    add(JsonPrimitive("geosite:${preset.geosite}"))
+                                }
+                                putJsonArray("expectedIPs") {
+                                    add(JsonPrimitive("geoip:${preset.geoip}"))
+                                }
+                            })
+                            slots--
+                        }
                     }
                 }
                 if (settings.dnsHosts.isNotEmpty()) {
