@@ -44,13 +44,15 @@ object WebDavBackup {
 
     /** The file URL a [Config] resolves to: a folder URL gets the
      * default file name; a URL already naming a file is used as-is.
-     * Returns null for a blank or non-http(s) URL. */
+     * Only credential-safe HTTPS URLs without userinfo are accepted. */
     fun fileUrl(config: Config): String? {
         val raw = config.url.trim()
         if (raw.isEmpty()) return null
-        val parsed = runCatching { URL(raw) }.getOrNull() ?: return null
-        if (parsed.protocol != "http" && parsed.protocol != "https") return null
-        val path = parsed.path
+        val parsed = runCatching { java.net.URI(raw) }.getOrNull() ?: return null
+        if (parsed.scheme?.equals("https", ignoreCase = true) != true || parsed.host.isNullOrBlank()) return null
+        if (parsed.rawUserInfo != null || parsed.rawQuery != null || parsed.rawFragment != null) return null
+        val url = runCatching { URL(raw) }.getOrNull() ?: return null
+        val path = url.path
         if (path.endsWith(".json", ignoreCase = true) || path.endsWith(".zip", ignoreCase = true)) return raw
         return raw.trimEnd('/') + "/" + DEFAULT_FILE_NAME
     }
@@ -70,7 +72,9 @@ object WebDavBackup {
             setMethod(conn, method)
             conn.connectTimeout = CONNECT_TIMEOUT_MS
             conn.readTimeout = READ_TIMEOUT_MS
-            conn.instanceFollowRedirects = true
+            // Never forward Basic credentials to a redirect target.
+            // The user can configure the final HTTPS URL directly.
+            conn.instanceFollowRedirects = false
             if (config.user.isNotEmpty()) {
                 val creds = "${config.user}:${config.pass}"
                 val encoded = Base64.encodeToString(

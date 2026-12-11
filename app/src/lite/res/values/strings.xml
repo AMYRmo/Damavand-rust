@@ -698,7 +698,7 @@
     <!-- Wave B (1.0.31): WebDAV backup/restore -->
     <string name="settings_group_webdav">پشتیبان‌گیری WebDAV</string>
     <string name="webdav_url_title">سرور WebDAV</string>
-    <string name="webdav_url_desc">نشانی پوشه یا فایل WebDAV، مثل https://example.com/dav/backup/</string>
+    <string name="webdav_url_desc">فقط نشانی HTTPS پوشه یا فایل WebDAV، مثل https://example.com/dav/backup/</string>
     <string name="webdav_user_title">نام کاربری WebDAV</string>
     <string name="webdav_user_desc">نام کاربری سرور WebDAV</string>
     <string name="webdav_pass_title">گذرواژه WebDAV</string>

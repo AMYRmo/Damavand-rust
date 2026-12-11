@@ -699,7 +699,7 @@
     <!-- Wave B (1.0.31): WebDAV backup/restore -->
     <string name="settings_group_webdav">WebDAV backup</string>
     <string name="webdav_url_title">WebDAV server</string>
-    <string name="webdav_url_desc">WebDAV folder or file URL, e.g. https://example.com/dav/backup/</string>
+    <string name="webdav_url_desc">HTTPS WebDAV folder or file URL only, e.g. https://example.com/dav/backup/</string>
     <string name="webdav_user_title">WebDAV username</string>
     <string name="webdav_user_desc">WebDAV server username</string>
     <string name="webdav_pass_title">WebDAV password</string>
