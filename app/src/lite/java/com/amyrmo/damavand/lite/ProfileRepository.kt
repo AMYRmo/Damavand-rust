@@ -241,6 +241,24 @@ class ProfileRepository(private val context: Context) {
     }
 
     /**
+     * Wave B item 6 — batched country-code save, same shape as
+     * [updatePings]: ONE load, apply every measured exit country,
+     * ONE save. Only well-formed uppercase 2-letter codes land; a
+     * blank or malformed value never clears a known country.
+     */
+    fun updateProfileCountries(countries: Map<String, String>) {
+        if (countries.isEmpty()) return
+        synchronized(fileLock) {
+            val profiles = loadProfiles().map {
+                val code = countries[it.id]?.trim()?.uppercase()
+                    ?.takeIf { c -> c.length == 2 && c.all { ch -> ch.isLetter() } }
+                if (code != null && code != it.countryCode) it.copy(countryCode = code) else it
+            }
+            saveProfiles(profiles)
+        }
+    }
+
+    /**
      * Delete one profile for good: it leaves the list, its link goes on
      * the deleted-links blocklist (so a subscription refresh does NOT
      * resurrect it), and every chain loses it as a member.
