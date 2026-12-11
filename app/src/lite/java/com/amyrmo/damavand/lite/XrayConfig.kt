@@ -141,6 +141,14 @@ object XrayConfig {
         // 1.0.8 (PattNG WireguardFmt): remote DNS — bare IP literals,
         // comma-separated, no default (absent = the core default).
         val wgRemoteDns: String = "",
+        // 1.0.31 (AmneziaWG, DMcore 0.11.3): the AmneziaWG 3.1
+        // framing of a WireGuard profile, as the canonical `awg`
+        // JSON object text (keys Jc/Jmin/Jmax/S1–S4/H1–H4; numbers,
+        // or "lo-hi" range strings for H1–H4). Empty = plain
+        // WireGuard. Parsed from the link (individual jc/jmin/…/
+        // h1–h4 query params or one `awg` JSON-object param) and
+        // emitted verbatim as settings.awg — see [Awg].
+        val wgAwg: String = "",
         val hyInsecure: String = "",
         // 1.0.2 (PattNG Hysteria2Fmt): the salamander obfs password
         // (obfs-password query param). Without it the obfs layer of
@@ -858,6 +866,10 @@ object XrayConfig {
                 wgAddress = q["address"] ?: "",
                 wgMtu = q["mtu"] ?: "",
                 wgReserved = q["reserved"] ?: "",
+                // 1.0.31 (AmneziaWG): individual jc/jmin/…/h1–h4
+                // params or one `awg` JSON-object param — wg links
+                // only (see [Awg.fromQuery]).
+                wgAwg = if (proto == "wg") Awg.fromQuery(q) else "",
                 hyInsecure = q["insecure"] ?: "",
                 // 1.0.2: salamander obfs password (obfs-password).
                 obfsPassword = q["obfs-password"] ?: "",
@@ -1837,6 +1849,20 @@ object XrayConfig {
                     wgRemoteDnsServers(p, settings).takeIf { it.isNotEmpty() }?.let { dns ->
                         putJsonArray("remoteDNS") { dns.forEach { add(JsonPrimitive(it)) } }
                     }
+                    // 1.0.31 (AmneziaWG, DMcore 0.11.3): framing the
+                    // core applies on top of WireGuard — only when
+                    // configured and active. An invalid imported
+                    // value is dropped (with a log line) so the
+                    // profile still builds as plain WireGuard, like
+                    // `reserved` above. The core defaults the MTU
+                    // to 1280 for an active awg config with no mtu.
+                    if (p.wgAwg.isNotEmpty()) {
+                        if (Awg.isValid(p.wgAwg)) {
+                            Awg.jsonObject(p.wgAwg)?.let { put("awg", it) }
+                        } else {
+                            AppLog.w("XrayConfig", "WireGuard awg invalid, dropping: ${p.wgAwg}")
+                        }
+                    }
                 }
                 // 1.0.8 (PattNG): a profile finalMask rides WireGuard
                 // too — but only its udp masks; the checker rejects
@@ -2057,6 +2083,293 @@ object XrayConfig {
         // Rust: the checker only accepts 1280..1420 (the emitter
         // clamps); the Go core takes any positive MTU.
         return if (RUST_CORE) mtu in 1280..1420 else mtu > 0
+    }
+
+    internal fun isValidWgAwg(value: String): Boolean = Awg.isValid(value)
+
+    /**
+     * AmneziaWG 3.1 framing (1.0.31, DMcore 0.11.3) — the `awg`
+     * object the core parses from a WireGuard outbound's settings
+     * (DMcore parser.rs `parse_wireguard_awg`, model.rs
+     * `WireguardAmneziaSettings::validate`):
+     * - Jc: junk packets before every handshake initiation, 0..=32.
+     * - Jmin/Jmax: junk packet size range in bytes, Jmin <= Jmax,
+     *   Jmax <= 1280; Jc > 0 needs Jmax > 0.
+     * - S1–S4: random-byte prefixes on initiation / response /
+     *   cookie-reply / transport packets, 0..=1280.
+     * - H1–H4: magic headers replacing the 4-byte type field — a
+     *   single u32 or a "lo-hi" range; (0,0) or exactly the standard
+     *   type value (1–4) means disabled. Active ranges must be
+     *   pairwise disjoint and must not contain another type's
+     *   standard value.
+     * The core hard-errors on a non-blank HeaderProtectionKey and
+     * warns+ignores I1–I5, content padding, custom timings, random
+     * trailers and DisableCookies — this app never emits any of
+     * those. On the link the values ride as individual `jc` /
+     * `jmin` / … / `h1`–`h4` query params (either casing) or one
+     * `awg` JSON-object param; they are stored as the canonical
+     * JSON object text, with only non-zero keys. The editor writes
+     * the individual params; the emitter writes the object.
+     */
+    internal object Awg {
+        /** Editor field keys (ManualConfigDialog / WgEditor). */
+        val FIELD_KEYS = listOf(
+            "awgJc", "awgJmin", "awgJmax",
+            "awgS1", "awgS2", "awgS3", "awgS4",
+            "awgH1", "awgH2", "awgH3", "awgH4",
+        )
+
+        /** Canonical JSON keys, in the core's order. */
+        private val JSON_KEYS = listOf(
+            "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+            "H1", "H2", "H3", "H4",
+        )
+
+        /** Parsed awg values; H ranges are (lo, hi), single = (v, v). */
+        private data class Values(
+            val jc: Long = 0,
+            val jmin: Long = 0,
+            val jmax: Long = 0,
+            val s1: Long = 0,
+            val s2: Long = 0,
+            val s3: Long = 0,
+            val s4: Long = 0,
+            val h1: Pair<Long, Long> = 0L to 0L,
+            val h2: Pair<Long, Long> = 0L to 0L,
+            val h3: Pair<Long, Long> = 0L to 0L,
+            val h4: Pair<Long, Long> = 0L to 0L,
+        )
+
+        /** A plain non-negative integer within [max], else null. */
+        private fun parseCount(text: String?, max: Long): Long? {
+            val t = text?.trim() ?: return null
+            if (t.isEmpty()) return null
+            return t.toLongOrNull()?.takeIf { it in 0..max }
+        }
+
+        /** A magic header: a single u32 or a "lo-hi" range, else null. */
+        private fun parseHeader(text: String?): Pair<Long, Long>? {
+            val t = text?.trim() ?: return null
+            if (t.isEmpty()) return null
+            val (lo, hi) = if ('-' in t) {
+                val parts = t.split('-', limit = 2)
+                if (parts.size != 2) return null
+                val a = parts[0].trim().toLongOrNull() ?: return null
+                val b = parts[1].trim().toLongOrNull() ?: return null
+                a to b
+            } else {
+                val v = t.toLongOrNull() ?: return null
+                v to v
+            }
+            if (lo !in 0..4294967295L || hi !in 0..4294967295L || lo > hi) return null
+            return lo to hi
+        }
+
+        private fun isHeaderDisabled(h: Pair<Long, Long>, standard: Long): Boolean =
+            (h.first == 0L && h.second == 0L) || (h.first == standard && h.second == standard)
+
+        /** Canonical JSON text for raw key → text values: bad values
+         * are dropped (import leniency — one bad param must not kill
+         * the link), only non-zero keys are kept. */
+        private fun canonical(raw: Map<String, String>): String {
+            val counts = mutableMapOf<String, Long>()
+            for (key in listOf("Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4")) {
+                val max = if (key == "Jc") 255L else 65535L
+                parseCount(raw[key], max)?.takeIf { it > 0L }?.let { counts[key] = it }
+            }
+            val headers = mutableMapOf<String, Pair<Long, Long>>()
+            for (key in listOf("H1", "H2", "H3", "H4")) {
+                parseHeader(raw[key])?.takeIf { it.first != 0L || it.second != 0L }
+                    ?.let { headers[key] = it }
+            }
+            if (counts.isEmpty() && headers.isEmpty()) return ""
+            return buildJsonObject {
+                for (key in JSON_KEYS) {
+                    counts[key]?.let { put(key, it) }
+                    headers[key]?.let { (lo, hi) ->
+                        if (lo == hi) put(key, lo) else put(key, "$lo-$hi")
+                    }
+                }
+            }.toString()
+        }
+
+        /** Link query → canonical JSON text. The `awg` JSON-object
+         * param is the base; individual jc/jmin/…/h1–h4 params
+         * override it per key. Unknown keys are ignored (the core
+         * rejects unknown `awg` fields). */
+        fun fromQuery(q: Map<String, String>): String {
+            val raw = mutableMapOf<String, String>()
+            q["awg"]?.let { text ->
+                (runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject)
+                    ?.forEach { (k, v) ->
+                        if (k in JSON_KEYS && v is JsonPrimitive) raw[k] = v.content
+                    }
+            }
+            for (key in JSON_KEYS) {
+                val v = q[key] ?: q[key.lowercase(Locale.ROOT)] ?: continue
+                if (v.isNotBlank()) raw[key] = v.trim()
+            }
+            return canonical(raw)
+        }
+
+        /** Editor fields → canonical JSON text. Unlike [fromQuery]
+         * this PRESERVES unparseable values as strings, so
+         * [isValid] rejects them at save instead of the editor
+         * silently dropping what the user typed. */
+        fun fromFields(get: (String) -> String): String {
+            val raw = mutableMapOf<String, String>()
+            for ((field, key) in FIELD_KEYS.zip(JSON_KEYS)) {
+                val v = get(field).trim()
+                if (v.isNotEmpty()) raw[key] = v
+            }
+            if (raw.isEmpty()) return ""
+            return buildJsonObject {
+                for ((key, text) in raw) {
+                    val n = text.toLongOrNull()
+                    if (n != null) put(key, n) else put(key, text)
+                }
+            }.toString()
+        }
+
+        /** Canonical JSON text → editor field values. */
+        fun toFields(json: String): Map<String, String> {
+            if (json.isBlank()) return emptyMap()
+            val obj = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject
+                ?: return emptyMap()
+            val out = mutableMapOf<String, String>()
+            for ((field, key) in FIELD_KEYS.zip(JSON_KEYS)) {
+                val el = obj[key] as? JsonPrimitive ?: continue
+                if (!el.isString && el.content.toLongOrNull() == null) continue
+                val text = el.content
+                if (text.isNotEmpty() && text != "0") out[field] = text
+            }
+            return out
+        }
+
+        /** Strict parse of canonical JSON text: null when it is not
+         * an object or any known key is unparseable/out of range. */
+        private fun fromJson(json: String): Values? {
+            val obj = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject
+                ?: return null
+            var jc = 0L
+            var jmin = 0L
+            var jmax = 0L
+            var s1 = 0L
+            var s2 = 0L
+            var s3 = 0L
+            var s4 = 0L
+            var h1 = 0L to 0L
+            var h2 = 0L to 0L
+            var h3 = 0L to 0L
+            var h4 = 0L to 0L
+            for ((key, el) in obj) {
+                if (key !in JSON_KEYS) continue
+                val prim = el as? JsonPrimitive ?: return null
+                val text = prim.content
+                if (key.startsWith("H")) {
+                    val h = parseHeader(text) ?: return null
+                    when (key) {
+                        "H1" -> h1 = h
+                        "H2" -> h2 = h
+                        "H3" -> h3 = h
+                        else -> h4 = h
+                    }
+                } else {
+                    val max = if (key == "Jc") 255L else 65535L
+                    val n = parseCount(text, max) ?: return null
+                    when (key) {
+                        "Jc" -> jc = n
+                        "Jmin" -> jmin = n
+                        "Jmax" -> jmax = n
+                        "S1" -> s1 = n
+                        "S2" -> s2 = n
+                        "S3" -> s3 = n
+                        else -> s4 = n
+                    }
+                }
+            }
+            return Values(jc, jmin, jmax, s1, s2, s3, s4, h1, h2, h3, h4)
+        }
+
+        /** The core's `WireguardAmneziaSettings::validate`, mirrored:
+         * the first problem, or null when the values are fine. */
+        private fun validate(v: Values): String? {
+            if (v.jc > 32) return "Jc must be 0..=32"
+            if (v.jmin > v.jmax) return "Jmin must not exceed Jmax"
+            if (v.jmax > 1280) return "Jmax must be 0..=1280"
+            if (v.jc > 0 && v.jmax == 0L) return "Jc needs Jmax > 0"
+            for ((field, size) in listOf("S1" to v.s1, "S2" to v.s2, "S3" to v.s3, "S4" to v.s4)) {
+                if (size > 1280) return "$field must be 0..=1280"
+            }
+            val headers = listOf(
+                Triple("H1", v.h1, 1L),
+                Triple("H2", v.h2, 2L),
+                Triple("H3", v.h3, 3L),
+                Triple("H4", v.h4, 4L),
+            )
+            for ((field, header, standard) in headers) {
+                if (header.first > header.second) return "$field range start must not exceed end"
+                if (isHeaderDisabled(header, standard)) continue
+                for (other in listOf(1L, 2L, 3L, 4L)) {
+                    if (other != standard && other in header.first..header.second) {
+                        return "$field range must not contain the standard type value $other"
+                    }
+                }
+            }
+            for (i in headers.indices) {
+                val (fieldA, headerA, standardA) = headers[i]
+                if (isHeaderDisabled(headerA, standardA)) continue
+                for (j in i + 1 until headers.size) {
+                    val (fieldB, headerB, standardB) = headers[j]
+                    if (isHeaderDisabled(headerB, standardB)) continue
+                    if (headerA.first <= headerB.second && headerB.first <= headerA.second) {
+                        return "$fieldA range overlaps $fieldB; magic-header ranges must not overlap"
+                    }
+                }
+            }
+            return null
+        }
+
+        /** True when the stored text is empty or a valid awg object. */
+        fun isValid(json: String): Boolean {
+            if (json.isBlank()) return true
+            val v = fromJson(json) ?: return false
+            return validate(v) == null
+        }
+
+        /** The core's `is_active`: any framing actually configured. */
+        fun isActive(json: String): Boolean {
+            val v = fromJson(json) ?: return false
+            return (v.jc > 0 && v.jmax > 0) || v.s1 > 0 || v.s2 > 0 || v.s3 > 0 || v.s4 > 0 ||
+                !isHeaderDisabled(v.h1, 1L) || !isHeaderDisabled(v.h2, 2L) ||
+                !isHeaderDisabled(v.h3, 3L) || !isHeaderDisabled(v.h4, 4L)
+        }
+
+        /** The `settings.awg` object for the emitter, or null when
+         * empty, invalid, or inactive (plain WireGuard). */
+        fun jsonObject(json: String): JsonObject? {
+            if (json.isBlank()) return null
+            val v = fromJson(json) ?: return null
+            if (!isActive(json)) return null
+            return buildJsonObject {
+                if (v.jc > 0) put("Jc", v.jc)
+                if (v.jmin > 0) put("Jmin", v.jmin)
+                if (v.jmax > 0) put("Jmax", v.jmax)
+                if (v.s1 > 0) put("S1", v.s1)
+                if (v.s2 > 0) put("S2", v.s2)
+                if (v.s3 > 0) put("S3", v.s3)
+                if (v.s4 > 0) put("S4", v.s4)
+                for ((key, h, _) in listOf(
+                    Triple("H1", v.h1, 1L),
+                    Triple("H2", v.h2, 2L),
+                    Triple("H3", v.h3, 3L),
+                    Triple("H4", v.h4, 4L),
+                )) {
+                    if (h.first == 0L && h.second == 0L) continue
+                    if (h.first == h.second) put(key, h.first) else put(key, "${h.first}-${h.second}")
+                }
+            }
+        }
     }
 
     internal fun isValidMasqueHeaders(value: String): Boolean {
