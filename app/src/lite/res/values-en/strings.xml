@@ -948,4 +948,42 @@
     <string name="add_clipboard_not_link">The clipboard text is not a config link</string>
     <string name="perapp_bulk_filtered">Applies only to the visible apps</string>
     <string name="logs_empty_filter">No lines match this filter</string>
+
+    <!-- Wave B (items 7, 8, 13) — DNS tools, MTU finder, DNS guard -->
+    <string name="dns_tools_title">DNS tools</string>
+    <string name="dns_tools_desc">Test DNS servers and scan resolvers through the tunnel</string>
+    <string name="dns_tools_hint">Every test runs through the live tunnel — the answer comes from the tunnel exit, not from the phone network.</string>
+    <string name="dns_scan_configured_title">Configured servers</string>
+    <string name="dns_scan_configured_desc">Test each configured DNS server (DoH, DoT or plain)</string>
+    <string name="dns_scan_builtin_title">Scan well-known resolvers</string>
+    <string name="dns_scan_builtin_desc">Which public resolvers answer through the tunnel</string>
+    <string name="dns_scan_run">Start test</string>
+    <string name="dns_scan_cancel">Cancel</string>
+    <string name="dns_scan_no_tunnel">No live tunnel — connect first</string>
+    <string name="dns_scan_use">Use</string>
+    <string name="dns_scan_applied">DNS server applied</string>
+    <string name="dns_scan_empty">No test run yet</string>
+    <string name="dns_scan_via_tunnel">tunnel</string>
+    <string name="dns_scan_direct">direct</string>
+    <string name="doh_preset_title">DoH presets</string>
+    <string name="doh_preset_desc">One tap sets the DNS server to DoH</string>
+    <string name="dns_guard_title">DNS guard</string>
+    <string name="dns_guard_desc">While the VPN is on, all DNS goes only through the configured resolvers; the domestic DNS is never a general fallback</string>
+    <string name="country_dns_title">Per-country local DNS</string>
+    <string name="country_dns_dialog_hint">Write one DNS server per country; empty means remove.</string>
+    <string name="country_dns_needs_geo">Geo files are required for this to apply; without them the setting is ignored.</string>
+    <string name="country_ir">Iran</string>
+    <string name="country_cn">China</string>
+    <string name="country_ru">Russia</string>
+    <string name="mtu_finder_title">Find the best MTU</string>
+    <string name="mtu_finder_desc">The largest MTU that still carries traffic</string>
+    <string name="mtu_finder_note">The tunnel reconnects several times; this takes a few minutes. Cancelling restores the previous MTU.</string>
+    <string name="mtu_finder_running">Testing MTU %1$d — best so far: %2$s</string>
+    <string name="mtu_finder_done">Best MTU: %1$d — saved</string>
+    <string name="mtu_finder_failed">MTU search failed; the previous MTU was restored</string>
+    <string name="mtu_finder_no_tunnel">No live tunnel — connect first</string>
+    <string name="mtu_finder_no_tun">Proxy-only mode has no tunnel, so MTU does not apply</string>
+    <string name="mtu_finder_start">Start</string>
+    <string name="mtu_finder_cancel">Cancel</string>
+    <string name="mtu_finder_close">Close</string>
 </resources>

@@ -44,6 +44,7 @@ import com.amyrmo.damavand.lite.ui.ConnectionUiState
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.LiteBottomBar
 import com.amyrmo.damavand.lite.ui.components.LiteHeader
+import com.amyrmo.damavand.lite.ui.screens.DnsToolsScreen
 import com.amyrmo.damavand.lite.ui.screens.LogsScreen
 import com.amyrmo.damavand.lite.ui.screens.PerAppScreen
 import com.amyrmo.damavand.lite.ui.screens.PeakHomeScreen
@@ -530,6 +531,7 @@ private fun LiteRoot(
                             SubScreen.PER_APP -> PerAppScreen(vm = vm, onBack = { subScreen = null })
                             SubScreen.LOGS -> LogsScreen(vm = vm, onBack = { subScreen = null })
                             SubScreen.QR_SCAN -> ScannerScreen(vm = vm, onBack = { subScreen = null })
+                            SubScreen.DNS_TOOLS -> DnsToolsScreen(vm = vm, onBack = { subScreen = null })
                         }
                     } else {
                         TabContent(
