@@ -2585,9 +2585,9 @@ object XrayConfig {
             }
             rule.protocol
                 ?.map { it.trim().lowercase() }
-                .filter { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '-' } }
-                .distinct()
-                .takeIf { it.isNotEmpty() }
+                ?.filter { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '-' } }
+                ?.distinct()
+                ?.takeIf { it.isNotEmpty() }
                 ?.let { protos ->
                     putJsonArray("protocol") { protos.forEach { add(JsonPrimitive(it)) } }
                 }
