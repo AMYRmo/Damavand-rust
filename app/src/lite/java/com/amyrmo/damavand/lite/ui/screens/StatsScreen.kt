@@ -63,7 +63,7 @@ import kotlin.math.max
  * load/record), so "This month" is the last 30 days, no more.
  */
 @Composable
-fun StatsScreen(vm: LiteViewModel, connection: ConnectionUiState, scrollState: ScrollState) {
+fun StatsScreen(vm: LiteViewModel, connection: ConnectionUiState, scrollState: ScrollState, onOpenConnectionDetails: () -> Unit) {
     val chart by vm.chart.collectAsState()
     val bestPing by vm.bestSessionPing.collectAsState()
     val usageDays by vm.usageDays.collectAsState()
@@ -109,6 +109,28 @@ fun StatsScreen(vm: LiteViewModel, connection: ConnectionUiState, scrollState: S
             color = LiteColors.text,
             fontFamily = Vazirmatn
         )
+        Spacer(Modifier.height(16.dp))
+
+        // Connection details + speed test + DNS leak check (Wave B,
+        // item 9): a full-width pill, same shape as the Servers tab's
+        // test-all pill, opening the details sub-screen.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .background(Color.Transparent, CircleShape)
+                .border(1.5.dp, LiteColors.hairlineStrong, CircleShape)
+                .clickable(onClick = onOpenConnectionDetails),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(R.string.conn_details_open),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = LiteColors.text,
+                fontFamily = Vazirmatn
+            )
+        }
         Spacer(Modifier.height(16.dp))
 
         // Live chart card.
