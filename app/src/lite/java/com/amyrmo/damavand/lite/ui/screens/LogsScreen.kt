@@ -65,9 +65,13 @@ import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
 fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     val lines by vm.logLines.collectAsState()
     val coreLines by vm.coreLogLines.collectAsState()
+    // 1.0.33 (crash logging): the newest crash-<stamp>.txt the
+    // uncaught-exception handler wrote to filesDir.
+    val crashLines by vm.crashLogLines.collectAsState()
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf("") }
     var showCore by rememberSaveable { mutableStateOf(false) }
+    var showCrash by rememberSaveable { mutableStateOf(false) }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     // 1.0.20 (audit UI, rotation): the scroll position is
     // saveable state, like the Servers tab list in MainActivity.
@@ -75,24 +79,28 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
         androidx.compose.foundation.lazy.LazyListState()
     }
 
-    // Load the core log when the core tab is opened — and keep it
+    // Load the core/crash log when its tab is opened — and keep it
     // fresh while the tab is open (1.0.20, audit): it used to be a
     // one-time snapshot, so new core lines never appeared.
     // 1.0.20 (audit UI): the loop ran while the app was
     // backgrounded — gate it on RESUMED, the same fix StatsScreen's
     // usage loop got in 1.0.7 (U-19).
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(showCore, lifecycleOwner) {
-        if (!showCore) return@LaunchedEffect
+    LaunchedEffect(showCore, showCrash, lifecycleOwner) {
+        if (!showCore && !showCrash) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             while (true) {
-                vm.refreshCoreLog()
+                if (showCrash) vm.refreshCrashLog() else vm.refreshCoreLog()
                 kotlinx.coroutines.delay(5_000)
             }
         }
     }
 
-    val sourceLines = if (showCore) coreLines else lines
+    val sourceLines = when {
+        showCrash -> crashLines
+        showCore -> coreLines
+        else -> lines
+    }
     val shown = remember(sourceLines, filter) {
         val q = filter.trim()
         if (q.isEmpty()) sourceLines else sourceLines.filter { it.contains(q, ignoreCase = true) }
@@ -184,16 +192,22 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
         // Source switch (3.2.0): app log vs the Xray core error log.
+        // 1.0.33: + the crash files the handler wrote to filesDir.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LogSourceChip(
                 labelRes = R.string.logs_source_app,
-                selected = !showCore,
-                onClick = { showCore = false }
+                selected = !showCore && !showCrash,
+                onClick = { showCore = false; showCrash = false }
             )
             LogSourceChip(
                 labelRes = R.string.logs_source_core,
                 selected = showCore,
-                onClick = { showCore = true }
+                onClick = { showCore = true; showCrash = false }
+            )
+            LogSourceChip(
+                labelRes = R.string.logs_source_crash,
+                selected = showCrash,
+                onClick = { showCore = false; showCrash = true }
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -225,9 +239,14 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
             Text(
                 // 1.0.20 (audit UI): say which empty it is — a filter
                 // that matched nothing is not an empty log.
+                // 1.0.33: the crash tab has its own empty text — no
+                // crash file is the normal case, not an empty log.
                 text = stringResource(
-                    if (filter.trim().isNotEmpty() && sourceLines.isNotEmpty()) R.string.logs_empty_filter
-                    else R.string.logs_empty
+                    when {
+                        filter.trim().isNotEmpty() && sourceLines.isNotEmpty() -> R.string.logs_empty_filter
+                        showCrash -> R.string.logs_crash_empty
+                        else -> R.string.logs_empty
+                    }
                 ),
                 fontSize = 14.sp,
                 color = LiteColors.textSecondary,
@@ -286,7 +305,13 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (showCore) vm.clearCoreLog() else vm.clearLogs()
+                        // 1.0.33: the clear clears the visible source —
+                        // the crash tab deletes the crash files.
+                        when {
+                            showCrash -> vm.clearCrashLogs()
+                            showCore -> vm.clearCoreLog()
+                            else -> vm.clearLogs()
+                        }
                         showClearConfirm = false
                     }
                 ) {
