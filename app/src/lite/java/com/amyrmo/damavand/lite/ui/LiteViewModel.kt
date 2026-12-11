@@ -47,6 +47,7 @@ import com.amyrmo.damavand.lite.SubscriptionSchedule
 import com.amyrmo.damavand.lite.RoutingStore
 import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.SettingsStore
+import com.amyrmo.damavand.lite.WebDavBackup
 import com.amyrmo.damavand.lite.Subscription
 import com.amyrmo.damavand.lite.XrayConfig
 import com.amyrmo.damavand.lite.XrayController
@@ -267,6 +268,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     val socksPort = settings.socksPort
     val socksUser = settings.socksUser
     val socksPass = settings.socksPass
+    // Wave B (1.0.31): WebDAV backup target.
+    val webdavUrl = settings.webdavUrl
+    val webdavUser = settings.webdavUser
+    val webdavPass = settings.webdavPass
     val socksUdp = settings.socksUdp
     val socksShareLan = settings.socksShareLan
     val socksDynamicPort = settings.socksDynamicPort
@@ -2610,9 +2615,12 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         name: String,
         url: String,
         preset: SubscriptionPreset,
+        // Wave B (1.0.31): per-sub update options.
+        updateIntervalOverrideHours: Int? = null,
+        updateViaProxy: Boolean = false,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val presetChanged = repo.editSubscription(id, name, url, preset)
+            val presetChanged = repo.editSubscription(id, name, url, preset, updateIntervalOverrideHours, updateViaProxy)
             withContext(Dispatchers.Main) {
                 refreshProfiles()
                 refreshSubscriptions()
@@ -3060,6 +3068,26 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Zip backup export (Wave B 1.0.31): same bundle as
+     * [exportBackup], as a `.zip` holding `backup.json`. */
+    fun exportBackupZip(uri: Uri, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = try {
+                val bytes = BackupManager.exportZip(context)
+                val out = context.contentResolver.openOutputStream(uri)
+                if (out == null) {
+                    false
+                } else {
+                    out.use { it.write(bytes) }
+                    true
+                }
+            } catch (_: Exception) {
+                false
+            }
+            withContext(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
     // 3.2.11 (PattNG ImportConfigLocal): import configs from a local
     // file — share links (one per line, plain or base64) or a full raw
     // Xray JSON config (stored as a custom:// profile, like the manual
@@ -3110,9 +3138,30 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun importBackup(uri: Uri, onResult: (Boolean) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val ok = try {
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-                    ?: return@launch withContext(Dispatchers.Main) { onResult(false) }
-                BackupManager.importJson(context, text)
+                // Wave B (1.0.31): a `.zip` backup is detected by
+                // its magic bytes (PK\x03\x04), not by the file
+                // name — pickers and shares do not always keep the
+                // extension. Anything else is the JSON bundle. The
+                // read is capped (17 MB): a zip over the import cap
+                // fails here instead of OOMing the app first.
+                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(32 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n == -1) break
+                        total += n
+                        if (total > 17 * 1024 * 1024L) {
+                            return@launch withContext(Dispatchers.Main) { onResult(false) }
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: return@launch withContext(Dispatchers.Main) { onResult(false) }
+                val isZip = BackupManager.isZipBytes(bytes)
+                if (isZip) BackupManager.importZip(context, bytes)
+                else BackupManager.importJson(context, String(bytes, Charsets.UTF_8))
             } catch (_: Exception) {
                 false
             }
@@ -3140,6 +3189,71 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- WebDAV backup/restore (Wave B 1.0.31, low priority) ----
+
+    /** Upload the current JSON backup to the configured WebDAV
+     * server. False when unconfigured or the PUT failed. */
+    fun webDavUpload(onResult: (Boolean) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = try {
+                val config = WebDavBackup.loadConfig(context)
+                if (!config.isConfigured) false
+                else WebDavBackup.upload(config, BackupManager.exportJson(context).toByteArray(Charsets.UTF_8))
+            } catch (_: Exception) {
+                false
+            }
+            withContext(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
+    /** Download the backup from the configured WebDAV server and
+     * restore it (same validation as a file import). False when
+     * unconfigured, unreachable, or the bundle is invalid. */
+    fun webDavDownload(onResult: (Boolean) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = try {
+                val config = WebDavBackup.loadConfig(context)
+                if (!config.isConfigured) false
+                else {
+                    val bytes = WebDavBackup.download(config)
+                    if (bytes == null) false
+                    else if (BackupManager.isZipBytes(bytes)) BackupManager.importZip(context, bytes)
+                    else BackupManager.importJson(context, String(bytes, Charsets.UTF_8))
+                }
+            } catch (_: Exception) {
+                false
+            }
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    refreshProfiles()
+                    refreshChains()
+                    refreshSubscriptions()
+                    refreshRouting()
+                    refreshPerApp()
+                    refreshUsage()
+                    runCatching { _selectedId.value = settings.selectedProfileIdNow() }
+                    validateSelectionAfterRefresh()
+                }
+                onResult(ok)
+            }
+        }
+    }
+
+    /** List the files in the configured WebDAV folder. Empty when
+     * unconfigured, unreachable, or the server has no PROPFIND. */
+    fun webDavList(onResult: (List<String>) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val files = try {
+                val config = WebDavBackup.loadConfig(context)
+                if (!config.isConfigured) emptyList()
+                else WebDavBackup.list(config)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            withContext(Dispatchers.Main) { onResult(files) }
+        }
+    }
+
     // ---- settings ----
 
     fun setKillSwitch(v: Boolean) = viewModelScope.launch { settings.setKillSwitch(v) }
@@ -3163,6 +3277,10 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setSocksPort(v: String) = viewModelScope.launch { settings.setSocksPort(v) }
     fun setSocksUser(v: String) = viewModelScope.launch { settings.setSocksUser(v) }
     fun setSocksPass(v: String) = viewModelScope.launch { settings.setSocksPass(v) }
+    // Wave B (1.0.31): WebDAV backup target.
+    fun setWebdavUrl(v: String) = viewModelScope.launch { settings.setWebdavUrl(v) }
+    fun setWebdavUser(v: String) = viewModelScope.launch { settings.setWebdavUser(v) }
+    fun setWebdavPass(v: String) = viewModelScope.launch { settings.setWebdavPass(v) }
     fun setSocksUdp(v: Boolean) = viewModelScope.launch { settings.setSocksUdp(v) }
     fun setSocksShareLan(v: Boolean) = viewModelScope.launch { settings.setSocksShareLan(v) }
     fun setSocksDynamicPort(v: Boolean) = viewModelScope.launch { settings.setSocksDynamicPort(v) }
