@@ -137,6 +137,12 @@
 
     <!-- Geo download -->
     <string name="geo_title">داده موقعیت</string>
+    <!-- Wave B (item 3) — geo file source (FDeghy default) -->
+    <string name="geo_source_title">منبع فایل‌های موقعیت</string>
+    <string name="geo_source_desc">منبع دانلود geoip.dat و geosite.dat</string>
+    <string name="geo_source_fdeghy">FDeghy (ایران)</string>
+    <string name="geo_source_loyalsoldier">Loyalsoldier</string>
+    <string name="geo_source_v2fly">v2fly</string>
     <!-- 3.2.11 — asset URL download (PattNG UserAssetUrlActivity) -->
     <string name="asset_url_desc">آدرس دانلود این فایل؛ خالی یعنی آدرس پیش‌فرض. فایل تازه فقط وقتی جایگزین می‌شود که سالم باشد (لیست Psiphon باید امضایش درست باشد).</string>
     <string name="asset_url_download">دانلود</string>
@@ -336,7 +342,7 @@
     <string name="import_file_ok">%1$d کانفیگ اضافه شد</string>
     <string name="import_file_fail">در این فایل کانفیگ معتبری پیدا نشد</string>
     <string name="qr_scan_title">اسکن QR</string>
-    <string name="qr_scan_hint">دوربین را روی کد QR کانفیگ یا اشتراک بگیرید</string>
+    <string name="qr_scan_hint">دوربین را روی کد QR کانفیگ، اشتراک یا ruleset بگیرید</string>
     <string name="qr_need_permission">برای اسکن، دسترسی دوربین لازم است</string>
     <string name="qr_added">کانفیگ اضافه شد</string>
     <string name="add_manual_build">ساخت دستی کانفیگ</string>
@@ -609,6 +615,8 @@
     <string name="routing_ruleset_imported_unknown">%1$d هدف ناشناخته به proxy تغییر کرد</string>
     <string name="routing_ruleset_failed">ایمپورت ruleset ناموفق بود — آدرس یا اینترنت را بررسی کن</string>
     <string name="routing_ruleset_empty">در این ruleset قانون قابل‌استفاده‌ای نبود</string>
+    <!-- Wave B (item 4) — entries that could not become rules at all -->
+    <string name="routing_ruleset_imported_dropped">%1$d مورد قابل‌انتقال نبود</string>
     <string name="routing_rule_locked">قفل‌شده</string>
     <!-- 1.0.6 — rule editor: edit, lock, clipboard import/export -->
     <string name="routing_edit_rule">ویرایش قانون</string>
