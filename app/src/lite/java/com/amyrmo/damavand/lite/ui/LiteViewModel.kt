@@ -33,6 +33,7 @@ import com.amyrmo.damavand.lite.aether.AetherSettings
 import com.amyrmo.damavand.lite.aether.PsiphonServerList
 import com.amyrmo.damavand.lite.BackupManager
 import com.amyrmo.damavand.lite.GeoDownloader
+import com.amyrmo.damavand.lite.GeoDownloader.Companion.GeoSource
 import com.amyrmo.damavand.lite.HotspotShare
 import com.amyrmo.damavand.lite.LiteVpnService
 import com.amyrmo.damavand.lite.LocaleHelper
@@ -3324,7 +3325,7 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Wave B (item 3): the pair downloads from the selected
             // source — FDeghy by default.
-            val source = GeoDownloader.GeoSource.fromId(settings.geoSource.first())
+            val source = GeoSource.fromId(settings.geoSource.first())
             geo.download(source) { percent ->
                 // Progress is reflected in geo.state (Downloading).
             }
@@ -3356,14 +3357,14 @@ class LiteViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The built-in URL an asset downloads from when the user set none — per the selected geo source (Wave B, item 3). */
     fun defaultAssetUrl(kind: String, source: String = "fdeghy"): String = when (kind) {
-        "geoip" -> when (GeoDownloader.GeoSource.fromId(source)) {
-            GeoDownloader.GeoSource.LOYALSOLDIER -> GeoDownloader.LOYALSOLDIER_GEOIP_URL
-            GeoDownloader.GeoSource.V2FLY -> "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
+        "geoip" -> when (GeoSource.fromId(source)) {
+            GeoSource.LOYALSOLDIER -> GeoDownloader.LOYALSOLDIER_GEOIP_URL
+            GeoSource.V2FLY -> "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
             else -> GeoDownloader.DEFAULT_GEOIP_URL
         }
-        "geosite" -> when (GeoDownloader.GeoSource.fromId(source)) {
-            GeoDownloader.GeoSource.LOYALSOLDIER -> GeoDownloader.LOYALSOLDIER_GEOSITE_URL
-            GeoDownloader.GeoSource.V2FLY -> "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
+        "geosite" -> when (GeoSource.fromId(source)) {
+            GeoSource.LOYALSOLDIER -> GeoDownloader.LOYALSOLDIER_GEOSITE_URL
+            GeoSource.V2FLY -> "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
             else -> GeoDownloader.DEFAULT_GEOSITE_URL
         }
         "psiphon" -> com.amyrmo.damavand.lite.aether.PsiphonServerList.PSIPHON_SERVERS_URL
