@@ -147,12 +147,19 @@ object SubscriptionHeaders {
  * the global one, clamped 1..168 h; a sub is due 10 minutes before
  * its interval elapses, so the periodic worker usually catches it;
  * the background period is the minimum interval across enabled subs.
+ *
+ * Wave B (1.0.31): a user-set [Subscription.updateIntervalOverrideHours]
+ * wins outright (clamped 1..168) — it is the one interval the user
+ * chose for this subscription, so neither the panel header nor the
+ * global setting may shrink it. Without an override the ZedSecure
+ * rule stands: min(panel header, global).
  */
 object SubscriptionSchedule {
     private const val EARLY_SLACK_MS = 10 * 60 * 1000L
 
     fun intervalHours(sub: Subscription, globalHours: Int): Int =
-        minOf(sub.updateIntervalHours ?: globalHours, globalHours).coerceIn(1, 168)
+        sub.updateIntervalOverrideHours?.coerceIn(1, 168)
+            ?: minOf(sub.updateIntervalHours ?: globalHours, globalHours).coerceIn(1, 168)
 
     fun isDue(sub: Subscription, globalHours: Int, nowMs: Long): Boolean {
         if (!sub.autoUpdate || sub.url.isBlank() || sub.isGroup) return false
