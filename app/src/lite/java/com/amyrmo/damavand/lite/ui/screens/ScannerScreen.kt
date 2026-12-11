@@ -38,6 +38,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.amyrmo.damavand.lite.AppNotificationManager
 import com.amyrmo.damavand.lite.R
+import com.amyrmo.damavand.lite.RulesetImporter
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
@@ -49,6 +50,10 @@ import com.google.mlkit.vision.common.InputImage
  * (or a subscription QR). The scanned text goes through the same
  * add-subscription path as a pasted link, so single links and sub URLs
  * both work. One scan at a time — after a scan the screen closes.
+ *
+ * Wave B (item 4): a ruleset QR is routed to the ruleset import
+ * instead — raw ruleset JSON in the code, or a .json URL (see
+ * RulesetImporter.looksLikeRuleset).
  */
 
 @Composable
@@ -87,6 +92,9 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
         }
     }
     val subImport by vm.subImport.collectAsState()
+    // Wave B (item 4): the ruleset import's outcome, for QR scans
+    // that carried a ruleset instead of a subscription.
+    val rulesetImport by vm.rulesetImport.collectAsState()
 
     LaunchedEffect(Unit) {
         if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
@@ -130,6 +138,46 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
                 // and re-toasted forever — the 4 s cooldown only
                 // delayed the loop. A failed code stays blocked until
                 // the screen is left (a different code still scans).
+                lastFailed.value = scanned.value
+                scanned.value = null
+            }
+            else -> Unit
+        }
+    }
+    LaunchedEffect(rulesetImport) {
+        when (val st = rulesetImport) {
+            is LiteViewModel.RulesetImportState.Imported -> {
+                vm.resetRulesetImport()
+                val r = st.result
+                var msg = if (r.profileTargets > 0) {
+                    context.getString(R.string.routing_ruleset_imported_targets, r.added, r.profileTargets)
+                } else {
+                    context.getString(R.string.routing_ruleset_imported, r.added)
+                }
+                if (r.unknownTargets > 0) {
+                    msg += " — " + context.getString(R.string.routing_ruleset_imported_unknown, r.unknownTargets)
+                }
+                if (r.dropped > 0) {
+                    msg += " — " + context.getString(R.string.routing_ruleset_imported_dropped, r.dropped)
+                }
+                AppNotificationManager.show(msg)
+                onBack()
+            }
+            is LiteViewModel.RulesetImportState.Failed -> {
+                vm.resetRulesetImport()
+                AppNotificationManager.show(
+                    context.getString(R.string.routing_ruleset_failed)
+                )
+                // Same bad-code guard as the sub path: a failed code
+                // stays blocked until the screen is left.
+                lastFailed.value = scanned.value
+                scanned.value = null
+            }
+            is LiteViewModel.RulesetImportState.Empty -> {
+                vm.resetRulesetImport()
+                AppNotificationManager.show(
+                    context.getString(R.string.routing_ruleset_empty)
+                )
                 lastFailed.value = scanned.value
                 scanned.value = null
             }
@@ -242,7 +290,19 @@ fun ScannerScreen(vm: LiteViewModel, onBack: () -> Unit) {
                                     val alreadyFailed = value == lastFailed.value
                                     if (!value.isNullOrEmpty() && scanned.value == null && !alreadyFailed) {
                                         scanned.value = value
-                                        vm.addSubscription(value)
+                                        // Wave B (item 4): a ruleset QR —
+                                        // raw JSON, or a .json URL — goes
+                                        // to the ruleset import, not to
+                                        // add-subscription.
+                                        if (RulesetImporter.looksLikeRuleset(value)) {
+                                            if (value.trim().startsWith("[")) {
+                                                vm.importRulesetText(value)
+                                            } else {
+                                                vm.importRulesetFromUrl(value) {}
+                                            }
+                                        } else {
+                                            vm.addSubscription(value)
+                                        }
                                     }
                                 }
                                 .addOnCompleteListener { imageProxy.close() }
