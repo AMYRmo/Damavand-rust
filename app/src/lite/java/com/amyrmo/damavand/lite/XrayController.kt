@@ -142,7 +142,13 @@ object XrayController {
                     XrayTunInterface.MIN_MTU, XrayTunInterface.MAX_MTU,
                 ),
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // 1.0.33: Throwable, not Exception — a broken native lib
+            // fails class init with UnsatisfiedLinkError /
+            // ExceptionInInitializerError (1.0.29–1.0.32 shipped
+            // without libc++_shared.so, so EVERY connect died here
+            // with no readable error). A load failure must fail the
+            // connect with a message, never kill the process.
             AppLog.e(TAG, "DMcore create failed", e)
             lastError = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
             return false
@@ -158,7 +164,9 @@ object XrayController {
             lastDown = 0L
             lastUp = 0L
             true
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // 1.0.33: Throwable, not Exception — see the create()
+            // catch above; a native start failure is an Error too.
             AppLog.e(TAG, "DMcore start failed", e)
             lastError = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
             runCatching { c.stop() }.onFailure { AppLog.e(TAG, "leaked core stop failed", it) }
