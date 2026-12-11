@@ -93,6 +93,7 @@ fun SettingsScreen(
     scrollState: ScrollState,
     onNavigate: (SubScreen) -> Unit,
     onExportBackup: () -> Unit,
+    onExportBackupZip: () -> Unit,
     onImportBackup: () -> Unit,
     onImportGeo: (String) -> Unit
 ) {
@@ -122,6 +123,10 @@ fun SettingsScreen(
     val socksPort by vm.socksPort.collectAsState(initial = "1080")
     val socksUser by vm.socksUser.collectAsState(initial = "")
     val socksPass by vm.socksPass.collectAsState(initial = "")
+    // Wave B (1.0.31): WebDAV backup target.
+    val webdavUrl by vm.webdavUrl.collectAsState(initial = "")
+    val webdavUser by vm.webdavUser.collectAsState(initial = "")
+    val webdavPass by vm.webdavPass.collectAsState(initial = "")
     val socksUdp by vm.socksUdp.collectAsState(initial = true)
     val socksShareLan by vm.socksShareLan.collectAsState(initial = false)
     // 1.0.23 (hotspot sharing): refresh the LAN address + devices
@@ -189,6 +194,8 @@ fun SettingsScreen(
     val preferIpv6 by vm.preferIpv6.collectAsState(initial = false)
     val aetherListenPort by vm.aetherListenPort.collectAsState(initial = "10829")
     var editField by rememberSaveable { mutableStateOf<String?>(null) } // see the dialog below
+    // Wave B (1.0.31): the WebDAV folder listing, once fetched.
+    var webdavFiles by remember { mutableStateOf<List<String>?>(null) }
     // 3.2.11 (PattNG UserAssetUrlActivity): which asset's URL dialog is open, if any.
     var assetUrlKind by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -741,6 +748,13 @@ fun SettingsScreen(
                 onClick = onExportBackup
             )
             GroupDivider()
+            // Wave B (1.0.31): the same bundle as a `.zip`.
+            NavRow(
+                titleRes = R.string.settings_backup_export_zip,
+                descRes = R.string.settings_backup_export_zip_desc,
+                onClick = onExportBackupZip
+            )
+            GroupDivider()
             NavRow(
                 titleRes = R.string.settings_backup_import,
                 descRes = R.string.settings_backup_import_desc,
@@ -749,7 +763,59 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(24.dp))
 
-        // ---- 7. «لاگ‌ها» (3.1.0, PattNG) ----
+        // ---- 7. «WebDAV» (Wave B 1.0.31) ----
+        SettingsGroup(labelRes = R.string.settings_group_webdav) {
+            TextEditRow(
+                titleRes = R.string.webdav_url_title,
+                desc = webdavUrl.ifEmpty { "—" },
+                onClick = { editField = "webdav_url" }
+            )
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.webdav_user_title,
+                desc = webdavUser.ifEmpty { "—" },
+                onClick = { editField = "webdav_user" }
+            )
+            GroupDivider()
+            TextEditRow(
+                titleRes = R.string.webdav_pass_title,
+                desc = if (webdavPass.isEmpty()) "—" else "••••••••",
+                onClick = { editField = "webdav_pass" }
+            )
+            GroupDivider()
+            NavRow(
+                titleRes = R.string.webdav_upload,
+                descRes = R.string.webdav_upload_desc,
+                onClick = {
+                    vm.webDavUpload { ok ->
+                        AppNotificationManager.show(
+                            context.getString(if (ok) R.string.webdav_upload_ok else R.string.webdav_upload_fail)
+                        )
+                    }
+                }
+            )
+            GroupDivider()
+            NavRow(
+                titleRes = R.string.webdav_download,
+                descRes = R.string.webdav_download_desc,
+                onClick = {
+                    vm.webDavDownload { ok ->
+                        AppNotificationManager.show(
+                            context.getString(if (ok) R.string.backup_import_ok else R.string.backup_import_fail)
+                        )
+                    }
+                }
+            )
+            GroupDivider()
+            NavRow(
+                titleRes = R.string.webdav_list,
+                descRes = R.string.webdav_list_desc,
+                onClick = { vm.webDavList { files -> webdavFiles = files } }
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+
+        // ---- 8. «لاگ‌ها» (3.1.0, PattNG) ----
         SettingsGroup(labelRes = R.string.settings_group_logs) {
             NavRow(
                 titleRes = R.string.settings_logs,
@@ -1104,6 +1170,19 @@ fun SettingsScreen(
                 R.string.socks_pass_title, R.string.socks_pass_desc, socksPass,
                 { v: String -> vm.setSocksPass(v); true }
             )
+            // Wave B (1.0.31): WebDAV backup target.
+            "webdav_url" -> Quadruple(
+                R.string.webdav_url_title, R.string.webdav_url_desc, webdavUrl,
+                { v: String -> vm.setWebdavUrl(v); true }
+            )
+            "webdav_user" -> Quadruple(
+                R.string.webdav_user_title, R.string.webdav_user_desc, webdavUser,
+                { v: String -> vm.setWebdavUser(v); true }
+            )
+            "webdav_pass" -> Quadruple(
+                R.string.webdav_pass_title, R.string.webdav_pass_desc, webdavPass,
+                { v: String -> vm.setWebdavPass(v); true }
+            )
             "mtu" -> Quadruple(
                 R.string.mtu_title, R.string.mtu_desc, mtu,
                 { v: String -> vm.setMtu(v); true }
@@ -1192,7 +1271,7 @@ fun SettingsScreen(
             descRes = descRes,
             initial = initial,
             numericRange = numericRange,
-            trimOnSave = field != "socks_pass",
+            trimOnSave = field != "socks_pass" && field != "webdav_pass",
             // 1.0.16 (audit UI-27): blank is a legitimate stored state
             // for the auth/DNS/hosts/probe-URL fields (and the HEV
             // timeout, which falls back to 300/60) — without this the
@@ -1201,6 +1280,9 @@ fun SettingsScreen(
             allowBlank = field in setOf(
                 "socks_user", "socks_pass", "domestic_dns", "dns_hosts",
                 "auto_probe_url", "hev_rw_timeout",
+                // Wave B (1.0.31): clearing the WebDAV target is
+                // how the user turns WebDAV backup off.
+                "webdav_url", "webdav_user", "webdav_pass",
             ),
             // 1.0.16 (audit UI-30): the HEV timeout takes "N" or
             // "N,M" with each part in 1..86400 (HevTunCore
@@ -1220,6 +1302,60 @@ fun SettingsScreen(
             onSave = { v ->
                 if (onSave(v)) editField = null
             }
+        )
+    }
+
+    // Wave B (1.0.31): the WebDAV folder listing, once fetched.
+    val webdavList = webdavFiles
+    if (webdavList != null) {
+        AlertDialog(
+            onDismissRequest = { webdavFiles = null },
+            title = {
+                Text(
+                    text = stringResource(R.string.webdav_list),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = LiteColors.text,
+                    fontFamily = Vazirmatn
+                )
+            },
+            text = {
+                Column {
+                    if (webdavList.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.webdav_list_empty),
+                            fontSize = 14.sp,
+                            color = LiteColors.textSecondary,
+                            fontFamily = Vazirmatn
+                        )
+                    } else {
+                        webdavList.forEach { name ->
+                            Text(
+                                text = name,
+                                fontSize = 14.sp,
+                                color = LiteColors.text,
+                                fontFamily = Vazirmatn,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { webdavFiles = null }) {
+                    Text(
+                        text = stringResource(R.string.dialog_ok),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = LiteColors.text,
+                        fontFamily = Vazirmatn
+                    )
+                }
+            },
+            containerColor = LiteColors.surface,
+            shape = RoundedCornerShape(20.dp)
         )
     }
 
