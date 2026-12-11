@@ -29,6 +29,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - geoip.dat: https://github.com/v2fly/geoip/releases/latest/download/geoip.dat
  * - geosite.dat: https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat
  *   (dlc.dat IS the geosite.dat file, renamed on save)
+ *
+ * Wave B (item 3): the default source is the FDeghy Iran-v2ray-rules
+ * fork instead — see [GeoSource] in the companion object. The
+ * per-source URL sets live there; [download] takes the source.
  */
 class GeoDownloader(private val context: Context) {
 
@@ -645,8 +649,17 @@ class GeoDownloader(private val context: Context) {
      * from GitHub — on-device 2.0.0 could not reach github.com at all
      * without a VPN, so a single GitHub-only source meant the download
      * could never succeed. Read timeout is 120 s: the files are ~12–24 MB.
+     *
+     * Wave B (item 3): [source] picks which set downloads — FDeghy
+     * (the Iran-v2ray-rules fork) is the default, Loyalsoldier and
+     * v2fly are the other choices. A per-asset custom URL set in
+     * Settings still wins for that single file (downloadAssetUrl),
+     * but the pair download here always follows the selected source.
      */
-    suspend fun download(onProgress: (Int) -> Unit = {}): Boolean {
+    suspend fun download(
+        source: GeoSource = GeoSource.FDEGHY,
+        onProgress: (Int) -> Unit = {},
+    ): Boolean {
         val token = beginDownload()
         cleanupStaleGeoFiles()
         val wasReady = isReady()
@@ -658,12 +671,14 @@ class GeoDownloader(private val context: Context) {
         return try {
             val geoipTmp = File(tmpDir, "geoip.dat")
             val geositeTmp = File(tmpDir, "geosite.dat")
-            val geoipSha = downloadOne(GEOIP_SOURCES, geoipTmp, token) { p ->
+            val geoipSources = GEOIP_SOURCES_BY_SOURCE[source] ?: GEOIP_SOURCES_BY_SOURCE[GeoSource.FDEGHY].orEmpty()
+            val geositeSources = GEOSITE_SOURCES_BY_SOURCE[source] ?: GEOSITE_SOURCES_BY_SOURCE[GeoSource.FDEGHY].orEmpty()
+            val geoipSha = downloadOne(geoipSources, geoipTmp, token) { p ->
                 _state.value = State.Downloading((p / 2).coerceIn(0, 100))
                 onProgress(p / 2)
             }
             if (isCancelled(token)) throw InterruptedException("cancelled")
-            val geositeSha = downloadOne(GEOSITE_SOURCES, geositeTmp, token) { p ->
+            val geositeSha = downloadOne(geositeSources, geositeTmp, token) { p ->
                 _state.value = State.Downloading((50 + p / 2).coerceIn(0, 100))
                 onProgress(50 + p / 2)
             }
@@ -937,32 +952,94 @@ class GeoDownloader(private val context: Context) {
         // 1.0.20: download size cap (see downloadFrom).
         private const val MAX_DOWNLOAD_BYTES = 64L * 1024 * 1024
 
+        /**
+         * Where the geo files come from (Wave B, item 3). The FDeghy
+         * fork of Iran-v2ray-rules is the DEFAULT: its geosite.dat
+         * carries the Iran lists the built-in bypass-Iran mode uses
+         * (`geosite:category-ir` 57,585 domains and `geoip:ir`, vs
+         * Loyalsoldier's 190-domain `category-ir`), and its
+         * `geosite:category-ads` (858 domains) is the rewrite target
+         * of the 200k-domain cap workaround (see XrayConfig) — the
+         * fork's `category-ads-all` (258,048 domains, verified
+         * 2026-12-11 against release 202612102003) is over the
+         * xray-rust 200,000-domain per-entry cap, exactly like
+         * Loyalsoldier's (212,101), so the emit-time rewrite still
+         * applies and the default stays safe. Loyalsoldier stays
+         * available as a source choice, and v2fly is the upstream
+         * fallback. Verified URLs (2026-12-11):
+         * - FDeghy release: https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/{geoip,geosite}.dat
+         * - FDeghy jsDelivr: https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/{geoip,geosite}.dat
+         *   (both .sha256sum files served too, HTTP 200).
+         */
+        enum class GeoSource(val id: String) {
+            FDEGHY("fdeghy"),
+            LOYALSOLDIER("loyalsoldier"),
+            V2FLY("v2fly");
+
+            companion object {
+                fun fromId(id: String?): GeoSource =
+                    values().firstOrNull { it.id == id } ?: FDEGHY
+            }
+        }
+
         /** The URL each asset downloads from unless the user set another (3.2.11, PattNG UserAssetUrlActivity). */
-        const val DEFAULT_GEOIP_URL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat"
-        const val DEFAULT_GEOSITE_URL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat"
+        const val DEFAULT_GEOIP_URL = "https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/geoip.dat"
+        const val DEFAULT_GEOSITE_URL = "https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/geosite.dat"
+        /** The previous default (Loyalsoldier), still a source choice. */
+        const val LOYALSOLDIER_GEOIP_URL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat"
+        const val LOYALSOLDIER_GEOSITE_URL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat"
 
         /**
-         * Per file: (download URL, checksum URL or null). First entry is
-         * the jsDelivr mirror of the v2fly release (Loyalsoldier's
-         * release branch, same bytes), second is GitHub itself.
+         * Per file, per source: (download URL, checksum URL or null).
+         * First entry is the jsDelivr mirror, second is GitHub itself.
          * - geoip.dat: https://github.com/v2fly/geoip/releases/latest/download/geoip.dat
          * - geosite.dat: https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat
          *   (dlc.dat IS the geosite.dat file, renamed on save)
          */
-        private val GEOIP_SOURCES = listOf(
-            // 1.0.1.2 (#95): jsDelivr publishes the .sha256sum files
-            // too (verified live) — the primary mirror is now verified
-            // like the GitHub source.
-            "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat" to
-                "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat.sha256sum",
-            "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat" to
-                "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat.sha256sum",
+        private val GEOIP_SOURCES_BY_SOURCE: Map<GeoSource, List<Pair<String, String?>>> = mapOf(
+            GeoSource.FDEGHY to listOf(
+                "https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/geoip.dat" to
+                    "https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/geoip.dat.sha256sum",
+                "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geoip.dat" to
+                    "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geoip.dat.sha256sum",
+            ),
+            GeoSource.LOYALSOLDIER to listOf(
+                // 1.0.1.2 (#95): jsDelivr publishes the .sha256sum files
+                // too (verified live) — the primary mirror is now verified
+                // like the GitHub source.
+                "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat" to
+                    "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat.sha256sum",
+                "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat" to
+                    "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat.sha256sum",
+            ),
+            GeoSource.V2FLY to listOf(
+                // No jsDelivr fallback: the v2fly repos' jsDelivr
+                // release-branch mirror was not verified, so the
+                // single GitHub source stands on its own.
+                "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat" to
+                    "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat.sha256sum",
+            ),
         )
-        private val GEOSITE_SOURCES = listOf(
-            "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat" to
-                "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat.sha256sum",
-            "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat" to
-                "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat.sha256sum",
+        private val GEOSITE_SOURCES_BY_SOURCE: Map<GeoSource, List<Pair<String, String?>>> = mapOf(
+            GeoSource.FDEGHY to listOf(
+                "https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/geosite.dat" to
+                    "https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/geosite.dat.sha256sum",
+                "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geosite.dat" to
+                    "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geosite.dat.sha256sum",
+            ),
+            GeoSource.LOYALSOLDIER to listOf(
+                "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat" to
+                    "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat.sha256sum",
+                "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat" to
+                    "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat.sha256sum",
+            ),
+            GeoSource.V2FLY to listOf(
+                // No jsDelivr fallback: the v2fly repos' jsDelivr
+                // release-branch mirror was not verified, so the
+                // single GitHub source stands on its own.
+                "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat" to
+                    "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat.sha256sum",
+            ),
         )
     }
 }
