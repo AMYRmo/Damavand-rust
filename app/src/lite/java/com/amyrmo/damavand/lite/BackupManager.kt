@@ -4,7 +4,11 @@ import android.content.Context
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * Backup & restore (3.1.0, PattNG): one JSON bundle holding the
@@ -16,6 +20,85 @@ import java.io.File
 object BackupManager {
 
     private const val VERSION = 1
+
+    /** The single entry a backup zip holds (Wave B 1.0.31). */
+    const val ZIP_ENTRY_NAME = "backup.json"
+
+    /** True when [bytes] start with the zip magic (PK\x03\x04) —
+     * the file-name-independent zip sniff [LiteViewModel.importBackup]
+     * and the WebDAV restore share (Wave B 1.0.31). */
+    fun isZipBytes(bytes: ByteArray): Boolean =
+        bytes.size >= 4 && bytes[0] == 0x50.toByte() &&
+            bytes[1] == 0x4B.toByte() && bytes[2] == 0x03.toByte() &&
+            bytes[3] == 0x04.toByte()
+
+    /** Zip-bomb guard (Wave B 1.0.31): the JSON bundle itself is
+     * capped at 10 MB on export, so a zip over 16 MB total or an
+     * entry over 10 MB cannot be a backup we wrote. */
+    private const val ZIP_MAX_TOTAL_BYTES = 16 * 1024 * 1024L
+    private const val ZIP_MAX_ENTRY_BYTES = 10 * 1024 * 1024L
+
+    /**
+     * Zip export (Wave B 1.0.31): the same JSON bundle [exportJson]
+     * builds, as the single `backup.json` entry of a zip — the
+     * Aether sidecar files are already inside that JSON (base64),
+     * so the zip needs no extra entries.
+     */
+    suspend fun exportZip(context: Context): ByteArray {
+        val bytes = exportJson(context).toByteArray(Charsets.UTF_8)
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry(ZIP_ENTRY_NAME))
+            zip.write(bytes)
+            zip.closeEntry()
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Zip import (Wave B 1.0.31): validates the archive BEFORE
+     * anything is applied, then delegates to [importJson] (which
+     * validates the JSON bundle itself before writing). Rejected:
+     * an oversized archive/entry, more than one entry, any entry
+     * not named exactly `backup.json` (unknown names, absolute
+     * paths and `..` traversal — zip-slip — all fail the name
+     * check), a missing `backup.json`, or unreadable zip data.
+     * Nothing is ever extracted to disk: the entry is read into
+     * memory and handed to [importJson] as text.
+     */
+    suspend fun importZip(context: Context, bytes: ByteArray): Boolean {
+        return try {
+            if (bytes.size > ZIP_MAX_TOTAL_BYTES) return false
+            var jsonText: String? = null
+            var entries = 0
+            ZipInputStream(bytes.inputStream().buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entries++
+                    if (entries > 1) return false
+                    val name = entry.name
+                    if (name != ZIP_ENTRY_NAME) return false
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(32 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = zip.read(buf)
+                        if (n == -1) break
+                        total += n
+                        if (total > ZIP_MAX_ENTRY_BYTES) return false
+                        out.write(buf, 0, n)
+                    }
+                    jsonText = String(out.toByteArray(), Charsets.UTF_8)
+                    zip.closeEntry()
+                }
+            }
+            if (entries != 1) return false
+            val text = jsonText ?: return false
+            importJson(context, text)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     /**
      * Audit-1029 (M25): routing rules dropped by the last import
@@ -62,6 +145,10 @@ object BackupManager {
             runCatching { settings.put("socks_port", store.socksPort.first()) }
             runCatching { settings.put("socks_user", store.socksUser.first()) }
             runCatching { settings.put("socks_pass", store.socksPass.first()) }
+            // Wave B (1.0.31): WebDAV backup target.
+            runCatching { settings.put("webdav_url", store.webdavUrl.first()) }
+            runCatching { settings.put("webdav_user", store.webdavUser.first()) }
+            runCatching { settings.put("webdav_pass", store.webdavPass.first()) }
             runCatching { settings.put("socks_udp", store.socksUdp.first()) }
             runCatching { settings.put("socks_share_lan", store.socksShareLan.first()) }
             runCatching { settings.put("socks_dynamic_port", store.socksDynamicPort.first()) }
@@ -227,6 +314,7 @@ object BackupManager {
         )
         val strings = setOf(
             "test_url", "dns_servers", "socks_port", "socks_user", "socks_pass",
+            "webdav_url", "webdav_user", "webdav_pass",
             "mtu", "iface_addr", "core_loglevel", "domain_strategy",
             "mux_concurrency", "mux_xudp_concurrency", "domestic_dns",
             "dns_hosts", "real_ping_concurrency", "ip_api_url", "language",
@@ -701,6 +789,9 @@ object BackupManager {
             if (settings.has("socks_port")) applySetting { store.setSocksPort(settings.getString("socks_port")) }
             if (settings.has("socks_user")) applySetting { store.setSocksUser(settings.getString("socks_user")) }
             if (settings.has("socks_pass")) applySetting { store.setSocksPass(settings.getString("socks_pass")) }
+            if (settings.has("webdav_url")) applySetting { store.setWebdavUrl(settings.getString("webdav_url")) }
+            if (settings.has("webdav_user")) applySetting { store.setWebdavUser(settings.getString("webdav_user")) }
+            if (settings.has("webdav_pass")) applySetting { store.setWebdavPass(settings.getString("webdav_pass")) }
             if (settings.has("socks_udp")) applySetting { store.setSocksUdp(settings.getBoolean("socks_udp")) }
             if (settings.has("socks_share_lan")) applySetting { store.setSocksShareLan(settings.getBoolean("socks_share_lan")) }
             if (settings.has("socks_dynamic_port")) applySetting { store.setSocksDynamicPort(settings.getBoolean("socks_dynamic_port")) }
