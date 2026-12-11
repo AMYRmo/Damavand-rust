@@ -51,6 +51,12 @@ object XrayConfig {
         val dnsServers: List<String> = listOf("8.8.8.8", "1.1.1.1"),
         val routingMode: String = "bypass_lan", // global | bypass_lan | bypass_ir | bypass_lan_ir (custom = legacy, behaves like bypass_lan)
         val customRules: List<RoutingRule> = emptyList(),
+        // Wave B item 5 (routing rules by network type): the network
+        // type at build time — "any" (unknown) / "wifi" / "mobile" /
+        // "ethernet". Custom rules whose RoutingRule.network does not
+        // match are dropped in assemble(); SettingsStore fills this
+        // in xraySettingsNow, so every config build sees the live type.
+        val networkType: String = NetworkType.ANY,
         // 3.2.0 (PattNG parity). Rust variant default 1082: Damavand
         // (Go core) listens on 1080, and the two apps install side by
         // side — sharing the port fails the rust core at startup with
@@ -2752,7 +2758,13 @@ object XrayConfig {
                     // defaults. (The "custom" mode itself is gone
                     // from the picker; a stored "custom" behaves
                     // like bypass_lan.)
-                    settings.customRules.filter { it.enabled }.forEach {
+                    // Wave B item 5: a rule scoped to one network
+                    // type applies only when the build-time type
+                    // matches it — "any" rules always apply. The
+                    // service rebuilds the config when the type
+                    // changes mid-session, so a Wi-Fi-only rule
+                    // stops applying on mobile data and vice versa.
+                    settings.customRules.filter { it.enabled && NetworkType.matches(it.network, settings.networkType) }.forEach {
                             // Geo patterns need the geo files: without
                             // them the core fails to start (issue #81).
                             // Drop them — the built-in ads rule below
