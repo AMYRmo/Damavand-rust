@@ -46,7 +46,7 @@ jobs:
           bash tools/get-cores.sh android
           bash tools/strip-cores.sh
 
-      - name: Fetch the DMcore AAR (0.11.2, checksum-verified)
+      - name: Fetch the DMcore AAR (0.11.4, checksum-verified)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash tools/fetch-dmcore-aar.sh
@@ -54,7 +54,7 @@ jobs:
       - name: Verify the cores
         run: |
           set -e
-          ls -l app/libs/dmcore-mobile-0.11.2.aar
+          ls -l app/libs/dmcore-mobile-0.11.4.aar
           for abi in arm64-v8a armeabi-v7a x86_64; do
             # 1.0.33: libc++_shared.so is the C++ runtime the rewritten
             # DMcore (0.11.x) libxray_ffi.so needs — 1.0.29–1.0.32
