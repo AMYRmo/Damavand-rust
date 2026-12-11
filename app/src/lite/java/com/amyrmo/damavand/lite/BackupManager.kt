@@ -104,6 +104,8 @@ object BackupManager {
             runCatching { settings.put("auto_speed_drop", store.autoSpeedDrop.first()) }
             runCatching { settings.put("auto_speed_drop_kbps", store.autoSpeedDropKbps.first()) }
             runCatching { settings.put("auto_speed_drop_seconds", store.autoSpeedDropSeconds.first()) }
+            // Wave B item 6: the Auto country-exclusion set.
+            runCatching { settings.put("auto_excluded_countries", JSONArray(store.autoExcludedCountriesNow().toList())) }
             runCatching { settings.put("dynamic_color", store.dynamicColor.first()) }
             runCatching { settings.put("accent_palette", store.accentPalette.first()) }
             runCatching { settings.put("block_ads", store.blockAds.first()) }
@@ -280,6 +282,22 @@ object BackupManager {
             for (i in 0 until bg.length()) {
                 if (bg.get(i) !is String) {
                     throw IllegalArgumentException("balancer_groups element $i is not a string")
+                }
+            }
+        }
+        // Wave B item 6: same shape as balancer_groups — an array of
+        // strings, nothing else.
+        val excluded = settings.opt("auto_excluded_countries")
+        if (excluded === JSONObject.NULL) {
+            throw IllegalArgumentException("auto_excluded_countries is null")
+        }
+        if (excluded != null && excluded !is JSONArray) {
+            throw IllegalArgumentException("auto_excluded_countries is not an array")
+        }
+        if (excluded is JSONArray) {
+            for (i in 0 until excluded.length()) {
+                if (excluded.get(i) !is String) {
+                    throw IllegalArgumentException("auto_excluded_countries element $i is not a string")
                 }
             }
         }
@@ -754,6 +772,16 @@ object BackupManager {
             if (settings.has("auto_speed_drop")) applySetting { store.setAutoSpeedDrop(settings.getBoolean("auto_speed_drop")) }
             if (settings.has("auto_speed_drop_kbps")) applySetting { store.setAutoSpeedDropKbps(settings.getString("auto_speed_drop_kbps")) }
             if (settings.has("auto_speed_drop_seconds")) applySetting { store.setAutoSpeedDropSeconds(settings.getString("auto_speed_drop_seconds")) }
+            // Wave B item 6: the Auto country-exclusion set (the
+            // setter normalises to uppercase 2-letter codes).
+            if (settings.has("auto_excluded_countries")) applySetting {
+                val arr = settings.optJSONArray("auto_excluded_countries")
+                if (arr != null) {
+                    val codes = (0 until arr.length())
+                        .mapNotNull { if (arr.get(it) is String) arr.getString(it) else null }.toSet()
+                    store.setAutoExcludedCountries(codes)
+                }
+            }
             if (settings.has("dynamic_color")) applySetting { store.setDynamicColor(settings.getBoolean("dynamic_color")) }
             if (settings.has("accent_palette")) applySetting { store.setAccentPalette(settings.optString("accent_palette") ?: "") }
             if (settings.has("block_ads")) applySetting { store.setBlockAds(settings.getBoolean("block_ads")) }
