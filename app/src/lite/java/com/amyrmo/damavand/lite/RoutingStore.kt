@@ -194,7 +194,10 @@ class RoutingStore(private val context: Context) {
     fun addRule(rule: RoutingRule): Boolean {
         if (rule.id.isBlank() || rule.pattern.isBlank() ||
             !isValidRoutingPattern(rule.pattern) ||
-            rule.action !in setOf("proxy", "direct", "block")
+            rule.action !in setOf("proxy", "direct", "block") ||
+            // Wave B item 5: only a known network scope is stored —
+            // a crafted backup with network "3g" must not persist.
+            rule.network !in NetworkType.ALL
         ) return false
         synchronized(fileLock) {
             val config = loadRouting()
@@ -205,7 +208,8 @@ class RoutingStore(private val context: Context) {
 
     fun updateRule(updated: RoutingRule): Boolean {
         if (updated.pattern.isBlank() || !isValidRoutingPattern(updated.pattern) ||
-            updated.action !in setOf("proxy", "direct", "block")
+            updated.action !in setOf("proxy", "direct", "block") ||
+            updated.network !in NetworkType.ALL
         ) return false
         synchronized(fileLock) {
             val config = loadRouting()
@@ -298,7 +302,8 @@ class RoutingStore(private val context: Context) {
                 .filter { Triple(it.name, dedupePattern(it.pattern), it.action) !in existing }
                 .distinctBy { Triple(it.name, dedupePattern(it.pattern), it.action) }
                 .filter { it.pattern.isNotBlank() && isValidRoutingPattern(it.pattern) &&
-                    it.action in setOf("proxy", "direct", "block") }
+                    it.action in setOf("proxy", "direct", "block") &&
+                    it.network in NetworkType.ALL }
             if (fresh.isEmpty()) return 0
             saveRouting(config.copy(rules = config.rules + fresh))
             return fresh.size
