@@ -72,6 +72,8 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf("") }
     var showCore by rememberSaveable { mutableStateOf(false) }
     var showCrash by rememberSaveable { mutableStateOf(false) }
+    // 1.0.34: All — the app log + the newest crash file combined.
+    var showAll by rememberSaveable { mutableStateOf(false) }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     // 1.0.20 (audit UI, rotation): the scroll position is
     // saveable state, like the Servers tab list in MainActivity.
@@ -86,17 +88,25 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
     // backgrounded — gate it on RESUMED, the same fix StatsScreen's
     // usage loop got in 1.0.7 (U-19).
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(showCore, showCrash, lifecycleOwner) {
-        if (!showCore && !showCrash) return@LaunchedEffect
+    LaunchedEffect(showCore, showCrash, showAll, lifecycleOwner) {
+        if (!showCore && !showCrash && !showAll) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             while (true) {
-                if (showCrash) vm.refreshCrashLog() else vm.refreshCoreLog()
+                // 1.0.34: All needs the crash file refreshed too —
+                // the app log is live on its own.
+                if (showCrash || showAll) vm.refreshCrashLog() else vm.refreshCoreLog()
                 kotlinx.coroutines.delay(5_000)
             }
         }
     }
 
+    // 1.0.34: All is the app log followed by the newest crash file
+    // (with its header line). The crash lines carry no per-line
+    // timestamps, so they cannot be interleaved by time — app
+    // lines first, crash lines after, newest at the bottom within
+    // each section.
     val sourceLines = when {
+        showAll -> lines + crashLines
         showCrash -> crashLines
         showCore -> coreLines
         else -> lines
@@ -193,21 +203,27 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         // Source switch (3.2.0): app log vs the Xray core error log.
         // 1.0.33: + the crash files the handler wrote to filesDir.
+        // 1.0.34: + All — app log + newest crash file combined.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LogSourceChip(
                 labelRes = R.string.logs_source_app,
-                selected = !showCore && !showCrash,
-                onClick = { showCore = false; showCrash = false }
+                selected = !showCore && !showCrash && !showAll,
+                onClick = { showCore = false; showCrash = false; showAll = false }
             )
             LogSourceChip(
                 labelRes = R.string.logs_source_core,
                 selected = showCore,
-                onClick = { showCore = true; showCrash = false }
+                onClick = { showCore = true; showCrash = false; showAll = false }
             )
             LogSourceChip(
                 labelRes = R.string.logs_source_crash,
                 selected = showCrash,
-                onClick = { showCore = false; showCrash = true }
+                onClick = { showCore = false; showCrash = true; showAll = false }
+            )
+            LogSourceChip(
+                labelRes = R.string.logs_source_all,
+                selected = showAll,
+                onClick = { showCore = false; showCrash = false; showAll = true }
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -305,9 +321,10 @@ fun LogsScreen(vm: LiteViewModel, onBack: () -> Unit) {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        // 1.0.33: the clear clears the visible source —
-                        // the crash tab deletes the crash files.
+                        // 1.0.34: All clears both underlying logs it
+                        // shows — the app log and the crash files.
                         when {
+                            showAll -> { vm.clearLogs(); vm.clearCrashLogs() }
                             showCrash -> vm.clearCrashLogs()
                             showCore -> vm.clearCoreLog()
                             else -> vm.clearLogs()
