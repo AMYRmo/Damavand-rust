@@ -891,6 +891,10 @@ class ProfileRepository(private val context: Context) {
         name: String,
         url: String,
         preset: SubscriptionPreset,
+        // Wave B (1.0.31): per-sub update options — null override =
+        // "no override", false via-proxy = direct route (as before).
+        updateIntervalOverrideHours: Int? = null,
+        updateViaProxy: Boolean = false,
     ): Boolean {
         val trimmedUrl = url.trim()
         var presetChanged = false
@@ -914,6 +918,11 @@ class ProfileRepository(private val context: Context) {
                     name = name.trim(),
                     url = finalUrl,
                     preset = preset,
+                    // Wave B (1.0.31): the interval override is
+                    // clamped here, so a stored value is always
+                    // 1..168 h (null = no override).
+                    updateIntervalOverrideHours = updateIntervalOverrideHours?.coerceIn(1, 168),
+                    updateViaProxy = updateViaProxy,
                 ) else it
             })
             // 1.0.20: balancer-group keys were subscription URLs and
@@ -1202,13 +1211,29 @@ class ProfileRepository(private val context: Context) {
      * element is the HTTP status when the server answered with an
      * error (1.0.1.2, #111) — null on transport failure or success.
      */
-    private fun fetchBody(url: String): Triple<String?, SubUserInfo?, Int?> {
+    private fun fetchBody(url: String, viaProxy: Boolean = false): Triple<String?, SubUserInfo?, Int?> {
         // 1.0.10: one User-Agent, Damavand's own — the per-sub UA
         // picker and its fallback retry chain are gone at Amir's
         // order («اینم کلا حذف کن»).
         // Audit (#29): an overall deadline for the whole fetch.
+        // Wave B (1.0.31): update-via-proxy — fetch through the
+        // live local HTTP proxy (socksPort+1 while the tunnel is
+        // up) instead of the direct route. HttpFetch with an
+        // explicit proxy is proxy-only by design (it skips the
+        // direct-network fallback), so a missing proxy must fail
+        // here rather than silently going direct: with no live
+        // tunnel there is nothing to fetch through.
+        val proxy = if (viaProxy) {
+            val port = LiteVpnService.activeLocalHttpPort
+                ?: return Triple(null, null, null)
+            java.net.Proxy(
+                java.net.Proxy.Type.HTTP,
+                java.net.InetSocketAddress("127.0.0.1", port),
+            )
+        } else null
         val outcome = HttpFetch.openConnectionDetailed(
             context, url, 15_000, 30_000, "DamavandLite/2.0.2",
+            proxy = proxy,
             deadlineMs = 180_000L,
         )
         // Audit (#80): a redirect loop is not an HTTP error with
@@ -1263,7 +1288,7 @@ class ProfileRepository(private val context: Context) {
         var firstMeta: SubUserInfo? = null
         val seenBodies = HashSet<String>()
         for (candidate in candidates) {
-            val (body, userInfo, httpStatus) = fetchBody(candidate)
+            val (body, userInfo, httpStatus) = fetchBody(candidate, sub.updateViaProxy)
             if (httpStatus != null) lastHttpStatus = httpStatus
             if (body == null) continue
             anyBody = true

@@ -146,6 +146,13 @@ class SettingsStore(private val context: Context) {
         val KEY_HOME_DESIGN = stringPreferencesKey("home_design")
         val KEY_SOCKS_USER = stringPreferencesKey("socks_user")
         val KEY_SOCKS_PASS = stringPreferencesKey("socks_pass")
+        // Wave B (1.0.31): WebDAV backup target. Stored in the same
+        // DataStore as the SOCKS password — the app's existing
+        // credential storage (plain prefs, like socks_user/pass);
+        // never logged, never hardcoded.
+        val KEY_WEBDAV_URL = stringPreferencesKey("webdav_url")
+        val KEY_WEBDAV_USER = stringPreferencesKey("webdav_user")
+        val KEY_WEBDAV_PASS = stringPreferencesKey("webdav_pass")
         val KEY_SOCKS_UDP = booleanPreferencesKey("socks_udp")
         val KEY_SOCKS_SHARE_LAN = booleanPreferencesKey("socks_share_lan")
         val KEY_SOCKS_DYNAMIC_PORT = booleanPreferencesKey("socks_dynamic_port")
@@ -282,6 +289,10 @@ class SettingsStore(private val context: Context) {
     }
     val socksUser: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_USER] ?: "" }
     val socksPass: Flow<String> = context.liteDataStore.data.map { it[KEY_SOCKS_PASS] ?: "" }
+    // Wave B (1.0.31): WebDAV backup target — "" = not configured.
+    val webdavUrl: Flow<String> = context.liteDataStore.data.map { it[KEY_WEBDAV_URL] ?: "" }
+    val webdavUser: Flow<String> = context.liteDataStore.data.map { it[KEY_WEBDAV_USER] ?: "" }
+    val webdavPass: Flow<String> = context.liteDataStore.data.map { it[KEY_WEBDAV_PASS] ?: "" }
     val socksUdp: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SOCKS_UDP] ?: true }
     val socksShareLan: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SOCKS_SHARE_LAN] ?: false }
     val socksDynamicPort: Flow<Boolean> = context.liteDataStore.data.map { it[KEY_SOCKS_DYNAMIC_PORT] ?: false }
@@ -514,6 +525,10 @@ class SettingsStore(private val context: Context) {
     }
     suspend fun setSocksUser(v: String) = context.liteDataStore.edit { it[KEY_SOCKS_USER] = v }
     suspend fun setSocksPass(v: String) = context.liteDataStore.edit { it[KEY_SOCKS_PASS] = v }
+    // Wave B (1.0.31): WebDAV backup target.
+    suspend fun setWebdavUrl(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_URL] = v.trim() }
+    suspend fun setWebdavUser(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_USER] = v }
+    suspend fun setWebdavPass(v: String) = context.liteDataStore.edit { it[KEY_WEBDAV_PASS] = v }
     suspend fun setSocksUdp(v: Boolean) = context.liteDataStore.edit { it[KEY_SOCKS_UDP] = v }
     suspend fun setSocksShareLan(v: Boolean) = context.liteDataStore.edit { it[KEY_SOCKS_SHARE_LAN] = v }
     suspend fun setSocksDynamicPort(v: Boolean) = context.liteDataStore.edit { it[KEY_SOCKS_DYNAMIC_PORT] = v }
@@ -701,6 +716,10 @@ class SettingsStore(private val context: Context) {
     suspend fun rootLanShareNow(): Boolean = rootLanShare.first()
     suspend fun socksUserNow(): String = socksUser.first()
     suspend fun socksPassNow(): String = socksPass.first()
+    // Wave B (1.0.31): WebDAV backup target.
+    suspend fun webdavUrlNow(): String = webdavUrl.first()
+    suspend fun webdavUserNow(): String = webdavUser.first()
+    suspend fun webdavPassNow(): String = webdavPass.first()
 
     /** Remember the Auto pick for one auto id (the "initial" member). */
     suspend fun setAutoLastPick(autoId: String, profileId: String) {

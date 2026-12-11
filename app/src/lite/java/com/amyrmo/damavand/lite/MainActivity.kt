@@ -170,6 +170,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Wave B (1.0.31): the same bundle as a `.zip`.
+    private val exportBackupZipLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            vm.exportBackupZip(uri) { ok ->
+                AppNotificationManager.show(if (ok) getString(R.string.backup_export_ok) else getString(R.string.backup_export_fail))
+            }
+        }
+    }
+
     private val importBackupLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -272,7 +283,12 @@ class MainActivity : ComponentActivity() {
                         onConnectRequest = { requestConnect() },
                         onFastestRequest = { requestFastestConnect() },
                         onExportBackup = { exportBackupLauncher.launch("damavand-lite-backup.json") },
-                        onImportBackup = { importBackupLauncher.launch(arrayOf("application/json")) },
+                        onExportBackupZip = { exportBackupZipLauncher.launch("damavand-lite-backup.zip") },
+                        // Wave B (1.0.31): the picker accepts both
+                        // backup forms — importBackup sniffs the zip
+                        // magic bytes, so the extension need not be
+                        // trusted.
+                        onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "application/zip")) },
                         onImportFile = { importFileLauncher.launch(arrayOf("*/*")) },
                         onImportGeo = { kind ->
                             pendingGeoKind = kind
@@ -401,6 +417,7 @@ private fun LiteRoot(
     onConnectRequest: () -> Unit,
     onFastestRequest: () -> Unit,
     onExportBackup: () -> Unit,
+    onExportBackupZip: () -> Unit,
     onImportBackup: () -> Unit,
     onImportFile: () -> Unit,
     onImportGeo: (String) -> Unit
@@ -547,6 +564,7 @@ private fun LiteRoot(
                             onGoToSettingsGeo = { tab = 3 },
                             onNavigate = { subScreen = it },
                             onExportBackup = onExportBackup,
+                            onExportBackupZip = onExportBackupZip,
                             onImportBackup = onImportBackup,
                             onImportFile = onImportFile,
                             onImportGeo = onImportGeo,
@@ -588,6 +606,7 @@ private fun TabContent(
     onGoToSettingsGeo: () -> Unit,
     onNavigate: (SubScreen) -> Unit,
     onExportBackup: () -> Unit,
+    onExportBackupZip: () -> Unit,
     onImportBackup: () -> Unit,
     onImportFile: () -> Unit,
     onImportGeo: (String) -> Unit,
@@ -658,6 +677,7 @@ private fun TabContent(
             scrollState = settingsScroll,
             onNavigate = onNavigate,
             onExportBackup = onExportBackup,
+            onExportBackupZip = onExportBackupZip,
             onImportBackup = onImportBackup,
             onImportGeo = onImportGeo,
         )

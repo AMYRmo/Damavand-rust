@@ -113,8 +113,17 @@ object HttpFetch {
         // (Wi-Fi) proxy still applies there as before.
         when (val r = fetchWithRedirects(
             { u ->
-                if (proxy != null) URL(u).openConnection(proxy) as HttpURLConnection
-                else URL(u).openConnection() as HttpURLConnection
+                if (proxy != null) {
+                    (URL(u).openConnection(proxy) as HttpURLConnection).also { c ->
+                        // Review fix (Wave B HTTP inbound auth): the
+                        // local HTTP proxy answers 407 without the
+                        // SOCKS credential; OkHttp copies this header
+                        // onto the CONNECT for https URLs too.
+                        localProxyAuthHeader(proxy)?.let { c.setRequestProperty("Proxy-Authorization", it) }
+                    }
+                } else {
+                    URL(u).openConnection() as HttpURLConnection
+                }
             },
             url, connectTimeoutMs, readTimeoutMs, userAgent,
         )) {
@@ -233,5 +242,16 @@ object HttpFetch {
         setRequestProperty("User-Agent", userAgent)
         // Manual redirect loop in fetchWithRedirects (1.0.6).
         instanceFollowRedirects = false
+    }
+
+    /** Basic `Proxy-Authorization` for the app's own loopback HTTP
+     * proxy when its inbound requires auth; null for any other proxy. */
+    private fun localProxyAuthHeader(proxy: java.net.Proxy): String? {
+        val addr = proxy.address() as? java.net.InetSocketAddress ?: return null
+        if (addr.hostString != "127.0.0.1" || addr.port != LiteVpnService.activeLocalHttpPort) return null
+        val (user, pass) = LiteVpnService.activeLocalProxyAuth ?: return null
+        return "Basic " + android.util.Base64.encodeToString(
+            "$user:$pass".toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP,
+        )
     }
 }

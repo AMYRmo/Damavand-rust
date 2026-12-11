@@ -346,8 +346,8 @@ fun SubscriptionsScreen(vm: LiteViewModel, onBack: () -> Unit) {
         EditSubscriptionDialog(
             sub = editing,
             onDismiss = { editSubId = null },
-            onSave = { name, url, preset ->
-                vm.editSubscription(editing.id, name, url, preset)
+            onSave = { name, url, preset, intervalOverrideHours, viaProxy ->
+                vm.editSubscription(editing.id, name, url, preset, intervalOverrideHours, viaProxy)
                 editSubId = null
             }
         )
@@ -868,15 +868,22 @@ private fun SubLinkChip(label: String, onClick: () -> Unit) {
  * preset section — open by default when the preset is non-empty.
  * A group edits its name only. Saving with a changed preset
  * re-fetches the subscription (the ViewModel handles that).
+ * Wave B (1.0.31): per-subscription update options — an update
+ * interval override in hours (blank = panel header / global
+ * interval) and update-via-proxy (fetch through the live tunnel).
  */
 @Composable
 private fun EditSubscriptionDialog(
     sub: Subscription,
     onDismiss: () -> Unit,
-    onSave: (name: String, url: String, preset: SubscriptionPreset) -> Unit,
+    onSave: (name: String, url: String, preset: SubscriptionPreset, updateIntervalOverrideHours: Int?, updateViaProxy: Boolean) -> Unit,
 ) {
     var name by remember(sub.id) { mutableStateOf(sub.name) }
     var url by remember(sub.id) { mutableStateOf(sub.url) }
+    var intervalText by remember(sub.id) {
+        mutableStateOf(sub.updateIntervalOverrideHours?.toString().orEmpty())
+    }
+    var viaProxy by remember(sub.id) { mutableStateOf(sub.updateViaProxy) }
     var presetAddress by remember(sub.id) { mutableStateOf(sub.preset.address) }
     var presetFp by remember(sub.id) { mutableStateOf(sub.preset.fingerprint) }
     var presetAlpn by remember(sub.id) { mutableStateOf(sub.preset.alpn) }
@@ -913,6 +920,57 @@ private fun EditSubscriptionDialog(
                         keyboardType = KeyboardType.Uri,
                         minLines = 2
                     )
+                    Spacer(Modifier.height(8.dp))
+                    // Wave B (1.0.31): per-subscription update
+                    // options — interval override (hours, blank =
+                    // panel header / global) and update-via-proxy.
+                    SubTextField(
+                        value = intervalText,
+                        onValueChange = { intervalText = it.filter { c -> c.isDigit() }.take(3) },
+                        placeholderRes = R.string.subs_update_interval_hint,
+                        ltr = true,
+                        keyboardType = KeyboardType.Number
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.subs_update_interval_desc),
+                        fontSize = 12.sp,
+                        color = LiteColors.textSecondary,
+                        fontFamily = Vazirmatn
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.subs_update_via_proxy),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LiteColors.text,
+                                fontFamily = Vazirmatn
+                            )
+                            Text(
+                                text = stringResource(R.string.subs_update_via_proxy_desc),
+                                fontSize = 12.sp,
+                                color = LiteColors.textSecondary,
+                                fontFamily = Vazirmatn
+                            )
+                        }
+                        Switch(
+                            checked = viaProxy,
+                            onCheckedChange = { viaProxy = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = LiteColors.onAccent,
+                                checkedTrackColor = LiteColors.accent,
+                                checkedBorderColor = Color.Transparent,
+                                uncheckedThumbColor = LiteColors.text,
+                                uncheckedTrackColor = LiteColors.surface2,
+                                uncheckedBorderColor = LiteColors.hairlineStrong
+                            )
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier
@@ -1008,7 +1066,11 @@ private fun EditSubscriptionDialog(
                             finalMask = presetFm.trim(),
                             cipherSuites = presetCs.trim(),
                             echConfigList = presetEch.trim(),
-                        )
+                        ),
+                        // Wave B (1.0.31): blank = no override; a
+                        // number is clamped to 1..168 h by the repo.
+                        intervalText.toIntOrNull(),
+                        viaProxy,
                     )
                 }
             ) {
