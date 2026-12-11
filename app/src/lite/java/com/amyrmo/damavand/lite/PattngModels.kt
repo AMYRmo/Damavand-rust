@@ -133,6 +133,14 @@ data class RoutingRule(
     // hides their delete button. Default false, so stored rules
     // without the key load unchanged.
     val locked: Boolean = false,
+    // Wave B item 5 (routing rules by network type): the network
+    // this rule applies on — "any" (every network), "wifi",
+    // "mobile" or "ethernet". Default "any", so stored rules
+    // without the key load unchanged and keep applying everywhere.
+    // Enforced app-side at config build (XrayConfig.assemble drops
+    // rules whose type does not match the current network); the
+    // core has no such condition (its rule "network" means tcp/udp).
+    val network: String = NetworkType.ANY,
 )
 
 @Serializable
