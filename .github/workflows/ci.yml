@@ -49,7 +49,7 @@ jobs:
       - name: Fetch the DMcore AAR (0.11.2, checksum-verified)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash tools/fetch-xray-rust-aar.sh
+        run: bash tools/fetch-dmcore-aar.sh
 
       - name: Verify the cores
         run: |

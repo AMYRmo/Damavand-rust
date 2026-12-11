@@ -15,9 +15,9 @@ import kotlinx.coroutines.withContext
  * of PattNG's AetherDelayTester: one core on the Aether listen port,
  * a GET of the delay-test URL through its SOCKS listener, the round
  * trip in milliseconds, or -1 when the tunnel cannot come up within
- * the budget. No Xray is involved — the core dials out on its own, so
+ * the budget. No DMcore is involved — the core dials out on its own, so
  * a profile that names an exit-node is measured without it, as the
- * core alone runs it; the exit-node only steers traffic once Xray is
+ * core alone runs it; the exit-node only steers traffic once DMcore is
  * beside the core.
  *
  * One test at a time (the listen port is single, like PattNG's

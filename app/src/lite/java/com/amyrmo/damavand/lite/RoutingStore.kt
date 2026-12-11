@@ -13,7 +13,7 @@ import java.io.File
  */
 /**
  * Whether a routing-rule pattern is usable (1.0.20, audit): a bare
- * domain / IP, or one of the Xray rule prefixes with a non-empty
+ * domain / IP, or one of the DMcore rule prefixes with a non-empty
  * value. Anything else (an unknown `foo:` prefix, whitespace, an
  * uncompilable `regexp:`) never reaches the config — the dialog
  * rejects it instead of saving a rule that matches nothing.

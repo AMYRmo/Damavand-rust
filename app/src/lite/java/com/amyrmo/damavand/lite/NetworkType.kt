@@ -9,7 +9,7 @@ import android.net.NetworkCapabilities
  * by network type): a routing rule may apply only on Wi-Fi, only on
  * mobile data, only on Ethernet, or on any network. The core has no
  * such condition (its routing-rule "network" field means tcp/udp),
- * so the app enforces it via the rule's `networkType` field: [XrayConfig.assemble] drops rules whose
+ * so the app enforces it via the rule's `networkType` field: [DMcoreConfig.assemble] drops rules whose
  * type does not match the type at config-build time, and the
  * service rebuilds the config when the type changes mid-session.
  *

@@ -117,6 +117,12 @@ object AppLog {
 
     fun e(tag: String, msg: String, e: Throwable? = null) {
         Log.e(TAG, "$tag: $msg", e)
-        addLine("$tag: $msg${if (e != null) " — ${e.message}" else ""}")
+        // 1.0.35: the file-backed log is the only log Amir can share
+        // from the phone — a bare message never showed WHY the core
+        // failed to create (1.0.33: only the exception class name
+        // survived, no cause chain). Write the full stack trace,
+        // including every "Caused by", into the file line.
+        val detail = if (e != null) "\n" + Log.getStackTraceString(e) else ""
+        addLine("$tag: $msg$detail")
     }
 }

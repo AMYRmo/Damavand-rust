@@ -5,7 +5,7 @@ import android.os.ParcelFileDescriptor
 import hev.htproxy.TProxyService
 import java.io.File
 
-/** hev-socks5-tunnel bridge: forwards the VPN tun fd to Xray's local SOCKS port. */
+/** hev-socks5-tunnel bridge: forwards the VPN tun fd to DMcore's local SOCKS port. */
 object HevTunCore {
     private const val TAG = "HevTunCore"
 
@@ -156,7 +156,7 @@ object HevTunCore {
         appendLine("  address: 127.0.0.1")
         appendLine("  udp: 'udp'")
         if (pipeline) appendLine("  pipeline: true")
-        // Same rule as the Xray SOCKS inbound (XrayConfig.assemble): auth
+        // Same rule as the DMcore SOCKS inbound (DMcoreConfig.assemble): auth
         // is required whenever the user is non-empty.
         if (socksUser.isNotEmpty()) {
             appendLine("  username: ${yamlQuote(socksUser)}")

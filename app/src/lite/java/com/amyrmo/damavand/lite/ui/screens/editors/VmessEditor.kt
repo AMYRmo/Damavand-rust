@@ -84,7 +84,7 @@ internal fun VmessEditor(ctx: EditorCtx) {
         // 1.0.5 (PattNG VMess): the security/method ("scy") — the
         // parser and the outbound hardcoded "auto" before.
         // 1.0.8: "zero" (PattNG's securitys list) was missing.
-        // 1.0.9: "none" and "zero" are REMOVED again — the xray-rust
+        // 1.0.9: "none" and "zero" are REMOVED again — the DMcore
         // core rejects both ("unsupported VMess AEAD security",
         // checker-proven), so the picker must not offer what the
         // core cannot do; a profile carrying one is skipped in Auto.

@@ -38,7 +38,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amyrmo.damavand.lite.R
-import com.amyrmo.damavand.lite.XrayConfig
+import com.amyrmo.damavand.lite.DMcoreConfig
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
 import com.amyrmo.damavand.lite.ui.theme.LiteColors
 import com.amyrmo.damavand.lite.ui.theme.Vazirmatn
@@ -220,7 +220,7 @@ internal fun TlsFields(
             // round-trip but NEVER emitted by this core — presenting
             // it as a working switch lied to the user. Hide it and
             // point at pinning (pcs/vcn) instead.
-            if (XrayConfig.RUST_CORE) {
+            if (DMcoreConfig.RUST_CORE) {
                 Text(
                     text = stringResource(R.string.manual_allow_insecure_rust_note),
                     fontSize = 12.sp,
@@ -268,7 +268,7 @@ internal fun TlsFields(
         // name, pinned CA SHA-256.
         // 1.0.20: ECH is dropped by this core (RUST_CORE) — the
         // fields were a placebo. Hide them with a note instead.
-        if (XrayConfig.RUST_CORE) {
+        if (DMcoreConfig.RUST_CORE) {
             Text(
                 text = stringResource(R.string.manual_ech_rust_note),
                 fontSize = 12.sp,
@@ -707,7 +707,7 @@ internal fun GrpcXhttpFields(ctx: EditorCtx) {
  */
 @Composable
 internal fun TcpUserTimeoutField(ctx: EditorCtx) {
-    if (!com.amyrmo.damavand.lite.XrayConfig.TcpUserTimeoutRule.applies(
+    if (!com.amyrmo.damavand.lite.DMcoreConfig.TcpUserTimeoutRule.applies(
             ctx.proto, ctx.f("net"), ctx.f("security"), ctx.f("alpn")
         )
     ) return

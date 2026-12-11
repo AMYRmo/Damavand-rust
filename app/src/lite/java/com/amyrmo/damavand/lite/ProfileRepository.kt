@@ -452,11 +452,11 @@ class ProfileRepository(private val context: Context) {
      * does not parse.
      */
     fun updateProfileLink(id: String, newLink: String): Boolean {
-        val parsed = XrayConfig.parse(newLink.trim()) ?: return false
+        val parsed = DMcoreConfig.parse(newLink.trim()) ?: return false
         // Audit (#36): URLDecoder is form-decoding — it turns '+' in
         // a name into a space. percentDecode keeps '+' literal.
         val remark = newLink.trim().substringAfter("#", "").let {
-            XrayConfig.percentDecode(it)
+            DMcoreConfig.percentDecode(it)
         }.trim()
         var renamed: Pair<String, String>? = null
         synchronized(fileLock) {
@@ -1376,7 +1376,7 @@ class ProfileRepository(private val context: Context) {
                 )
                 continue
             }
-            val parsed = XrayConfig.parse(line)
+            val parsed = DMcoreConfig.parse(line)
             if (parsed == null) {
                 // Count only links whose scheme Lite does not speak at
                 // all; malformed lines of a supported scheme stay silent.
@@ -1395,7 +1395,7 @@ class ProfileRepository(private val context: Context) {
             // Audit (#36): percentDecode, not URLDecoder ('+' is
             // literal in a fragment, not a space).
             val remark = line.substringAfter("#", "").let {
-                XrayConfig.percentDecode(it)
+                DMcoreConfig.percentDecode(it)
             }.trim()
             val name = remark.ifEmpty {
                 // 1.0.6 (PattNG P76): a custom outbound has no

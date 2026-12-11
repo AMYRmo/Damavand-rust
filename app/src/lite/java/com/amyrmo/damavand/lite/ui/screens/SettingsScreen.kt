@@ -70,7 +70,7 @@ import com.amyrmo.damavand.lite.HOME_DESIGN_PEAK
 import com.amyrmo.damavand.lite.HOME_DESIGN_PORTAL
 import com.amyrmo.damavand.lite.LiteTileService
 import com.amyrmo.damavand.lite.R
-import com.amyrmo.damavand.lite.XrayConfig
+import com.amyrmo.damavand.lite.DMcoreConfig
 import com.amyrmo.damavand.lite.isValidDnsServer
 import com.amyrmo.damavand.lite.ui.LiteViewModel
 import com.amyrmo.damavand.lite.ui.components.ChevronDownIcon
@@ -364,7 +364,7 @@ fun SettingsScreen(
             )
             GroupDivider()
             // 3.2.9 (PattNG useHevTun): on = Lite's HEV bridge (the
-            // proven path); off = Xray's own tun inbound reading the
+            // proven path); off = DMcore's own tun inbound reading the
             // VPN fd straight from the core.
             SwitchRow(
                 titleRes = R.string.use_hev_title,
@@ -972,8 +972,8 @@ fun SettingsScreen(
             InfoRow(
                 titleRes = R.string.about_core,
                 desc = null,
-                // 1.0.5: the variant runs the Rust core, not Go Xray.
-                trailing = if (XrayConfig.RUST_CORE) "DMcore" else "Xray"
+                // 1.0.5: the variant runs the Rust core, not Go DMcore.
+                trailing = if (DMcoreConfig.RUST_CORE) "DMcore" else "DMcore"
             )
             GroupDivider()
             val context = LocalContext.current
@@ -987,7 +987,7 @@ fun SettingsScreen(
                                 Intent.ACTION_VIEW,
                                 // 1.0.5: the variant's repo, not Lite's.
                                 Uri.parse(
-                                    if (XrayConfig.RUST_CORE) "https://github.com/AMYRmo/Damavand-rust"
+                                    if (DMcoreConfig.RUST_CORE) "https://github.com/AMYRmo/Damavand-rust"
                                     else "https://github.com/AMYRmo/Damavand"
                                 )
                             )

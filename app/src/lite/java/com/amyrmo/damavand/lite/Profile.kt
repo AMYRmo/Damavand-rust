@@ -14,7 +14,7 @@ data class Profile(
     val country: String = "",
     val city: String = "",
     val countryCode: String = "",
-    val core: String = "Xray",
+    val core: String = "DMcore",
     val lastPingMs: Long = -1,
     val lastTestedAt: Long = 0,
     // 1.0.11 (ZedSecure, id linkage): which subscription this profile

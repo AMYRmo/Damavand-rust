@@ -19,7 +19,7 @@ object AetherArgs {
     /** The tag of the secondary-socks inbound the core dials out through (PattNG's AppConfig). */
     const val TAG_SECONDARY_SOCKS = "secondary-socks"
 
-    /** The tag of the exit-node outbound what the core dials out through leaves Xray by (PattNG's AppConfig). */
+    /** The tag of the exit-node outbound what the core dials out through leaves DMcore by (PattNG's AppConfig). */
     const val TAG_EXIT_NODE = "exit-node"
 
     /** The Aether listen port of the app (PattNG's PORT_AETHER_SOCKS).
@@ -27,7 +27,7 @@ object AetherArgs {
      * Damavand, so the two apps' Aether sessions could never both
      * bind. This variant takes 10829 (secondary 10832, +3 as
      * before) — clear of the Go line's 10819/10822, of Go Damavand's
-     * SOCKS 1080, and of this variant's Xray SOCKS 1082. The stored
+     * SOCKS 1080, and of this variant's DMcore SOCKS 1082. The stored
      * default in SettingsStore (KEY_AETHER_LISTEN_PORT) is 10829
      * too, so a fresh install dials the new port. */
     const val SOCKS_PORT = 10829
@@ -35,7 +35,7 @@ object AetherArgs {
     /** The secondary-socks inbound sits this many ports above the Aether listen port. */
     const val SECONDARY_SOCKS_OFFSET = 3
 
-    /** The port Xray's secondary-socks inbound takes for an Aether core on [SOCKS_PORT]. */
+    /** The port DMcore's secondary-socks inbound takes for an Aether core on [SOCKS_PORT]. */
     val secondarySocksPort: Int get() = SOCKS_PORT + SECONDARY_SOCKS_OFFSET
 
     const val DEFAULT_LOG_LEVEL = "info"
@@ -74,7 +74,7 @@ object AetherArgs {
      * The text of a setting as the value of an option of the core: trimmed, and null when it is blank or
      * starts with '-'. No value of these settings starts so, and one that did would read as an option of its
      * own wherever the app looks options up word by word: a link carrying dns=--upstream would leave the core
-     * without the upstream the app gives it, so that it dialled out around Xray.
+     * without the upstream the app gives it, so that it dialled out around DMcore.
      */
     fun settingValue(value: String?): String? = value?.trim()?.takeUnless { it.isEmpty() || it.startsWith('-') }
 

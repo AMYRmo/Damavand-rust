@@ -910,7 +910,11 @@ fun CoreTag(core: String) {
             .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         Text(
-            text = core,
+            text = when (core) {
+                // Stored profiles from before 1.0.35 carry "Xray".
+                "Xray" -> "DMcore"
+                else -> core
+            },
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = LiteColors.textSecondary,

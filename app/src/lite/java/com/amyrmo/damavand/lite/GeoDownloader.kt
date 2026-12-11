@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * 3.2.20: the official v2fly files are NOT bundled in the APK any
  * more — they were 26 MB inside it, and the app copied them into the
- * Xray asset directory on first use, so they sat on the phone twice.
+ * DMcore asset directory on first use, so they sat on the phone twice.
  * They download on demand instead (Settings → Geo, or the update
  * path below), from jsDelivr first and GitHub second, checksum-
  * verified. Connecting is never blocked on geo: when geo is Missing
@@ -959,10 +959,10 @@ class GeoDownloader(private val context: Context) {
          * (`geosite:category-ir` 57,585 domains and `geoip:ir`, vs
          * Loyalsoldier's 190-domain `category-ir`), and its
          * `geosite:category-ads` (858 domains) is the rewrite target
-         * of the 200k-domain cap workaround (see XrayConfig) — the
+         * of the 200k-domain cap workaround (see DMcoreConfig) — the
          * fork's `category-ads-all` (258,048 domains, verified
          * 2026-12-11 against release 202612102003) is over the
-         * xray-rust 200,000-domain per-entry cap, exactly like
+         * DMcore 200,000-domain per-entry cap, exactly like
          * Loyalsoldier's (212,101), so the emit-time rewrite still
          * applies and the default stays safe. Loyalsoldier stays
          * available as a source choice, and v2fly is the upstream

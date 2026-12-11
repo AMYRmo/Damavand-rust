@@ -211,21 +211,21 @@
     <string name="settings_group_socks">SOCKS</string>
     <string name="settings_group_misc">متفرقه</string>
     <string name="proxy_only_title">فقط پروکسی</string>
-    <string name="proxy_only_desc">بدون تونل سیستمی؛ فقط Xray و SOCKS اجرا می‌شود</string>
+    <string name="proxy_only_desc">بدون تونل سیستمی؛ فقط DMcore و SOCKS اجرا می‌شود</string>
     <string name="proxy_only_perapp_note">در این حالت انتخاب برنامه‌ها اعمال نمی‌شود — چون تانلی ساخته نمی‌شود، همهٔ برنامه‌ها باید خودشان پروکسی را تنظیم کنند</string>
     <string name="route_only_title">فقط مسیرهای مشخص</string>
     <string name="route_only_desc">ترافیکی که هیچ قانونی ندارد مستقیم می‌رود، نه از پروکسی</string>
     <string name="local_dns_title">DNS محلی</string>
     <string name="local_dns_desc">تونل از DNS تنظیم‌شده استفاده کند</string>
     <string name="fake_dns_title">DNS جعلی</string>
-    <string name="fake_dns_desc">Xray به هر دامنه یک IP جعلی می‌دهد و با دامنه مسیریابی می‌کند</string>
+    <string name="fake_dns_desc">DMcore به هر دامنه یک IP جعلی می‌دهد و با دامنه مسیریابی می‌کند</string>
     <string name="http_proxy_title">پروکسی HTTP</string>
     <string name="http_proxy_desc">یک پروکسی HTTP روی پورت SOCKS + 1 باز می‌شود</string>
     <!-- 3.2.9 — local proxy + HEV tun (PattNG) -->
     <string name="local_proxy_title">پروکسی محلی</string>
     <string name="local_proxy_desc">ورودی SOCKS و HTTP برای برنامه‌های دیگر</string>
     <string name="use_hev_title">تونل HEV</string>
-    <string name="use_hev_desc">روشن: پل HEV؛ خاموش: تونل داخلی Xray</string>
+    <string name="use_hev_desc">روشن: پل HEV؛ خاموش: تونل داخلی DMcore</string>
     <!-- 3.2.10 — root mode (PattNG) -->
     <string name="root_mode_title">حالت روت</string>
     <string name="root_mode_desc">مسیریابی سراسری با iptables؛ نیازمند گوشی روت‌شده</string>
@@ -248,7 +248,7 @@
     <string name="auto_start_boot_title">شروع با بوت</string>
     <string name="auto_start_boot_desc">بعد از روشن شدن گوشی، آخرین سرور وصل شود</string>
     <string name="socks_port_title">پورت SOCKS</string>
-    <string name="socks_port_desc">پورتی که Xray روی آن SOCKS می‌دهد؛ پیش‌فرض 1080</string>
+    <string name="socks_port_desc">پورتی که DMcore روی آن SOCKS می‌دهد؛ پیش‌فرض 1080</string>
     <string name="socks_user_title">نام کاربری SOCKS</string>
     <string name="socks_user_desc">خالی یعنی بدون احراز هویت</string>
     <string name="socks_pass_title">رمز SOCKS</string>
@@ -278,7 +278,7 @@
     <string name="sub_auto_remove_invalid_title">حذف خراب‌ها بعد از تست</string>
     <string name="sub_auto_remove_invalid_desc">بعد از تست، سرورهای خراب حذف شوند</string>
     <string name="core_loglevel_title">سطح لاگ هسته</string>
-    <string name="core_loglevel_desc">چقدر از لاگ Xray ثبت شود؛ روی ضربه بزنید تا عوض شود</string>
+    <string name="core_loglevel_desc">چقدر از لاگ DMcore ثبت شود؛ روی ضربه بزنید تا عوض شود</string>
     <string name="domain_strategy_title">استراتژی دامنه</string>
     <string name="domain_strategy_desc">نحوه حل دامنه‌ها در مسیریابی؛ روی ضربه بزنید تا عوض شود</string>
     <string name="domestic_dns_title">DNS داخلی</string>
@@ -409,8 +409,8 @@
     <string name="manual_outbound_json">Outbound (JSON)</string>
     <string name="manual_outbound_json_hint">یک outbound به‌تنهایی — مثل کانفیگ کامل نیست، فقط یک outbound است؛ برچسب «proxy» موقع ذخیره اضافه می‌شود.</string>
     <string name="manual_section_masque_warp">WARP</string>
-    <string name="manual_json">کانفیگ Xray (JSON کامل)</string>
-    <string name="manual_json_hint">کانفیگ کامل Xray — باید یک outbound با برچسب «proxy» و یک inbound socks روی پورت SOCKS تنظیمات داشته باشد.</string>
+    <string name="manual_json">کانفیگ DMcore (JSON کامل)</string>
+    <string name="manual_json_hint">کانفیگ کامل DMcore — باید یک outbound با برچسب «proxy» و یک inbound socks روی پورت SOCKS تنظیمات داشته باشد.</string>
     <string name="manual_invalid">فیلدهای لازم را کامل کنید</string>
     <string name="manual_plaintext_warning">هشدار: بدون رمزنگاری — ترافیک این کانفیگ رمز نشده منتقل می‌شود و هر کسی در مسیر می‌تواند آن را بخواند</string>
     <string name="manual_added">کانفیگ اضافه شد</string>
@@ -815,7 +815,7 @@
     <string name="aether_keys_hint_ech">نام سرور تماس‌های API وارپ را پنهان می‌کند؛ بدون کلید ECH قابل استفاده، کلید وارپ درخواست نمی‌شود</string>
     <string name="aether_exit_node_freedom">freedom (پیش‌فرض)</string>
     <string name="aether_hint_exit_node">هسته از outbound این پروفایل خارج می‌شود، مثل یک هاپ از زنجیره؛ finalMask و dialMode پایین فقط برای freedom هستند</string>
-    <string name="aether_command_custom">با دست ویرایش شده: این دستور همان‌طور که نوشته شده اجرا می‌شود و تنظیمات بالا اعمال نمی‌شوند، به‌جز تنظیمات Xray-core</string>
+    <string name="aether_command_custom">با دست ویرایش شده: این دستور همان‌طور که نوشته شده اجرا می‌شود و تنظیمات بالا اعمال نمی‌شوند، به‌جز تنظیمات DMcore</string>
     <string name="aether_action_use_settings">استفاده از تنظیمات</string>
     <string name="aether_log_title">لاگ</string>
     <string name="aether_log_copy">کپی</string>

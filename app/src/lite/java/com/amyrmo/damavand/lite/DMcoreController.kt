@@ -13,7 +13,7 @@ import java.io.File
 
 /**
  * Thin wrapper over DMcore (dmcore-mobile-0.10.1-dmcore.2.aar): start/stop
- * one Xray core. Replaces the Go libv2ray controller (1.0.12 and older).
+ * one DMcore core. Replaces the Go libv2ray controller (1.0.12 and older).
  *
  * Differences from the Go controller that callers should know:
  * - Core instances are single-use: every start() creates a fresh core
@@ -28,8 +28,8 @@ import java.io.File
  *   active ones (uplinkBytes + activeUplinkBytes); the delta is taken
  *   against the previous poll, like the old Go stats query.
  */
-object XrayController {
-    private const val TAG = "XrayController"
+object DMcoreController {
+    private const val TAG = "DMcoreController"
 
     /** Outbound tags that never carry user traffic. */
     private val EXCLUDED_TAGS = setOf(
@@ -54,7 +54,7 @@ object XrayController {
 
     // Audit-1029 (M18): generation of the core currently running —
     // bumped on every successful start, so a caller that started a
-    // core (e.g. a keys renewal's exit Xray) can stop it only when
+    // core (e.g. a keys renewal's exit DMcore) can stop it only when
     // it is still the core it started, never a newer tunnel.
     @Volatile
     private var startGeneration = 0L
@@ -102,7 +102,7 @@ object XrayController {
         get() = running && core != null
 
     /**
-     * Starts the core. [tunFd] is the VPN interface fd for Xray-tun
+     * Starts the core. [tunFd] is the VPN interface fd for DMcore-tun
      * mode (3.2.9); 0 means the HEV bridge. [mtu] must be the same value
      * the interface was established with — see [supportedMtu].
      */
@@ -181,7 +181,7 @@ object XrayController {
     /**
      * Audit-1029 (M18): stop the core only when it is still the
      * generation [gen] — a keys renewal's finally must never stop
-     * a tunnel a connect started after the renewal's exit Xray.
+     * a tunnel a connect started after the renewal's exit DMcore.
      * No-op (and false) when another core has since started.
      */
     @Synchronized
