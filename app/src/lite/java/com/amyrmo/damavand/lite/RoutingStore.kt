@@ -272,11 +272,30 @@ class RoutingStore(private val context: Context) {
         if (pattern.startsWith("regexp:")) pattern else pattern.lowercase()
 
     /**
+     * Dedupe key for a routing rule (audit UI #210): domains
+     * match case-insensitively, so `Example.com` and `example.com`
+     * are the same rule. `regexp:` patterns keep their case —
+     * case changes what the regex matches. Wave B (item 4): the
+     * preserved ruleset fields (port / network / protocol /
+     * process) are part of the key — the same pattern on another
+     * port is a different rule, not a duplicate.
+     */
+    private fun dedupeKey(rule: RoutingRule): List<Any?> = listOf(
+        rule.name,
+        dedupePattern(rule.pattern),
+        rule.action,
+        rule.port,
+        rule.network,
+        rule.protocol,
+        rule.process,
+    )
+
+    /**
      * Append rules from a ruleset import (1.0.6, PattNG P76):
      * locked rules already stored are never touched, and a rule
-     * whose (name, pattern, action) already exists is skipped, so
-     * re-importing the same URL never duplicates. Returns how many
-     * were actually added.
+     * whose (name, pattern, action, port, network, protocol,
+     * process) already exists is skipped, so re-importing the same
+     * URL never duplicates. Returns how many were actually added.
      */
     fun addRules(rules: List<RoutingRule>): Int {
         synchronized(fileLock) {
@@ -287,16 +306,14 @@ class RoutingStore(private val context: Context) {
             // kept. The pattern is compared case-insensitively
             // (domains match case-insensitively), except for regexp:
             // patterns, where case changes the match.
-            val existing = config.rules.map {
-                Triple(it.name, dedupePattern(it.pattern), it.action)
-            }.toSet()
+            val existing = config.rules.map { dedupeKey(it) }.toSet()
             val existingIds = config.rules.map { it.id }.toSet()
             // Audit (#17/#19): only valid rules are persisted.
             val fresh = rules
                 .filter { it.id.isNotBlank() && it.id !in existingIds }
                 .distinctBy { it.id }
-                .filter { Triple(it.name, dedupePattern(it.pattern), it.action) !in existing }
-                .distinctBy { Triple(it.name, dedupePattern(it.pattern), it.action) }
+                .filter { dedupeKey(it) !in existing }
+                .distinctBy { dedupeKey(it) }
                 .filter { it.pattern.isNotBlank() && isValidRoutingPattern(it.pattern) &&
                     it.action in setOf("proxy", "direct", "block") }
             if (fresh.isEmpty()) return 0
