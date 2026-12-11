@@ -2720,7 +2720,28 @@ object XrayConfig {
                             put("port", socksPort + 1)
                             put("listen", if (settings.socksShareLan) "0.0.0.0" else "127.0.0.1")
                             put("protocol", "http")
-                            putJsonObject("settings") { put("allowTransparent", false) }
+                            putJsonObject("settings") {
+                                put("allowTransparent", false)
+                                // Wave B (1.0.31): the HTTP proxy used
+                                // to be unauthenticated while the SOCKS
+                                // inbound next to it took the same
+                                // user/pass — a LAN client could use the
+                                // HTTP proxy without credentials. Xray's
+                                // HTTP inbound takes `accounts` (Basic
+                                // auth, 407 otherwise) and the DMcore
+                                // surface allows it (HTTP_SETTINGS /
+                                // HTTP_ACCOUNT), so the SOCKS credential
+                                // now guards both inbounds. No user set
+                                // = no auth, exactly like SOCKS.
+                                if (settings.socksUser.isNotEmpty()) {
+                                    putJsonArray("accounts") {
+                                        add(buildJsonObject {
+                                            put("user", settings.socksUser)
+                                            put("pass", settings.socksPass)
+                                        })
+                                    }
+                                }
+                            }
                         })
                     }
                 }
